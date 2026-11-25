@@ -1,0 +1,11 @@
+# Binaries
+/agy-tui
+*.bin
+*.exe
+*.test
+*.out
+
+# OS / Editor
+.DS_Store
+.vscode/
+.idea/
