@@ -1,6 +1,6 @@
 package data
 
-// Snapshot mirrors the JSON output of `agy-filter stats --json`.
+// Snapshot mirrors the JSON output of `ai-filter stats --json`.
 type Snapshot struct {
 	SchemaVersion           int             `json:"schema_version"`
 	GeneratedAt             string          `json:"generated_at"`

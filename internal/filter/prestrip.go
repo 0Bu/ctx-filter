@@ -1,0 +1,761 @@
+package filter
+
+import (
+	"bytes"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+var (
+	reANSICSI  = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
+	reLogNoise = regexp.MustCompile(
+		`^(?:\[\d+/\d+\]\s+(?:Building|Linking|Generating|Performing|Running|Creating|Consolidating|Re-running|cd\b)\b` +
+			`|--\s+(?:Found|Check(?:ing)?|Detecting|Configuring|Build files|Compiler|Using|Looking for|Performing Test|Component(?:s|\s+paths)?|Adding linker script|App\s+")\b` +
+			`|#\d+\s+(?:CACHED|DONE|transferring|load metadata|resolve)\b` +
+			`|(?:ccache|ninja: Entering directory)\b)`,
+	)
+	reLogSignal = regexp.MustCompile(
+		`(?i)(?::\d+:\d*:\s*(?:error|warning|note):|\b(?:error|warning|failed|failure|fatal|panic|` +
+			`assert(?:ion)?|exception|traceback|undefined reference|multiple definition|` +
+			`cannot find|no such file|segmentation fault|coredump|ninja: build stopped)\b)`,
+	)
+	reDiffHeader  = regexp.MustCompile(`^diff --git "?a/(.+?)"? "?b/(.+?)"?$`)
+	reDiffHunk    = regexp.MustCompile(`(?m)^@@\s`)
+	rePySym       = regexp.MustCompile(`^(?:\s{0,4})(?:async\s+)?(?:def|class)\s+[A-Za-z_]\w*[^\n:]*:`)
+	reCTypeSym    = regexp.MustCompile(`^\s*(?:template\s*<[^>]+>\s*)?(?:class|struct|enum(?:\s+class)?|namespace)\s+[A-Za-z_]\w*`)
+	reCFnSym      = regexp.MustCompile(`^(?:[A-Za-z_][\w:*&<>\s]*?)\s+([A-Za-z_][\w:~]*)\s*\([^;]*\)\s*(?:const|noexcept|override|final)?\s*(?:\{|;)?\s*$`)
+	reJSSym       = regexp.MustCompile(`^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:(?:function|class|interface|type|enum)\s+[A-Za-z_]\w*|const\s+[A-Za-z_]\w*\s*=\s*(?:async\s*)?\()`)
+	reRustSym     = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl|mod)\s+`)
+	reGoSym       = regexp.MustCompile(`^(?:func\s+|type\s+[A-Za-z_]\w*\s+(?:struct|interface)\b)`)
+
+	generatedDiffNames = map[string]bool{
+		"sdkconfig":         true,
+		"sdkconfig.old":     true,
+		"dependencies.lock": true,
+		"package-lock.json": true,
+		"yarn.lock":         true,
+		"pnpm-lock.yaml":    true,
+		"cargo.lock":        true,
+		"poetry.lock":       true,
+		"composer.lock":     true,
+	}
+
+	mapIgnoreDirs = map[string]bool{
+		".git":               true,
+		"build":              true,
+		"build_mock":         true,
+		"build_harness":      true,
+		"managed_components": true,
+		".ccache":            true,
+		".cache":             true,
+		"node_modules":       true,
+		"__pycache__":        true,
+		".venv":              true,
+		"dist":               true,
+		"target":             true,
+		"_site":              true,
+		"_unsigned":          true,
+		"_signed":            true,
+		"_fw":                true,
+		"reports":            true,
+		"backups":            true,
+		"nvs-backups":        true,
+	}
+
+	mapSourceExts = map[string]bool{
+		".c": true, ".h": true, ".cpp": true, ".hpp": true, ".cc": true, ".hh": true,
+		".py": true, ".rs": true, ".ts": true, ".tsx": true, ".js": true, ".jsx": true, ".mjs": true, ".go": true,
+	}
+)
+
+// splitLinesLikePython splits text on \n (dropping a single trailing \n) and normalizes \r\n -> \n.
+func splitLinesLikePython(text string) []string {
+	if text == "" {
+		return nil
+	}
+	norm := strings.ReplaceAll(text, "\r\n", "\n")
+	if strings.HasSuffix(norm, "\n") {
+		norm = norm[:len(norm)-1]
+	}
+	if norm == "" {
+		return []string{""}
+	}
+	return strings.Split(norm, "\n")
+}
+
+// DecodeUTF8Replace converts raw bytes to UTF-8, replacing invalid sequences with U+FFFD.
+func DecodeUTF8Replace(raw []byte) string {
+	return strings.ToValidUTF8(string(raw), "\uFFFD")
+}
+
+// StripANSI removes ANSI CSI/OSC sequences and applies carriage-return line overwrites.
+func StripANSI(text string) string {
+	text = reANSICSI.ReplaceAllString(text, "")
+	text = strings.ReplaceAll(text, "\r\n", "\n")
+	if strings.ContainsRune(text, '\r') {
+		parts := strings.Split(text, "\n")
+		for i, ln := range parts {
+			ln = strings.TrimRight(ln, "\r")
+			if idx := strings.LastIndexByte(ln, '\r'); idx >= 0 {
+				ln = ln[idx+1:]
+			}
+			parts[i] = ln
+		}
+		return strings.Join(parts, "\n")
+	}
+	return text
+}
+
+// FitsPassthrough returns true when rawBytes is compact enough to pass through without an API call.
+func FitsPassthrough(rawBytes []byte) bool {
+	if len(rawBytes) > RunPassthroughMaxBytes {
+		return false
+	}
+	lines := splitLinesLikePython(DecodeUTF8Replace(rawBytes))
+	return len(lines) <= RunPassthroughMaxLines
+}
+
+// TrimBytes slices rawBytes cleanly on UTF-8 rune boundaries to at most maxBytes.
+func TrimBytes(rawBytes []byte, maxBytes int, fromTail bool) string {
+	if len(rawBytes) <= maxBytes {
+		return DecodeUTF8Replace(rawBytes)
+	}
+	dropped := len(rawBytes) - maxBytes
+	if fromTail {
+		slice := rawBytes[len(rawBytes)-maxBytes:]
+		for len(slice) > 0 && !utf8.RuneStart(slice[0]) {
+			slice = slice[1:]
+		}
+		body := strings.ToValidUTF8(string(slice), "")
+		return fmt.Sprintf("[... %s Bytes am Anfang gekürzt ...]\n%s", formatCommaInt64(int64(dropped)), body)
+	}
+	slice := rawBytes[:maxBytes]
+	for len(slice) > 0 && !utf8.Valid(slice) {
+		slice = slice[:len(slice)-1]
+	}
+	body := strings.ToValidUTF8(string(slice), "")
+	return fmt.Sprintf("%s\n[... %s Bytes am Ende gekürzt ...]", body, formatCommaInt64(int64(dropped)))
+}
+
+// PrestripBuildLog drops pure build-progress noise lines while keeping errors, context, and non-noise tail.
+func PrestripBuildLog(rawBytes []byte) []byte {
+	text := StripANSI(DecodeUTF8Replace(rawBytes))
+	lines := splitLinesLikePython(text)
+	if len(lines) <= 25 {
+		if len(text) < len(rawBytes) {
+			return []byte(text)
+		}
+		return rawBytes
+	}
+
+	n := len(lines)
+	keep := make([]bool, n)
+	tailStart := maxInt(0, n-20)
+	for idx := tailStart; idx < n; idx++ {
+		trimmed := strings.TrimSpace(lines[idx])
+		if trimmed != "" && !reLogNoise.MatchString(trimmed) {
+			keep[idx] = true
+		}
+	}
+
+	for idx, ln := range lines {
+		trimmed := strings.TrimSpace(ln)
+		if reLogSignal.MatchString(trimmed) {
+			start := maxInt(0, idx-2)
+			end := minInt(n, idx+3)
+			for k := start; k < end; k++ {
+				keep[k] = true
+			}
+		} else if trimmed != "" && !reLogNoise.MatchString(trimmed) {
+			keep[idx] = true
+		}
+	}
+
+	kept := make([]string, 0, n)
+	for i := 0; i < n; i++ {
+		if keep[i] {
+			kept = append(kept, lines[i])
+		}
+	}
+	removed := n - len(kept)
+	if removed < 5 {
+		if len(text) < len(rawBytes) {
+			return []byte(text)
+		}
+		return rawBytes
+	}
+	header := fmt.Sprintf("[ai-filter: %d Fortschritts-/Noise-Zeilen lokal entfernt]", removed)
+	out := make([]string, 0, len(kept)+1)
+	out = append(out, header)
+	out = append(out, kept...)
+	candidate := []byte(strings.Join(out, "\n"))
+	if len(candidate) < len(rawBytes) {
+		return candidate
+	}
+	return rawBytes
+}
+
+func isGeneratedDiffPath(path string) bool {
+	name := strings.ToLower(filepath.Base(strings.TrimSpace(path)))
+	if generatedDiffNames[name] || strings.HasPrefix(name, "dependencies.lock.") {
+		return true
+	}
+	return strings.HasSuffix(name, ".min.js") ||
+		strings.HasSuffix(name, ".min.css") ||
+		strings.HasSuffix(name, ".map")
+}
+
+// splitDiffParts splits a unified git diff at lines starting with "diff --git " (preserving line endings).
+func splitDiffParts(text string) []string {
+	if text == "" {
+		return nil
+	}
+	var parts []string
+	start := 0
+	pos := 0
+	for pos < len(text) {
+		nl := strings.IndexByte(text[pos:], '\n')
+		var lineEnd int
+		if nl == -1 {
+			lineEnd = len(text)
+		} else {
+			lineEnd = pos + nl + 1
+		}
+		line := text[pos:lineEnd]
+		if pos > start && strings.HasPrefix(line, "diff --git ") {
+			parts = append(parts, text[start:pos])
+			start = pos
+		}
+		pos = lineEnd
+	}
+	if start < len(text) {
+		parts = append(parts, text[start:])
+	}
+	return parts
+}
+
+func splitLinesKeepEnds(s string) []string {
+	if s == "" {
+		return nil
+	}
+	var lines []string
+	start := 0
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\n' {
+			lines = append(lines, s[start:i+1])
+			start = i + 1
+		}
+	}
+	if start < len(s) {
+		lines = append(lines, s[start:])
+	}
+	return lines
+}
+
+// PrestripDiff removes sensitive files and oversized generated/lockfile hunks locally.
+func PrestripDiff(rawBytes []byte, allowSingleFileSkip bool) ([]byte, bool) {
+	text := DecodeUTF8Replace(rawBytes)
+	parts := splitDiffParts(text)
+	if len(parts) <= 1 && !strings.HasPrefix(text, "diff --git ") {
+		return rawBytes, false
+	}
+
+	fileChunkCount := 0
+	for _, p := range parts {
+		if strings.HasPrefix(p, "diff --git ") {
+			fileChunkCount++
+		}
+	}
+
+	outParts := make([]string, 0, len(parts))
+	hadSensitive := false
+	for _, part := range parts {
+		lines := splitLinesKeepEnds(part)
+		first := ""
+		if len(lines) > 0 {
+			first = strings.TrimSpace(lines[0])
+		}
+		if m := reDiffHeader.FindStringSubmatch(first); len(m) == 3 {
+			aPath := m[1]
+			bPath := m[2]
+			if IsSensitivePath(bPath) || IsSensitivePath(aPath) {
+				hadSensitive = true
+				outParts = append(outParts, fmt.Sprintf("%s[WARNUNG: sensible Datei lokal vor Cloud-Upload entfernt (%d Zeilen): %s]\n", lines[0], len(lines), bPath))
+				continue
+			}
+			if len(lines) > 20 && isGeneratedDiffPath(bPath) && (allowSingleFileSkip || fileChunkCount > 1) {
+				outParts = append(outParts, fmt.Sprintf("%s[ai-filter: generierte/Lockfile-Datei lokal übersprungen (%d Zeilen): %s]\n", lines[0], len(lines), bPath))
+				continue
+			}
+		}
+		outParts = append(outParts, part)
+	}
+
+	candidate := []byte(strings.Join(outParts, ""))
+	if !hadSensitive && len(candidate) >= len(rawBytes) {
+		return rawBytes, false
+	}
+	return candidate, hadSensitive
+}
+
+// HasRemainingDiffHunks returns true if the diff still contains @@ hunk headers.
+func HasRemainingDiffHunks(rawBytes []byte) bool {
+	return reDiffHunk.Match(rawBytes)
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// BuildReadPayload parses `read [-q <question>] <files...> [trailing question]`.
+func BuildReadPayload(rest []string, maxBytes int) ([]byte, string, bool, error) {
+	question := ""
+	var candidates []string
+	for i := 0; i < len(rest); {
+		arg := rest[i]
+		if (arg == "-q" || arg == "--query") && i+1 < len(rest) {
+			question = strings.TrimSpace(rest[i+1])
+			i += 2
+			continue
+		}
+		candidates = append(candidates, arg)
+		i++
+	}
+
+	if question == "" && len(candidates) >= 2 && !fileExists(candidates[len(candidates)-1]) {
+		anyPrevExists := false
+		for _, p := range candidates[:len(candidates)-1] {
+			if fileExists(p) {
+				anyPrevExists = true
+				break
+			}
+		}
+		if anyPrevExists {
+			question = strings.TrimSpace(candidates[len(candidates)-1])
+			candidates = candidates[:len(candidates)-1]
+		}
+	}
+
+	if len(candidates) == 0 {
+		return nil, "", false, fmt.Errorf(`Usage: ai-filter read [-q "Frage"] <datei1> [datei2...]`)
+	}
+
+	perFileLimit := maxInt(16_000, maxBytes/len(candidates))
+	chunks := make([]string, 0, len(candidates))
+	var singleRaw []byte
+
+	for _, path := range candidates {
+		if IsSensitivePath(path) {
+			return nil, "", false, fmt.Errorf("Sensible Datei aus Sicherheitsgründen blockiert: %s", path)
+		}
+		info, err := os.Stat(path)
+		if err != nil || info.IsDir() {
+			return nil, "", false, fmt.Errorf("Datei nicht gefunden: %s", path)
+		}
+		dataBytes, err := os.ReadFile(path)
+		if err != nil {
+			return nil, "", false, err
+		}
+		probeLen := minInt(4096, len(dataBytes))
+		if bytes.IndexByte(dataBytes[:probeLen], 0) >= 0 {
+			return nil, "", false, fmt.Errorf("Binärdatei nicht unterstützt: %s", path)
+		}
+		if len(candidates) == 1 {
+			singleRaw = dataBytes
+		}
+
+		text := DecodeUTF8Replace(dataBytes)
+		lines := splitLinesLikePython(text)
+		numbered := text
+		if len(lines) <= 8000 {
+			buf := make([]string, len(lines))
+			for idx, ln := range lines {
+				buf[idx] = fmt.Sprintf("%d: %s", idx+1, ln)
+			}
+			numbered = strings.Join(buf, "\n")
+		}
+
+		enc := []byte(numbered)
+		if len(enc) > perFileLimit {
+			half := perFileLimit / 2
+			headSlice := enc[:half]
+			for len(headSlice) > 0 && !utf8.Valid(headSlice) {
+				headSlice = headSlice[:len(headSlice)-1]
+			}
+			tailSlice := enc[len(enc)-half:]
+			for len(tailSlice) > 0 && !utf8.RuneStart(tailSlice[0]) {
+				tailSlice = tailSlice[1:]
+			}
+			headS := strings.ToValidUTF8(string(headSlice), "")
+			tailS := strings.ToValidUTF8(string(tailSlice), "")
+			numbered = fmt.Sprintf("%s\n\n[... %s Bytes gekürzt ...]\n\n%s", headS, formatCommaInt64(int64(len(enc)-perFileLimit)), tailS)
+		}
+		chunks = append(chunks, fmt.Sprintf("=== FILE: %s (%d Zeilen, %s Bytes) ===\n%s", path, len(lines), formatCommaInt64(int64(len(dataBytes))), numbered))
+	}
+
+	passthroughOK := len(candidates) == 1 &&
+		question == "" &&
+		len(singleRaw) <= RunPassthroughMaxBytes &&
+		len(splitLinesLikePython(DecodeUTF8Replace(singleRaw))) <= RunPassthroughMaxLines
+
+	combined := []byte(strings.Join(chunks, "\n\n"))
+	finalQ := question
+	if finalQ == "" {
+		finalQ = "Fasse Inhalt, Struktur, wichtige Symbole/Befunde und etwaige Probleme mit exakten Datei:Zeile-Angaben kompakt zusammen."
+	}
+	if passthroughOK {
+		return singleRaw, finalQ, true, nil
+	}
+	return combined, finalQ, false, nil
+}
+
+func looksLikeFilePath(tok string) bool {
+	if tok == "" || strings.ContainsAny(tok, " \t\r\n") {
+		return false
+	}
+	if strings.Contains(tok, "/") {
+		return true
+	}
+	low := strings.ToLower(tok)
+	for _, ext := range []string{".log", ".txt", ".out", ".jsonl"} {
+		if strings.HasSuffix(low, ext) {
+			return true
+		}
+	}
+	return false
+}
+
+// BuildLogPayload parses `log [-q "Frage"] [<datei...>]` or reads piped stdin cleanly without blocking on a TTY.
+func BuildLogPayload(rest []string, stdinIsTTY bool, stdin io.Reader) (rawBytes []byte, customQuery string, inferredCWD string, exitCode int, err error) {
+	var pos []string
+	for i := 0; i < len(rest); {
+		arg := rest[i]
+		if arg == "-q" || arg == "--query" {
+			if i+1 >= len(rest) {
+				return nil, "", "", 2, fmt.Errorf("Option %s erwartet eine Frage", arg)
+			}
+			customQuery = strings.TrimSpace(rest[i+1])
+			i += 2
+			continue
+		}
+		if strings.HasPrefix(arg, "--query=") {
+			customQuery = strings.TrimSpace(strings.SplitN(arg, "=", 2)[1])
+			i++
+			continue
+		}
+		pos = append(pos, arg)
+		i++
+	}
+
+	var files []string
+	if len(pos) > 0 {
+		if customQuery != "" {
+			files = pos
+		} else {
+			var queryTokens []string
+			foundFile := false
+			for _, tok := range pos {
+				if fileExists(tok) {
+					files = append(files, tok)
+					foundFile = true
+					continue
+				}
+				if looksLikeFilePath(tok) {
+					return nil, "", "", 1, fmt.Errorf("Datei nicht gefunden: %s", tok)
+				}
+				queryTokens = append(queryTokens, tok)
+			}
+			if foundFile {
+				customQuery = strings.TrimSpace(strings.Join(queryTokens, " "))
+			} else if stdinIsTTY {
+				return nil, "", "", 2, fmt.Errorf(`Keine Log-Datei angegeben und stdin ist ein Terminal (PTY). Nutzung: ai-filter log [-q "Frage"] <datei...> oder per Pipe: cmd | ai-filter log [-q "Frage"]`)
+			} else {
+				customQuery = strings.TrimSpace(strings.Join(pos, " "))
+			}
+		}
+	} else {
+		if stdinIsTTY {
+			return nil, "", "", 2, fmt.Errorf(`Keine Log-Datei angegeben und stdin ist ein Terminal (PTY). Nutzung: ai-filter log [-q "Frage"] <datei...> oder per Pipe: cmd | ai-filter log [-q "Frage"]`)
+		}
+		if stdin != nil {
+			rawBytes, err = io.ReadAll(stdin)
+			if err != nil {
+				return nil, "", "", 1, err
+			}
+		}
+		return rawBytes, customQuery, "", 0, nil
+	}
+
+	if len(files) > 0 {
+		chunks := make([]string, 0, len(files))
+		for _, p := range files {
+			if IsSensitivePath(p) {
+				return nil, "", "", 1, fmt.Errorf("Sensible Datei aus Sicherheitsgründen blockiert: %s", p)
+			}
+			info, statErr := os.Stat(p)
+			if statErr != nil || info.IsDir() {
+				return nil, "", "", 1, fmt.Errorf("Datei nicht gefunden: %s", p)
+			}
+			dataBytes, readErr := os.ReadFile(p)
+			if readErr != nil {
+				return nil, "", "", 1, readErr
+			}
+			probeLen := minInt(4096, len(dataBytes))
+			if bytes.IndexByte(dataBytes[:probeLen], 0) >= 0 {
+				return nil, "", "", 1, fmt.Errorf("Binärdatei nicht unterstützt: %s", p)
+			}
+			if len(files) == 1 {
+				rawBytes = dataBytes
+			} else {
+				chunks = append(chunks, fmt.Sprintf("=== LOG: %s ===\n%s", p, DecodeUTF8Replace(dataBytes)))
+			}
+		}
+		if len(files) > 1 {
+			rawBytes = []byte(strings.Join(chunks, "\n\n"))
+		}
+		inferredCWD = InferCWD(files)
+		return rawBytes, customQuery, inferredCWD, 0, nil
+	}
+
+	if stdinIsTTY {
+		return nil, "", "", 2, fmt.Errorf(`Keine Log-Datei angegeben und stdin ist ein Terminal (PTY). Nutzung: ai-filter log [-q "Frage"] <datei...> oder per Pipe: cmd | ai-filter log [-q "Frage"]`)
+	}
+	if stdin != nil {
+		rawBytes, err = io.ReadAll(stdin)
+		if err != nil {
+			return nil, "", "", 1, err
+		}
+	}
+	return rawBytes, customQuery, "", 0, nil
+}
+
+// LoadIgnoreNames returns ignored directory names merged from .geminiignore and .aiignore.
+func LoadIgnoreNames(root string) map[string]bool {
+	names := make(map[string]bool, len(mapIgnoreDirs))
+	for k, v := range mapIgnoreDirs {
+		names[k] = v
+	}
+	for _, fname := range []string{".geminiignore", ".aiignore"} {
+		raw, err := os.ReadFile(filepath.Join(root, fname))
+		if err != nil {
+			continue
+		}
+		for _, ln := range splitLinesLikePython(DecodeUTF8Replace(raw)) {
+			item := strings.Trim(strings.TrimSpace(ln), "/")
+			if item != "" && !strings.HasPrefix(item, "#") && !strings.Contains(item, "*") {
+				names[item] = true
+			}
+		}
+	}
+	return names
+}
+
+type symbolItem struct {
+	Line int
+	Sig  string
+}
+
+// ExtractSymbols extracts top-level function/type declarations from supported source files.
+func ExtractSymbols(path string) []symbolItem {
+	ext := strings.ToLower(filepath.Ext(path))
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil
+	}
+	lines := splitLinesLikePython(DecodeUTF8Replace(raw))
+	var syms []symbolItem
+
+	switch ext {
+	case ".py":
+		for idx, ln := range lines {
+			if rePySym.MatchString(ln) {
+				syms = append(syms, symbolItem{Line: idx + 1, Sig: strings.TrimRight(ln, " \t\r\n")})
+			}
+		}
+	case ".c", ".h", ".cpp", ".hpp", ".cc", ".hh":
+		skipKW := map[string]bool{
+			"if": true, "for": true, "while": true, "switch": true,
+			"return": true, "else": true, "catch": true, "sizeof": true,
+		}
+		skipPrefixes := []string{"return ", "throw ", "delete ", "co_return ", "co_await ", "else "}
+		for idx, ln := range lines {
+			s := strings.TrimSpace(ln)
+			if s == "" || strings.HasPrefix(s, "//") || strings.HasPrefix(s, "/*") || strings.HasPrefix(s, "*") || strings.HasPrefix(s, "#") {
+				continue
+			}
+			hasSkipPref := false
+			for _, p := range skipPrefixes {
+				if strings.HasPrefix(s, p) {
+					hasSkipPref = true
+					break
+				}
+			}
+			if hasSkipPref {
+				continue
+			}
+			if reCTypeSym.MatchString(ln) {
+				syms = append(syms, symbolItem{Line: idx + 1, Sig: strings.TrimSpace(strings.TrimRight(s, "{"))})
+				continue
+			}
+			if (!strings.HasPrefix(ln, " ") && !strings.HasPrefix(ln, "\t")) || strings.HasPrefix(ln, "    ") {
+				beforeParen := strings.SplitN(s, "(", 2)[0]
+				if !strings.Contains(beforeParen, "=") {
+					if m := reCFnSym.FindStringSubmatch(s); len(m) >= 2 {
+						firstPart := strings.SplitN(m[1], "::", 2)[0]
+						if !skipKW[firstPart] && (strings.Contains(s, "{") || strings.HasSuffix(s, ";")) {
+							syms = append(syms, symbolItem{Line: idx + 1, Sig: strings.TrimSpace(strings.TrimRight(s, "{"))})
+						}
+					}
+				}
+			}
+		}
+	case ".ts", ".tsx", ".js", ".jsx", ".mjs":
+		for idx, ln := range lines {
+			s := strings.TrimSpace(ln)
+			if reJSSym.MatchString(s) {
+				syms = append(syms, symbolItem{Line: idx + 1, Sig: strings.TrimSpace(strings.TrimRight(s, "{"))})
+			}
+		}
+	case ".rs":
+		for idx, ln := range lines {
+			s := strings.TrimSpace(ln)
+			if reRustSym.MatchString(s) {
+				syms = append(syms, symbolItem{Line: idx + 1, Sig: strings.TrimSpace(strings.TrimRight(s, "{"))})
+			}
+		}
+	case ".go":
+		for idx, ln := range lines {
+			s := strings.TrimSpace(ln)
+			if reGoSym.MatchString(s) {
+				syms = append(syms, symbolItem{Line: idx + 1, Sig: strings.TrimSpace(strings.TrimRight(s, "{"))})
+			}
+		}
+	}
+	return syms
+}
+
+// RunMapMode walks source directories locally (0 API tokens) and prints symbol outlines.
+func RunMapMode(rest []string, stdout, stderr io.Writer) int {
+	t0 := time.Now()
+	maxLines := 300
+	var targets []string
+	for i := 0; i < len(rest); {
+		arg := rest[i]
+		if arg == "--max-lines" && i+1 < len(rest) {
+			v, err := strconv.Atoi(rest[i+1])
+			if err != nil {
+				fmt.Fprintln(stderr, "[ai-filter] Ungültiger Wert für --max-lines")
+				return 1
+			}
+			maxLines = maxInt(20, v)
+			i += 2
+			continue
+		}
+		targets = append(targets, arg)
+		i++
+	}
+	if len(targets) == 0 {
+		targets = []string{"."}
+	}
+
+	var files []string
+	for _, t := range targets {
+		info, err := os.Stat(t)
+		if err != nil {
+			fmt.Fprintf(stderr, "[ai-filter] Pfad nicht gefunden: %s\n", t)
+			return 1
+		}
+		if !info.IsDir() {
+			files = append(files, t)
+			continue
+		}
+		ignored := LoadIgnoreNames(t)
+		var walked []string
+		_ = filepath.WalkDir(t, func(p string, d fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return nil
+			}
+			if d.IsDir() {
+				if p != t {
+					name := d.Name()
+					if ignored[name] || strings.HasPrefix(name, ".") {
+						return filepath.SkipDir
+					}
+				}
+				return nil
+			}
+			if mapSourceExts[strings.ToLower(filepath.Ext(d.Name()))] {
+				walked = append(walked, p)
+			}
+			return nil
+		})
+		sort.Strings(walked)
+		files = append(files, walked...)
+	}
+
+	var outLines []string
+	omittedFiles := 0
+	var scannedBytes int64
+	for _, fpath := range files {
+		syms := ExtractSymbols(fpath)
+		if len(syms) == 0 {
+			continue
+		}
+		block := make([]string, 0, len(syms)+1)
+		block = append(block, fpath+":")
+		for _, sym := range syms {
+			sigRunes := []rune(sym.Sig)
+			if len(sigRunes) > 120 {
+				sigRunes = sigRunes[:120]
+			}
+			block = append(block, fmt.Sprintf("  L%d: %s", sym.Line, string(sigRunes)))
+		}
+		if len(outLines)+len(block) > maxLines {
+			omittedFiles++
+			continue
+		}
+		outLines = append(outLines, block...)
+		if st, err := os.Stat(fpath); err == nil {
+			scannedBytes += st.Size()
+		}
+	}
+
+	if len(outLines) == 0 {
+		fmt.Fprintln(stdout, "Keine passenden Quelldateien/Symbole gefunden.")
+		return 0
+	}
+	outputText := strings.Join(outLines, "\n")
+	if omittedFiles > 0 {
+		outputText += fmt.Sprintf("\n\n[... %d weitere Dateien gekürzt; Pfad eingrenzen oder --max-lines erhöhen]", omittedFiles)
+	}
+	fmt.Fprintln(stdout, outputText)
+	if scannedBytes > 0 {
+		RecordLocalStats(
+			"map",
+			int(scannedBytes),
+			len([]byte(outputText)),
+			time.Since(t0).Seconds(),
+			"map (0-API)",
+			InferCWD(targets),
+			stderr,
+		)
+	}
+	return 0
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

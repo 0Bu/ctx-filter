@@ -12,11 +12,12 @@ import (
 )
 
 const (
-	DefaultAgyFilterBin = "~/.local/bin/agy-filter"
+	DefaultAIFilterBin  = "~/.local/bin/ai-filter"
+	DefaultAgyFilterBin = DefaultAIFilterBin
 	DefaultRepairLock   = "~/.local/bin/agy-filter-repair-lock"
 )
 
-// Client abstracts CLI queries and safe maintenance operations for agy-tui.
+// Client abstracts CLI queries and safe maintenance operations for ai-filter.
 type Client interface {
 	FetchStats(ctx context.Context, includePassDirect bool, limit int) (Snapshot, error)
 	FetchBalance(ctx context.Context) (Balance, error)
@@ -26,7 +27,7 @@ type Client interface {
 	ClearRepairCache(ctx context.Context) (ClearCacheResult, error)
 }
 
-// ExecClient invokes agy-filter and agy-filter-repair-lock subprocesses.
+// ExecClient invokes ai-filter and agy-filter-repair-lock subprocesses.
 type ExecClient struct {
 	AgyFilterBin  string
 	RepairLockBin string

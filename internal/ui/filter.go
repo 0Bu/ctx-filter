@@ -4,7 +4,7 @@ import (
 	"sort"
 	"strings"
 
-	"agy-filter-tui/internal/data"
+	"ai-filter/internal/data"
 )
 
 type CallSort int

@@ -1,0 +1,843 @@
+package filter
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"ai-filter/internal/data"
+)
+
+type lockedCountBuffer struct {
+	mu           sync.Mutex
+	buf          bytes.Buffer
+	bytesWritten int64
+	linesWritten int64
+}
+
+func (b *lockedCountBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.bytesWritten += int64(len(p))
+	b.linesWritten += int64(bytes.Count(p, []byte{'\n'}))
+	return b.buf.Write(p)
+}
+
+func (b *lockedCountBuffer) Stats() (bytesWritten, linesWritten int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.bytesWritten, b.linesWritten
+}
+
+func (b *lockedCountBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	out := make([]byte, b.buf.Len())
+	copy(out, b.buf.Bytes())
+	return out
+}
+
+func formatShortBytes(n int64) string {
+	switch {
+	case n < 1024:
+		return fmt.Sprintf("%d B", n)
+	case n < 1024*1024:
+		return fmt.Sprintf("%.1f KB", float64(n)/1024.0)
+	default:
+		return fmt.Sprintf("%.1f MB", float64(n)/(1024.0*1024.0))
+	}
+}
+
+func terminateProcessGroup(pid int, done <-chan error) {
+	if pid <= 0 {
+		return
+	}
+	_ = syscall.Kill(-pid, syscall.SIGTERM)
+	select {
+	case <-done:
+		return
+	case <-time.After(2 * time.Second):
+	}
+	_ = syscall.Kill(-pid, syscall.SIGKILL)
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+	}
+}
+
+// TUIConfig holds parsed options for launching the interactive Bubble Tea TUI.
+type TUIConfig struct {
+	Interval       time.Duration
+	Limit          int
+	ShowPassDirect bool
+	NoBalance      bool
+	RepairLockBin  string
+}
+
+// ParseGlobalOptions extracts global backend/fallback flags before and (for non-run modes) after the subcommand.
+func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
+	prog := "ai-filter"
+	if len(argv) > 0 && argv[0] != "" {
+		prog = filepath.Base(argv[0])
+	}
+
+	var defaultBackend string
+	if strings.Contains(prog, "deepseek") {
+		defaultBackend = "deepseek"
+	} else if strings.Contains(prog, "openai") {
+		defaultBackend = "openai"
+	} else {
+		envBackend := strings.ToLower(getEnvDual("AI_FILTER_BACKEND", "AGY_FILTER_BACKEND"))
+		if envBackend == "openai" || envBackend == "deepseek" {
+			defaultBackend = envBackend
+		} else {
+			defaultBackend = "deepseek"
+		}
+	}
+
+	allowFallback := getEnvDual("AI_FILTER_FALLBACK", "AGY_FILTER_FALLBACK") != "0"
+
+	var args []string
+	if len(argv) > 1 {
+		args = argv[1:]
+	}
+	var rest []string
+	for i := 0; i < len(args); {
+		arg := args[i]
+		if arg == "-b" || arg == "--backend" {
+			if i+1 >= len(args) {
+				return "", false, nil, errors.New("Option --backend erwartet 'openai' oder 'deepseek'")
+			}
+			defaultBackend = strings.TrimSpace(strings.ToLower(args[i+1]))
+			i += 2
+			continue
+		}
+		if strings.HasPrefix(arg, "--backend=") {
+			defaultBackend = strings.TrimSpace(strings.ToLower(strings.SplitN(arg, "=", 2)[1]))
+			i++
+			continue
+		}
+		if arg == "--no-fallback" {
+			allowFallback = false
+			i++
+			continue
+		}
+		rest = append([]string(nil), args[i:]...)
+		break
+	}
+
+	if len(rest) > 0 {
+		switch rest[0] {
+		case "stats", "watch", "tui", "map", "log", "read", "commit", "ask":
+			modeHead := rest[0]
+			var cleanedTail []string
+			for j := 1; j < len(rest); {
+				tok := rest[j]
+				if tok == "-b" || tok == "--backend" {
+					if j+1 >= len(rest) {
+						return "", false, nil, errors.New("Option --backend erwartet 'openai' oder 'deepseek'")
+					}
+					defaultBackend = strings.TrimSpace(strings.ToLower(rest[j+1]))
+					j += 2
+					continue
+				}
+				if strings.HasPrefix(tok, "--backend=") {
+					defaultBackend = strings.TrimSpace(strings.ToLower(strings.SplitN(tok, "=", 2)[1]))
+					j++
+					continue
+				}
+				if tok == "--no-fallback" {
+					allowFallback = false
+					j++
+					continue
+				}
+				cleanedTail = append(cleanedTail, tok)
+				j++
+			}
+			rest = append([]string{modeHead}, cleanedTail...)
+		}
+	}
+
+	if defaultBackend != "openai" && defaultBackend != "deepseek" {
+		return "", false, nil, fmt.Errorf("Ungültiges Backend '%s' (erlaubt: openai, deepseek)", defaultBackend)
+	}
+	return defaultBackend, allowFallback, rest, nil
+}
+
+func runGitDiff(args []string, stderr io.Writer) []byte {
+	gitArgs := append([]string{"diff"}, args...)
+	cmd := exec.Command("git", gitArgs...)
+	var outBuf, errBuf bytes.Buffer
+	cmd.Stdout = &outBuf
+	cmd.Stderr = &errBuf
+	err := cmd.Run()
+	if err != nil && errBuf.Len() > 0 && stderr != nil {
+		_, _ = stderr.Write(errBuf.Bytes())
+	}
+	return outBuf.Bytes()
+}
+
+func parseStatsLimit(rest []string, def int) (int, error) {
+	for i := 0; i < len(rest); i++ {
+		tok := rest[i]
+		if tok == "--limit" {
+			if i+1 >= len(rest) {
+				return 0, errors.New("Option --limit erwartet eine nicht-negative Ganzzahl")
+			}
+			v, err := strconv.Atoi(rest[i+1])
+			if err != nil || v < 0 {
+				return 0, errors.New("Option --limit muss >= 0 sein")
+			}
+			return v, nil
+		}
+		if strings.HasPrefix(tok, "--limit=") {
+			v, err := strconv.Atoi(strings.SplitN(tok, "=", 2)[1])
+			if err != nil || v < 0 {
+				return 0, errors.New("Option --limit muss >= 0 sein")
+			}
+			return v, nil
+		}
+	}
+	return def, nil
+}
+
+func parseClearCooldownTarget(rest []string) (string, bool) {
+	for idx, tok := range rest {
+		if tok == "--clear-cooldown" {
+			if idx+1 < len(rest) && !strings.HasPrefix(rest[idx+1], "-") {
+				return strings.TrimSpace(strings.ToLower(rest[idx+1])), true
+			}
+			return "all", true
+		}
+		if strings.HasPrefix(tok, "--clear-cooldown=") {
+			val := strings.TrimSpace(strings.ToLower(strings.SplitN(tok, "=", 2)[1]))
+			if val == "" {
+				val = "all"
+			}
+			return val, true
+		}
+	}
+	return "", false
+}
+
+func hasFlag(rest []string, flag string) bool {
+	for _, r := range rest {
+		if r == flag {
+			return true
+		}
+	}
+	return false
+}
+
+func parseTUIConfig(rest []string) (TUIConfig, *bool, error) {
+	cfg := TUIConfig{
+		Interval:      2 * time.Second,
+		Limit:         500,
+		RepairLockBin: data.DefaultRepairLock,
+	}
+	var forceColor *bool
+
+	for i := 0; i < len(rest); i++ {
+		tok := rest[i]
+		switch {
+		case tok == "--all" || tok == "--include-pass-direct":
+			cfg.ShowPassDirect = true
+		case tok == "--no-balance":
+			cfg.NoBalance = true
+		case tok == "--color":
+			t := true
+			forceColor = &t
+		case tok == "--no-color":
+			f := false
+			forceColor = &f
+		case tok == "--interval":
+			if i+1 >= len(rest) {
+				return cfg, forceColor, errors.New("--interval erwartet eine Dauer (z.B. 2s)")
+			}
+			d, err := time.ParseDuration(rest[i+1])
+			if err != nil {
+				return cfg, forceColor, fmt.Errorf("ungültiges --interval %q: %w", rest[i+1], err)
+			}
+			cfg.Interval = d
+			i++
+		case strings.HasPrefix(tok, "--interval="):
+			raw := strings.SplitN(tok, "=", 2)[1]
+			d, err := time.ParseDuration(raw)
+			if err != nil {
+				return cfg, forceColor, fmt.Errorf("ungültiges --interval %q: %w", raw, err)
+			}
+			cfg.Interval = d
+		case tok == "--limit":
+			if i+1 >= len(rest) {
+				return cfg, forceColor, errors.New("--limit erwartet eine Ganzzahl >= 0")
+			}
+			v, err := strconv.Atoi(rest[i+1])
+			if err != nil {
+				return cfg, forceColor, fmt.Errorf("ungültiges --limit %q: %w", rest[i+1], err)
+			}
+			cfg.Limit = v
+			i++
+		case strings.HasPrefix(tok, "--limit="):
+			raw := strings.SplitN(tok, "=", 2)[1]
+			v, err := strconv.Atoi(raw)
+			if err != nil {
+				return cfg, forceColor, fmt.Errorf("ungültiges --limit %q: %w", raw, err)
+			}
+			cfg.Limit = v
+		case tok == "--repair-lock":
+			if i+1 >= len(rest) {
+				return cfg, forceColor, errors.New("--repair-lock erwartet einen Pfad")
+			}
+			cfg.RepairLockBin = rest[i+1]
+			i++
+		case strings.HasPrefix(tok, "--repair-lock="):
+			cfg.RepairLockBin = strings.SplitN(tok, "=", 2)[1]
+		}
+	}
+
+	if cfg.Interval < 200*time.Millisecond {
+		return cfg, forceColor, errors.New("--interval muss mindestens 200ms betragen")
+	}
+	if cfg.Limit < 0 {
+		return cfg, forceColor, errors.New("--limit muss >= 0 sein")
+	}
+	return cfg, forceColor, nil
+}
+
+func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, stdoutIsTTY bool) int {
+	hasJSON := hasFlag(rest, "--json")
+	withBalance := !hasFlag(rest, "--no-balance")
+	includePassDirect := hasFlag(rest, "--all") || hasFlag(rest, "--include-pass-direct")
+	var forceColor *bool
+	if hasFlag(rest, "--color") {
+		t := true
+		forceColor = &t
+	} else if hasFlag(rest, "--no-color") {
+		f := false
+		forceColor = &f
+	}
+
+	if hasFlag(rest, "--drain-spool") {
+		res := DrainSpoolReport()
+		if hasJSON {
+			b, _ := json.Marshal(res)
+			fmt.Fprintln(stdout, string(b))
+		} else if res.OK {
+			fmt.Fprintf(stdout, "Spool gedrainet (%d Einträge übernommen).\n", res.Drained)
+		} else {
+			errMsg := ""
+			if res.Error != nil {
+				errMsg = *res.Error
+			}
+			fmt.Fprintf(stderr, "[ai-filter] Spool-Drain unvollständig (%d offen): %s\n", res.SpoolPending, errMsg)
+		}
+		if res.OK {
+			return 0
+		}
+		return 1
+	}
+
+	if cdTarget, ok := parseClearCooldownTarget(rest); ok {
+		res, code := ClearCooldownReport(cdTarget)
+		if hasJSON {
+			b, _ := json.Marshal(res)
+			fmt.Fprintln(stdout, string(b))
+		} else if code == 0 {
+			fmt.Fprintf(stdout, "Quota-Cooldown für %s gelöscht.\n", cdTarget)
+		} else if res.Error != nil {
+			fmt.Fprintf(stderr, "[ai-filter] %s\n", *res.Error)
+		}
+		return code
+	}
+
+	if hasFlag(rest, "--reset") {
+		target := "all"
+		for idx, tok := range rest {
+			if tok == "--reset" {
+				if idx+1 < len(rest) && !strings.HasPrefix(rest[idx+1], "-") {
+					target = strings.ToLower(rest[idx+1])
+				}
+				break
+			}
+		}
+		return ResetStats(target, stdout, stderr)
+	}
+
+	if hasJSON {
+		limit, err := parseStatsLimit(rest, 500)
+		if err != nil {
+			fmt.Fprintf(stderr, "[ai-filter] %v\n", err)
+			return 1
+		}
+		if hasFlag(rest, "--balance-only") {
+			nowUTC := time.Now().UTC()
+			nowLocal := time.Now()
+			resp := data.BalanceOnlyResponse{
+				GeneratedAt:    nowUTC.Format("2006-01-02T15:04:05Z"),
+				GeneratedLocal: nowLocal.Format("15:04:05"),
+				Balance:        FetchDeepSeekBalanceDetailed(ctx, 4*time.Second),
+			}
+			b, _ := json.Marshal(resp)
+			fmt.Fprintln(stdout, string(b))
+			return 0
+		}
+		snap := BuildStatsSnapshot(ctx, withBalance, includePassDirect, limit)
+		b, _ := json.Marshal(snap)
+		fmt.Fprintln(stdout, string(b))
+		return 0
+	}
+
+	var bal *data.Balance
+	if withBalance {
+		bal = FetchDeepSeekBalance(ctx, 4*time.Second)
+	}
+	fmt.Fprintln(stdout, RenderStats(ResolveColor(forceColor, stdoutIsTTY), bal, includePassDirect))
+	return 0
+}
+
+// RunCLI executes the full ai-filter CLI (including TUI/watch, stats, map, run, read, hygiene, log, diff, commit, ask).
+func RunCLI(
+	argv []string,
+	stdin io.Reader,
+	stdinIsTTY bool,
+	stdout io.Writer,
+	stdoutIsTTY bool,
+	stderr io.Writer,
+	launchTUI func(TUIConfig) int,
+) int {
+	ctx := context.Background()
+	backend, allowFallback, args, err := ParseGlobalOptions(argv)
+	if err != nil {
+		fmt.Fprintf(stderr, "[ai-filter] %v\n", err)
+		return 1
+	}
+
+	var mode string
+	var rest []string
+	if len(args) == 0 {
+		if stdinIsTTY {
+			mode = "tui"
+		} else {
+			mode = "log"
+		}
+	} else {
+		switch args[0] {
+		case "-v", "--version", "version":
+			fmt.Fprintf(stdout, "ai-filter %s\n", Version)
+			return 0
+		case "-h", "--help", "help":
+			fmt.Fprintln(stdout, UsageText)
+			return 0
+		default:
+			if strings.HasPrefix(args[0], "-") && stdinIsTTY {
+				mode = "tui"
+				rest = args
+			} else {
+				mode = args[0]
+				rest = args[1:]
+			}
+		}
+	}
+
+	if mode == "tui" || mode == "watch" {
+		if hasFlag(rest, "-h") || hasFlag(rest, "--help") {
+			fmt.Fprintln(stdout, UsageText)
+			return 0
+		}
+		if hasFlag(rest, "--version") {
+			fmt.Fprintf(stdout, "ai-filter %s\n", Version)
+			return 0
+		}
+		cfg, forceColor, err := parseTUIConfig(rest)
+		if err != nil {
+			fmt.Fprintf(stderr, "[ai-filter] %v\n", err)
+			return 1
+		}
+		if stdoutIsTTY && launchTUI != nil {
+			return launchTUI(cfg)
+		}
+		var bal *data.Balance
+		if !cfg.NoBalance {
+			bal = FetchDeepSeekBalance(ctx, 4*time.Second)
+		}
+		fmt.Fprintln(stdout, RenderStats(ResolveColor(forceColor, stdoutIsTTY), bal, cfg.ShowPassDirect))
+		return 0
+	}
+
+	if mode == "stats" {
+		return runStatsCLI(ctx, rest, stdout, stderr, stdoutIsTTY)
+	}
+
+	if mode == "map" {
+		return RunMapMode(rest, stdout, stderr)
+	}
+
+	switch mode {
+	case "log", "diff", "commit", "ask", "run", "read", "hygiene":
+	default:
+		fmt.Fprintln(stderr, UsageText)
+		return 1
+	}
+
+	fromTail := mode == "log" || mode == "run"
+	taskPrompt := ""
+	var rawBytes []byte
+	prestripSavedTokens := 0
+	hasRawInput := true
+	exitCode := 0
+	inferredCWD := SafeGetcwd()
+
+	switch mode {
+	case "run":
+		if len(rest) == 0 {
+			fmt.Fprintln(stderr, "Usage: ai-filter run <befehl...>")
+			return 1
+		}
+		if IsHookGuardedCommand(rest) {
+			fmt.Fprintln(
+				stderr,
+				"[ai-filter] Sicherheits-/Hook-Regel: espsecure / gh pr merge|create / git push "+
+					"nicht über ai-filter wrappen, sondern direkt ausführen.",
+			)
+			return 2
+		}
+		tRun := time.Now()
+		var cmd *exec.Cmd
+		if len(rest) == 1 {
+			cmd = exec.Command("sh", "-c", rest[0])
+		} else {
+			cmd = exec.Command(rest[0], rest[1:]...)
+		}
+		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+		var outBuf lockedCountBuffer
+		cmd.Stdout = &outBuf
+		cmd.Stderr = &outBuf
+		if startErr := cmd.Start(); startErr != nil {
+			if errors.Is(startErr, exec.ErrNotFound) || errors.Is(startErr, os.ErrNotExist) {
+				fmt.Fprintf(stderr, "[ai-filter] Befehl nicht gefunden: %v\n", startErr)
+				return 127
+			}
+			fmt.Fprintf(stderr, "[ai-filter] Ausführungsfehler: %v\n", startErr)
+			return 1
+		}
+
+		done := make(chan error, 1)
+		go func() {
+			done <- cmd.Wait()
+		}()
+
+		runTimeout := ResolveRunTimeout()
+		var timeoutChan <-chan time.Time
+		if runTimeout > 0 {
+			timer := time.NewTimer(runTimeout)
+			defer timer.Stop()
+			timeoutChan = timer.C
+		}
+
+		hbInterval := ResolveHeartbeatInterval()
+		var hbChan <-chan time.Time
+		if hbInterval > 0 && stderr != nil {
+			ticker := time.NewTicker(hbInterval)
+			defer ticker.Stop()
+			hbChan = ticker.C
+		}
+
+		var runErr error
+		waitFinished := false
+		for !waitFinished {
+			select {
+			case runErr = <-done:
+				waitFinished = true
+			case <-hbChan:
+				bw, lw := outBuf.Stats()
+				elapsedS := int(time.Since(tRun).Seconds())
+				fmt.Fprintf(stderr, "[ai-filter] aktiv: Befehl läuft seit %ds (%d Zeilen, %s erfasst)…\n", elapsedS, lw, formatShortBytes(bw))
+			case <-timeoutChan:
+				pid := cmd.Process.Pid
+				terminateProcessGroup(pid, done)
+				timeoutS := int(runTimeout.Seconds())
+				if timeoutS < 1 {
+					timeoutS = int(time.Since(tRun).Seconds())
+				}
+				if stderr != nil {
+					fmt.Fprintf(stderr, "[ai-filter] TIMEOUT nach %ds (AI_FILTER_CMD_TIMEOUT_S) — Prozessgruppe %d beendet.\n", timeoutS, pid)
+				}
+				tailBytes := outBuf.Bytes()
+				tailLines := splitLinesLikePython(DecodeUTF8Replace(tailBytes))
+				if len(tailLines) > 80 {
+					tailLines = tailLines[len(tailLines)-80:]
+				}
+				if len(tailLines) > 0 && strings.TrimSpace(strings.Join(tailLines, "")) != "" {
+					fmt.Fprintln(stdout, strings.Join(tailLines, "\n"))
+				}
+				fmt.Fprintf(stdout, "\n[ai-filter: COMMAND_TIMEOUT nach %ds — Prozessgruppe beendet | Exit-Code: 124]\n", timeoutS)
+				return 124
+			case <-ctx.Done():
+				pid := cmd.Process.Pid
+				terminateProcessGroup(pid, done)
+				if stderr != nil {
+					fmt.Fprintf(stderr, "[ai-filter] ABGEBROCHEN (%v) — Prozessgruppe %d beendet.\n", ctx.Err(), pid)
+				}
+				return 130
+			}
+		}
+
+		if runErr != nil {
+			var exitErr *exec.ExitError
+			if errors.As(runErr, &exitErr) {
+				exitCode = exitErr.ExitCode()
+			} else if errors.Is(runErr, exec.ErrNotFound) || errors.Is(runErr, os.ErrNotExist) {
+				fmt.Fprintf(stderr, "[ai-filter] Befehl nicht gefunden: %v\n", runErr)
+				return 127
+			} else {
+				fmt.Fprintf(stderr, "[ai-filter] Ausführungsfehler: %v\n", runErr)
+				return 1
+			}
+		}
+		rawBytes = outBuf.Bytes()
+
+		probeLen := minInt(4096, len(rawBytes))
+		if bytes.IndexByte(rawBytes[:probeLen], 0) >= 0 {
+			_, _ = stdout.Write(rawBytes)
+			return exitCode
+		}
+		if len(bytes.TrimSpace(rawBytes)) == 0 {
+			if len(rawBytes) > 0 {
+				_, _ = stdout.Write(rawBytes)
+			}
+			return exitCode
+		}
+		if FitsPassthrough(rawBytes) {
+			RecordLocalStats("run", len(rawBytes), len(rawBytes), time.Since(tRun).Seconds(), "pass-direct", inferredCWD, stderr)
+			_, _ = stdout.Write(rawBytes)
+			return exitCode
+		}
+
+		origLen := len(rawBytes)
+		rawBytes = PrestripBuildLog(rawBytes)
+		if origLen > len(rawBytes) {
+			prestripSavedTokens = (origLen - len(rawBytes)) / 4
+		}
+		if FitsPassthrough(rawBytes) {
+			tierName := "pass-direct"
+			inLen := len(rawBytes)
+			if prestripSavedTokens > 0 {
+				tierName = "pass-strip"
+				inLen = origLen
+			}
+			RecordLocalStats("run", inLen, len(rawBytes), time.Since(tRun).Seconds(), tierName, inferredCWD, stderr)
+			_, _ = stdout.Write(rawBytes)
+			return exitCode
+		}
+		if exitCode == 0 {
+			taskPrompt = "Fasse das Build-/Test-Ergebnis und etwaige Warnungen kompakt zusammen."
+		} else {
+			taskPrompt = fmt.Sprintf("Befehl scheiterte mit Exit-Code %d. Extrahiere alle Fehler mit Datei:Zeile, Ursache und relevantem Log-Ausschnitt.", exitCode)
+		}
+
+	case "read":
+		tRead := time.Now()
+		inferredCWD = InferCWD(rest)
+		var passthroughOK bool
+		rawBytes, taskPrompt, passthroughOK, err = BuildReadPayload(rest, MaxInputBytes)
+		if err != nil {
+			fmt.Fprintf(stderr, "[ai-filter] %v\n", err)
+			return 1
+		}
+		if len(bytes.TrimSpace(rawBytes)) == 0 {
+			fmt.Fprintln(stdout, "Datei(en) leer.")
+			return 0
+		}
+		if passthroughOK {
+			RecordLocalStats("read", len(rawBytes), len(rawBytes), time.Since(tRead).Seconds(), "pass-direct", inferredCWD, stderr)
+			_, _ = stdout.Write(rawBytes)
+			return 0
+		}
+
+	case "hygiene":
+		taskPrompt = "Prüfe diesen Git-Diff kompakt auf: " +
+			"1) Nicht-englische Kommentare/Strings/UI-Texte (wo Englisch erwartet), " +
+			"2) Privacy/Secrets (private IPs wie 192.168.x/10.x, echte MACs, VINs, Keys/Tokens), " +
+			"3) offensichtliche Bugs (Buffer-Overflows, Resource-/FD-Leaks, uninitialisierte Felder, Null-Derefs). " +
+			"Nenne exakt Datei:Zeile pro Befund oder 'CLEAN', falls unauffällig."
+		tHyg := time.Now()
+		if stdinIsTTY || len(rest) > 0 {
+			rawBytes = runGitDiff(rest, stderr)
+			if len(bytes.TrimSpace(rawBytes)) == 0 && len(rest) == 0 {
+				rawBytes = runGitDiff([]string{"--staged"}, stderr)
+			}
+		} else {
+			rawBytes, _ = io.ReadAll(stdin)
+		}
+		if len(bytes.TrimSpace(rawBytes)) == 0 {
+			fmt.Fprintln(stdout, "Kein Diff für Hygiene-Prüfung gefunden.")
+			return 0
+		}
+		origLen := len(rawBytes)
+		var hadSensitive bool
+		rawBytes, hadSensitive = PrestripDiff(rawBytes, true)
+		if origLen > len(rawBytes) {
+			prestripSavedTokens = (origLen - len(rawBytes)) / 4
+		}
+		if !HasRemainingDiffHunks(rawBytes) && !hadSensitive {
+			msg := "CLEAN (nur generierte/Lockfile-Dateien im Diff; lokal übersprungen)"
+			fmt.Fprintln(stdout, msg)
+			if prestripSavedTokens > 0 {
+				RecordLocalStats("hygiene", origLen, len(msg), time.Since(tHyg).Seconds(), "pass-strip", inferredCWD, stderr)
+			}
+			return 0
+		}
+
+	case "log":
+		var customQuery, logCWD string
+		var logCode int
+		rawBytes, customQuery, logCWD, logCode, err = BuildLogPayload(rest, stdinIsTTY, stdin)
+		if err != nil {
+			fmt.Fprintf(stderr, "[ai-filter] %v\n", err)
+			if logCode != 0 {
+				return logCode
+			}
+			return 1
+		}
+		if logCWD != "" {
+			inferredCWD = logCWD
+		}
+		if customQuery != "" {
+			taskPrompt = customQuery
+		} else {
+			taskPrompt = "Extrahiere alle Compiler-, Test- oder Laufzeitfehler mit Datei:Zeile, Ursache und dem relevanten Log-Ausschnitt."
+		}
+		tLog := time.Now()
+		if len(bytes.TrimSpace(rawBytes)) == 0 {
+			fmt.Fprintln(stdout, "Keine Log-Eingabe vorhanden.")
+			return 0
+		}
+		probeLen := minInt(4096, len(rawBytes))
+		if bytes.IndexByte(rawBytes[:probeLen], 0) >= 0 {
+			fmt.Fprintln(stderr, "[ai-filter] Binärdaten im log-Modus nicht unterstützt.")
+			return 1
+		}
+		if customQuery == "" && FitsPassthrough(rawBytes) {
+			RecordLocalStats("log", len(rawBytes), len(rawBytes), time.Since(tLog).Seconds(), "pass-direct", inferredCWD, stderr)
+			_, _ = stdout.Write(rawBytes)
+			return 0
+		}
+		origLen := len(rawBytes)
+		rawBytes = PrestripBuildLog(rawBytes)
+		if origLen > len(rawBytes) {
+			prestripSavedTokens = (origLen - len(rawBytes)) / 4
+		}
+		if customQuery == "" && FitsPassthrough(rawBytes) {
+			tierName := "pass-direct"
+			inLen := len(rawBytes)
+			if prestripSavedTokens > 0 {
+				tierName = "pass-strip"
+				inLen = origLen
+			}
+			RecordLocalStats("log", inLen, len(rawBytes), time.Since(tLog).Seconds(), tierName, inferredCWD, stderr)
+			_, _ = stdout.Write(rawBytes)
+			return 0
+		}
+
+	case "diff":
+		taskPrompt = "Fasse die Änderungen dieses Git-Diffs kompakt pro Datei zusammen und nenne potenzielle Risiken oder Fehler."
+		if stdinIsTTY || len(rest) > 0 {
+			rawBytes = runGitDiff(rest, stderr)
+		} else {
+			rawBytes, _ = io.ReadAll(stdin)
+		}
+		if len(bytes.TrimSpace(rawBytes)) == 0 {
+			fmt.Fprintln(stdout, "Kein Diff vorhanden.")
+			return 0
+		}
+		origLen := len(rawBytes)
+		rawBytes, _ = PrestripDiff(rawBytes, false)
+		if origLen > len(rawBytes) {
+			prestripSavedTokens = (origLen - len(rawBytes)) / 4
+		}
+
+	case "commit":
+		taskPrompt = "Erstelle eine präzise Conventional-Commit-Message (1 Titelzeile + max. 5 Bullet-Points) für diesen Diff."
+		rawBytes = runGitDiff([]string{"--staged"}, stderr)
+		if len(bytes.TrimSpace(rawBytes)) == 0 {
+			rawBytes = runGitDiff(nil, stderr)
+		}
+		if len(bytes.TrimSpace(rawBytes)) == 0 {
+			fmt.Fprintln(stdout, "Keine Änderungen für Commit-Entwurf gefunden.")
+			return 0
+		}
+		origLen := len(rawBytes)
+		rawBytes, _ = PrestripDiff(rawBytes, false)
+		if origLen > len(rawBytes) {
+			prestripSavedTokens = (origLen - len(rawBytes)) / 4
+		}
+
+	case "ask":
+		taskPrompt = strings.TrimSpace(strings.Join(rest, " "))
+		if taskPrompt == "" {
+			taskPrompt = "Fasse den Inhalt kompakt zusammen."
+		}
+		if stdinIsTTY {
+			hasRawInput = false
+		} else {
+			rawBytes, _ = io.ReadAll(stdin)
+			if len(bytes.TrimSpace(rawBytes)) == 0 {
+				hasRawInput = false
+			}
+		}
+	}
+
+	var userContent string
+	var overhead int
+	if !hasRawInput {
+		userContent = taskPrompt
+		overhead = len(SystemPrompt) / 4
+	} else {
+		snippet := TrimBytes(rawBytes, MaxInputBytes, fromTail)
+		suffix := fmt.Sprintf("\n\n---\nAufgabe: %s\n", taskPrompt)
+		userContent = snippet + suffix
+		overhead = (len(SystemPrompt) + len(suffix)) / 4
+	}
+
+	result, failureReason := InvokeWithFallback(ctx, backend, allowFallback, userContent, overhead, mode, stderr)
+	if result == nil {
+		if mode == "run" {
+			lines := splitLinesLikePython(DecodeUTF8Replace(rawBytes))
+			if len(lines) > 80 {
+				lines = lines[len(lines)-80:]
+			}
+			if len(lines) > 0 {
+				fmt.Fprintln(stdout, strings.Join(lines, "\n"))
+			}
+			fmt.Fprintf(
+				stdout,
+				"\n[ai-filter: FILTER_FAILED — %s | "+
+					"Repair-Lock prüfen (~/.local/bin/agy-filter-repair-lock), per Repair-Subagent untersuchen/beheben; "+
+					"falls nicht behebbar, Arbeit anhalten und Nutzer berichten.]\n",
+				failureReason,
+			)
+			return exitCode
+		}
+		return 1
+	}
+
+	RecordStats(mode, *result, prestripSavedTokens, inferredCWD, stderr)
+	fmt.Fprintln(stdout, result.Content)
+	fmt.Fprintln(stdout)
+	if mode == "run" {
+		fmt.Fprintf(stdout, "[Exit-Code: %d]\n", exitCode)
+	}
+	fmt.Fprintln(stdout, FormatFooter(*result, prestripSavedTokens))
+	return exitCode
+}

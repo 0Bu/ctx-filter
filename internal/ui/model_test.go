@@ -9,7 +9,7 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
 
-	"agy-filter-tui/internal/data"
+	"ai-filter/internal/data"
 )
 
 type mockClient struct {
@@ -385,7 +385,207 @@ func TestResponsiveResizeRendering(t *testing.T) {
 	m = next.(Model)
 	m.modal = ModalHelp
 	helpView := m.View()
-	if lipgloss.Height(helpView) > 24 || !strings.Contains(helpView, "agy-tui Hilfe") {
+	if lipgloss.Height(helpView) > 24 || !strings.Contains(helpView, "ai-filter Hilfe") {
 		t.Fatalf("help modal clipped at 80x24 (h=%d):\n%s", lipgloss.Height(helpView), helpView)
+	}
+}
+
+func sendMouse(m Model, x, y int, action tea.MouseAction, btn tea.MouseButton) (Model, tea.Cmd) {
+	next, cmd := m.Update(tea.MouseMsg{X: x, Y: y, Action: action, Button: btn})
+	return next.(Model), cmd
+}
+
+func TestMouseSupportAndToggle(t *testing.T) {
+	m, _ := newLoadedModel(t)
+	if !m.mouseEnabled {
+		t.Fatal("expected mouseEnabled=true by default")
+	}
+
+	// 'o' cycles mode filter in TabCalls
+	m, _ = sendKey(m, runeKey('2'))
+	m, _ = sendKey(m, runeKey('o'))
+	if m.callMode == "" {
+		t.Fatal("expected 'o' to cycle callMode in TabCalls")
+	}
+	m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyEsc})
+
+	// Wheel down/up scrolls calls cursor, wheel is absorbed in TabOverview & modals
+	m, _ = sendMouse(m, 10, 10, tea.MouseActionPress, tea.MouseButtonWheelDown)
+	if m.callCursor != 1 {
+		t.Fatalf("expected wheel down to move callCursor to 1, got %d", m.callCursor)
+	}
+	m, _ = sendMouse(m, 10, 10, tea.MouseActionPress, tea.MouseButtonWheelUp)
+	if m.callCursor != 0 {
+		t.Fatalf("expected wheel up to move callCursor to 0, got %d", m.callCursor)
+	}
+
+	// Left click on row 1 selects it; second click on row 1 opens ModalDetail; right click closes it
+	m, _ = sendMouse(m, 5, 11, tea.MouseActionPress, tea.MouseButtonLeft)
+	if m.callCursor != 1 || m.modal != ModalNone {
+		t.Fatalf("expected first row click to select idx 1, got cursor=%d modal=%v", m.callCursor, m.modal)
+	}
+	m, _ = sendMouse(m, 5, 11, tea.MouseActionPress, tea.MouseButtonLeft)
+	if m.modal != ModalDetail {
+		t.Fatalf("expected second click on selected row to open ModalDetail, got %v", m.modal)
+	}
+	// Wheel while modal open does not change cursor
+	m, _ = sendMouse(m, 5, 11, tea.MouseActionPress, tea.MouseButtonWheelDown)
+	if m.callCursor != 1 {
+		t.Fatalf("expected wheel absorbed while modal open, got %d", m.callCursor)
+	}
+	m, _ = sendMouse(m, 5, 11, tea.MouseActionPress, tea.MouseButtonRight)
+	if m.modal != ModalNone {
+		t.Fatalf("expected right click to close ModalDetail, got %v", m.modal)
+	}
+
+	// Click on TabWorkspaces pill in tab bar (y=5)
+	lay := m.tabBarLayout()
+	m, _ = sendMouse(m, lay.tabs[2].startX+1, 5, tea.MouseActionPress, tea.MouseButtonLeft)
+	if m.activeTab != TabWorkspaces {
+		t.Fatalf("expected click on tab 3 to switch to TabWorkspaces, got %v", m.activeTab)
+	}
+
+	// Wheel down in TabWorkspaces, then click row 1 (stacked at width=100 -> firstRowY=17, row 1=18) twice to jump to TabCalls filtered by workspace
+	m, _ = sendMouse(m, 10, 10, tea.MouseActionPress, tea.MouseButtonWheelDown)
+	if m.wsCursor != 1 {
+		t.Fatalf("expected wheel down in TabWorkspaces to move wsCursor to 1, got %d", m.wsCursor)
+	}
+	// Reset cursor to 0 with wheel up, click row 1 twice
+	m, _ = sendMouse(m, 10, 10, tea.MouseActionPress, tea.MouseButtonWheelUp)
+	m, _ = sendMouse(m, 5, 18, tea.MouseActionPress, tea.MouseButtonLeft)
+	if m.wsCursor != 1 || m.activeTab != TabWorkspaces {
+		t.Fatalf("expected first click on ws row 1 to select it, got cursor=%d tab=%v", m.wsCursor, m.activeTab)
+	}
+	expectedWs := m.filteredWorkspaces()[1].Name
+	m, _ = sendMouse(m, 5, 18, tea.MouseActionPress, tea.MouseButtonLeft)
+	if m.activeTab != TabCalls || m.callWs != expectedWs {
+		t.Fatalf("expected second click on ws row 1 to jump to TabCalls filtered by %q, got tab=%v ws=%q", expectedWs, m.activeTab, m.callWs)
+	}
+
+	// Toggle mouse OFF with 'm' -> returns DisableMouse cmd and ignores mouse events
+	m, offCmd := sendKey(m, runeKey('m'))
+	if m.mouseEnabled || offCmd == nil {
+		t.Fatalf("expected mouseEnabled=false and DisableMouse cmd, got enabled=%v cmd=%v", m.mouseEnabled, offCmd)
+	}
+	prevCursor := m.callCursor
+	m, _ = sendMouse(m, 10, 10, tea.MouseActionPress, tea.MouseButtonWheelDown)
+	if m.callCursor != prevCursor {
+		t.Fatalf("expected mouse events ignored when mouseEnabled=false")
+	}
+
+	// Toggle mouse ON with 'm' -> returns EnableMouseCellMotion cmd
+	m, onCmd := sendKey(m, runeKey('m'))
+	if !m.mouseEnabled || onCmd == nil {
+		t.Fatalf("expected mouseEnabled=true and EnableMouseCellMotion cmd, got enabled=%v cmd=%v", m.mouseEnabled, onCmd)
+	}
+}
+
+func TestHelpModalContentAndScrolling(t *testing.T) {
+	m, _ := newLoadedModel(t)
+
+	// Large terminal: fits completely without scrolling and shows all stat explanations
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 48})
+	m = next.(Model)
+	m, _ = sendKey(m, runeKey('?'))
+	if m.modal != ModalHelp {
+		t.Fatalf("expected ModalHelp, got %v", m.modal)
+	}
+	if m.helpMaxScroll() != 0 {
+		t.Fatalf("expected helpMaxScroll() == 0 at 120x48, got %d", m.helpMaxScroll())
+	}
+	largeView := m.View()
+	if lipgloss.Width(largeView) > 120 || lipgloss.Height(largeView) > 48 {
+		t.Fatalf("help modal exceeded 120x48: %dx%d", lipgloss.Width(largeView), lipgloss.Height(largeView))
+	}
+	for _, needle := range []string{
+		"Netto ×5",
+		"Roh → Filter",
+		"OFF-PEAK",
+		"pass-strip",
+		"pass-direct",
+		"Prestrip vor API",
+		"Spool",
+		"Cooldown",
+		"Repair-Lock",
+		"Tastenkürzel",
+	} {
+		if !strings.Contains(largeView, needle) {
+			t.Fatalf("expected help modal to explain %q, got:\n%s", needle, largeView)
+		}
+	}
+
+	// Small terminals: 80x24 and 60x16 must fit cleanly and allow scrolling
+	for _, sz := range []struct{ w, h int }{{80, 24}, {60, 16}} {
+		next, _ = m.Update(tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
+		m = next.(Model)
+		m, _ = sendKey(m, runeKey('g'))
+		if m.helpScroll != 0 {
+			t.Fatalf("expected helpScroll=0 after 'g' at %dx%d, got %d", sz.w, sz.h, m.helpScroll)
+		}
+		if m.helpMaxScroll() <= 0 {
+			t.Fatalf("expected scrollable help at %dx%d", sz.w, sz.h)
+		}
+		v := m.View()
+		if lipgloss.Width(v) > sz.w || lipgloss.Height(v) > sz.h {
+			t.Fatalf("help modal clipped at %dx%d: %dx%d", sz.w, sz.h, lipgloss.Width(v), lipgloss.Height(v))
+		}
+		if !strings.Contains(v, "1–") {
+			t.Fatalf("expected scroll range indicator at %dx%d, got:\n%s", sz.w, sz.h, v)
+		}
+
+		// Key scrolling: j, k, PgDn, PgUp, G, g
+		m, _ = sendKey(m, runeKey('j'))
+		if m.helpScroll != 1 {
+			t.Fatalf("expected helpScroll=1 after 'j', got %d", m.helpScroll)
+		}
+		m, _ = sendKey(m, runeKey('k'))
+		if m.helpScroll != 0 {
+			t.Fatalf("expected helpScroll=0 after 'k', got %d", m.helpScroll)
+		}
+		m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyPgDown})
+		if m.helpScroll <= 0 {
+			t.Fatalf("expected helpScroll > 0 after PgDn, got %d", m.helpScroll)
+		}
+		m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyPgUp})
+		if m.helpScroll != 0 {
+			t.Fatalf("expected helpScroll=0 after PgUp, got %d", m.helpScroll)
+		}
+		m, _ = sendKey(m, runeKey('G'))
+		if m.helpScroll != m.helpMaxScroll() {
+			t.Fatalf("expected helpScroll == max (%d) after 'G', got %d", m.helpMaxScroll(), m.helpScroll)
+		}
+		bottomView := m.View()
+		if !strings.Contains(bottomView, "Hilfe öffnen/schließen") {
+			t.Fatalf("expected last help item visible after 'G' at %dx%d, got:\n%s", sz.w, sz.h, bottomView)
+		}
+		if sz.h >= 24 && !strings.Contains(bottomView, "Tastenkürzel") {
+			t.Fatalf("expected bottom section header 'Tastenkürzel' visible after 'G' at %dx%d, got:\n%s", sz.w, sz.h, bottomView)
+		}
+		if lipgloss.Width(bottomView) > sz.w || lipgloss.Height(bottomView) > sz.h {
+			t.Fatalf("scrolled help modal exceeded %dx%d: %dx%d", sz.w, sz.h, lipgloss.Width(bottomView), lipgloss.Height(bottomView))
+		}
+
+		// Mouse wheel scrolling inside help modal
+		m, _ = sendKey(m, runeKey('g'))
+		m, _ = sendMouse(m, 10, 10, tea.MouseActionPress, tea.MouseButtonWheelDown)
+		if m.helpScroll != 1 {
+			t.Fatalf("expected helpScroll=1 after wheel down, got %d", m.helpScroll)
+		}
+		m, _ = sendMouse(m, 10, 10, tea.MouseActionPress, tea.MouseButtonWheelUp)
+		if m.helpScroll != 0 {
+			t.Fatalf("expected helpScroll=0 after wheel up, got %d", m.helpScroll)
+		}
+	}
+
+	// Closing and reopening resets helpScroll to 0
+	m, _ = sendKey(m, runeKey('G'))
+	m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyEsc})
+	if m.modal != ModalNone || m.helpScroll != 0 {
+		t.Fatalf("expected modal closed and helpScroll reset on Esc, got modal=%v scroll=%d", m.modal, m.helpScroll)
+	}
+	m, _ = sendKey(m, runeKey('G')) // unrelated key when closed shouldn't set helpScroll
+	m, _ = sendKey(m, runeKey('?'))
+	if m.modal != ModalHelp || m.helpScroll != 0 {
+		t.Fatalf("expected help reopened at scroll=0, got modal=%v scroll=%d", m.modal, m.helpScroll)
 	}
 }
