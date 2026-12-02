@@ -8,12 +8,12 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
-	"agy-filter-tui/internal/data"
+	"ai-filter/internal/data"
 )
 
 func (m Model) View() string {
 	if m.width <= 0 || m.height <= 0 {
-		return "Lade agy-tui…"
+		return "Lade ai-filter…"
 	}
 	if m.width < 60 || m.height < 16 {
 		msg := m.styles.Warning.Render(
@@ -91,7 +91,7 @@ func (m Model) renderHeader() string {
 	}
 
 	left1 := strings.Join([]string{
-		m.styles.Title.Render("agy-tui"),
+		m.styles.Title.Render("ai-filter"),
 		liveBadge,
 		defBadge,
 		dsTariff,
@@ -210,7 +210,17 @@ func (m Model) renderRepairLockBadge() string {
 	return m.styles.BadgeOK.Render("Repair-Lock: frei")
 }
 
-func (m Model) renderTabs() string {
+type tabBarInfo struct {
+	left        string
+	right       string
+	tabs        [3]struct{ tab Tab; startX, endX int }
+	mouseStartX int
+	mouseEndX   int
+	passStartX  int
+	passEndX    int
+}
+
+func (m Model) tabBarLayout() tabBarInfo {
 	tabLabels := []struct {
 		tab   Tab
 		label string
@@ -220,23 +230,71 @@ func (m Model) renderTabs() string {
 		{TabWorkspaces, fmt.Sprintf("3 Workspaces & Health (%d)", len(m.snap.Workspaces))},
 	}
 
+	var info tabBarInfo
 	var rendered []string
-	for _, t := range tabLabels {
+	curX := 0
+	for i, t := range tabLabels {
+		var pill string
 		if m.activeTab == t.tab {
-			rendered = append(rendered, m.styles.TabActive.Render(t.label))
+			pill = m.styles.TabActive.Render(t.label)
 		} else {
-			rendered = append(rendered, m.styles.TabInactive.Render(t.label))
+			pill = m.styles.TabInactive.Render(t.label)
+		}
+		w := lipgloss.Width(pill)
+		info.tabs[i] = struct {
+			tab    Tab
+			startX int
+			endX   int
+		}{tab: t.tab, startX: curX, endX: curX + w}
+		curX += w + 1
+		rendered = append(rendered, pill)
+	}
+	info.left = strings.Join(rendered, " ")
+
+	var mousePill, passPill, rightSep string
+	if m.width < 108 {
+		rightSep = " "
+		if m.mouseEnabled {
+			mousePill = m.styles.Accent.Render("[m] M:an")
+		} else {
+			mousePill = m.styles.Warning.Render("[m] M:aus")
+		}
+		if m.showPassDirect {
+			passPill = m.styles.Accent.Render("[p] PD:an")
+		} else {
+			passPill = m.styles.Muted.Render("[p] PD:aus")
+		}
+	} else {
+		rightSep = "  "
+		if m.mouseEnabled {
+			mousePill = m.styles.Accent.Render("[m] Maus: an")
+		} else {
+			mousePill = m.styles.Warning.Render("[m] Maus: aus")
+		}
+		if m.showPassDirect {
+			passPill = m.styles.Accent.Render("[p] pass-direct: an")
+		} else {
+			passPill = m.styles.Muted.Render("[p] pass-direct: aus")
 		}
 	}
-	left := strings.Join(rendered, " ")
-	pdLbl := "aus"
-	pdStyle := m.styles.Muted
-	if m.showPassDirect {
-		pdLbl = "an"
-		pdStyle = m.styles.Accent
+	info.right = mousePill + rightSep + passPill
+
+	lw := lipgloss.Width(info.left)
+	rw := lipgloss.Width(info.right)
+	rightStart := lw + 1
+	if lw+rw+1 <= m.width {
+		rightStart = m.width - rw
 	}
-	right := pdStyle.Render(fmt.Sprintf("[p] pass-direct: %s", pdLbl))
-	return joinLeftRight(left, right, m.width)
+	info.mouseStartX = rightStart
+	info.mouseEndX = rightStart + lipgloss.Width(mousePill)
+	info.passStartX = info.mouseEndX + len(rightSep)
+	info.passEndX = info.passStartX + lipgloss.Width(passPill)
+	return info
+}
+
+func (m Model) renderTabs() string {
+	lay := m.tabBarLayout()
+	return joinLeftRight(lay.left, lay.right, m.width)
 }
 
 func (m Model) renderOverviewTab() string {
@@ -416,7 +474,7 @@ func (m Model) renderCallsTab() string {
 		calls := m.filteredCalls()
 		if m.width >= 115 {
 			filterBar = ansi.Truncate(
-				fmt.Sprintf("Filter: Backend=%s [b] · Modus=%s [m] · WS=%s [w] · Suche=%s [/] · Sort=%s [s] · Treffer:%d",
+				fmt.Sprintf("Filter: Backend=%s [b] · Modus=%s [o] · WS=%s [w] · Suche=%s [/] · Sort=%s [s] · Treffer:%d",
 					m.styles.Accent.Render(be),
 					m.styles.Accent.Render(mo),
 					m.styles.Accent.Render(Truncate(ws, 16)),
@@ -428,7 +486,7 @@ func (m Model) renderCallsTab() string {
 			)
 		} else {
 			filterBar = ansi.Truncate(
-				fmt.Sprintf("B:%s[b] M:%s[m] W:%s[w] /:%s S:%s[s] (%d)",
+				fmt.Sprintf("B:%s[b] M:%s[o] W:%s[w] /:%s S:%s[s] (%d)",
 					m.styles.Accent.Render(be),
 					m.styles.Accent.Render(Truncate(mo, 8)),
 					m.styles.Accent.Render(Truncate(ws, 10)),
@@ -814,15 +872,16 @@ func (m Model) renderFooter() string {
 	if m.width < 110 {
 		hints = append(hints, m.hint("1-3", "Tab"))
 		if m.activeTab == TabCalls {
-			hints = append(hints, m.hint("Ent", "Det"), m.hint("b/m/w/s//", "Filt"))
+			hints = append(hints, m.hint("Ent", "Det"), m.hint("b/o/w/s", "Filt"))
 		} else if m.activeTab == TabWorkspaces {
 			hints = append(hints, m.hint("Ent", "Calls"), m.hint("s//", "Sort"))
 		}
 		hints = append(hints,
+			m.hint("m", "Maus"),
 			m.hint("p", "pass"),
 			m.hint("r", "Bal"),
 			m.hint("d", "Drn"),
-			m.hint("c/x", "Wart"),
+			m.hint("c/x", ""),
 			m.hint("?", "Hilfe"),
 			m.hint("q", "Ende"),
 		)
@@ -831,12 +890,13 @@ func (m Model) renderFooter() string {
 		hints = append(hints, m.hint("1-3/Tab", "Views"))
 		if m.activeTab == TabCalls {
 			hints = append(hints, m.hint("j/k", "Nav"), m.hint("Enter", "Details"),
-				m.hint("b/m/w", "Filter"), m.hint("/", "Suche"), m.hint("s", "Sort"))
+				m.hint("b/o/w", "Filter"), m.hint("/", "Suche"), m.hint("s", "Sort"))
 		} else if m.activeTab == TabWorkspaces {
 			hints = append(hints, m.hint("j/k", "Nav"), m.hint("Enter", "Aufrufe"),
 				m.hint("/", "Suche"), m.hint("s", "Sort"))
 		}
 		hints = append(hints,
+			m.hint("m", "Maus"),
 			m.hint("p", "pass-direct"),
 			m.hint("r", "Balance"),
 			m.hint("d", "Drain"),
@@ -864,7 +924,7 @@ func (m Model) renderFooter() string {
 		line2 = m.styles.ToastErr.Render("● Repair-Lock-Fehler: " + m.lockErr)
 	} else {
 		line2 = m.styles.Muted.Render(
-			fmt.Sprintf("Limit: %d · Interval: %s · Quelle: agy-filter stats --json", m.cfg.Limit, m.cfg.Interval),
+			fmt.Sprintf("Limit: %d · Interval: %s · Quelle: ai-filter stats --json", m.cfg.Limit, m.cfg.Interval),
 		)
 	}
 	line2 = ansi.Truncate(line2, m.width, "…")
@@ -896,7 +956,7 @@ func (m Model) renderModalScreen() string {
 			m.styles.Warning.Render("Quota-Cooldown löschen?"),
 			"",
 			fmt.Sprintf("Aktive Cooldowns: %s", strings.Join(active, ", ")),
-			"Aktion: agy-filter stats --clear-cooldown all --json",
+			"Aktion: ai-filter stats --clear-cooldown all --json",
 			"",
 			m.hint("y/Enter", "Bestätigen") + "   " + m.hint("n/Esc", "Abbrechen"),
 		}, "\n")
@@ -915,26 +975,9 @@ func (m Model) renderModalScreen() string {
 			m.hint("y/Enter", "Bestätigen") + "   " + m.hint("n/Esc", "Abbrechen"),
 		}, "\n")
 	case ModalHelp:
-		content = strings.Join([]string{
-			m.styles.Title.Render("agy-tui Hilfe & Tastenkürzel"),
-			"",
-			m.styles.Bold.Render("Navigation:"),
-			"  1 / 2 / 3 · Tab / Shift+Tab  Views wechseln",
-			"  j / k · ↑ / ↓ · PgUp / PgDn  Scrollen (g/G = Anfang/Ende)",
-			"  Enter                        Details (Tab 2) / WS-Calls (Tab 3)",
-			"",
-			m.styles.Bold.Render("Filter & Sortierung:"),
-			"  p            pass-direct ein-/ausblenden",
-			"  b / m / w    Backend / Modus / Workspace zyklisch filtern",
-			"  / · s · Esc  Suche (Enter fixiert, Esc leert) / Sort / Reset",
-			"",
-			m.styles.Bold.Render("Wartung (ohne Stats-Reset):"),
-			"  r / d        DeepSeek-Balance abrufen / Spool drainen",
-			"  c / x        Cooldown / Repair-Lock Cache löschen (Rückfrage)",
-			"  ? / q        Hilfe / Beenden (Ctrl+C jederzeit)",
-			"",
-			m.hint("Esc/Enter/q/?", "Schließen"),
-		}, "\n")
+		var bodyCap int
+		maxModalW, innerW, bodyCap = m.helpModalDims()
+		content = m.renderHelpModal(innerW, bodyCap)
 	}
 
 	boxStyle := m.styles.ModalBox.Width(maxModalW)
@@ -943,6 +986,167 @@ func (m Model) renderModalScreen() string {
 	}
 	box := boxStyle.Render(content)
 	return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, box)
+}
+
+func (m Model) helpModalDims() (maxModalW, innerW, bodyCap int) {
+	maxModalW = minInt(maxInt(54, m.width-6), 92)
+	innerW = maxInt(20, maxModalW-6)
+	vChrome := 4
+	if m.height <= 26 {
+		vChrome = 2
+	}
+	const fixedLines = 4 // title + top divider + bottom divider + footer
+	bodyCap = maxInt(4, m.height-vChrome-fixedLines)
+	return maxModalW, innerW, bodyCap
+}
+
+func wrapHelpItem(styles Styles, label, desc string, labelW, innerW int) []string {
+	prefixW := 2 + labelW + 2
+	descW := maxInt(16, innerW-prefixW)
+	words := strings.Fields(desc)
+
+	var descLines []string
+	cur := ""
+	for _, w := range words {
+		if cur == "" {
+			if lipgloss.Width(w) > descW {
+				descLines = append(descLines, Truncate(w, descW))
+			} else {
+				cur = w
+			}
+			continue
+		}
+		cand := cur + " " + w
+		if lipgloss.Width(cand) <= descW {
+			cur = cand
+		} else {
+			descLines = append(descLines, cur)
+			if lipgloss.Width(w) > descW {
+				descLines = append(descLines, Truncate(w, descW))
+				cur = ""
+			} else {
+				cur = w
+			}
+		}
+	}
+	if cur != "" {
+		descLines = append(descLines, cur)
+	}
+	if len(descLines) == 0 {
+		descLines = []string{""}
+	}
+
+	out := make([]string, 0, len(descLines))
+	lblStyled := styles.Cyan.Render(PadRight(label, labelW))
+	out = append(out, "  "+lblStyled+"  "+descLines[0])
+	indent := strings.Repeat(" ", prefixW)
+	for _, dl := range descLines[1:] {
+		out = append(out, indent+dl)
+	}
+	return out
+}
+
+func (m Model) buildHelpLines(innerW int) []string {
+	labelW := 21
+	if innerW < 66 {
+		labelW = 17
+	}
+	var lines []string
+	addSec := func(title string, items [][2]string) {
+		if len(lines) > 0 {
+			lines = append(lines, "")
+		}
+		lines = append(lines, m.styles.Bold.Render(ansi.Truncate(title, innerW, "…")))
+		for _, it := range items {
+			lines = append(lines, wrapHelpItem(m.styles, it[0], it[1], labelW, innerW)...)
+		}
+	}
+
+	addSec("Kopfzeile & Status-Badges", [][2]string{
+		{"Heute (D/O/L)", "Heutige Aufrufe nach Backend: DeepSeek / OpenAI / Lokal."},
+		{"DS: PEAK/OFF-PEAK", "Peak Mo–Fr 01–04 & 06–10 UTC; sonst Off-Peak (50% günstiger)."},
+		{"Bal", "DeepSeek-Kontoguthaben ([r] aktualisieren; Auto-Refresh 5m)."},
+		{"Spool", "Ausstehende Sandbox-Einträge ([d] in Haupt-Stats übernehmen)."},
+		{"Cooldown", "Provider nach Quota-Fehler pausiert (30m; [c] hebt auf)."},
+		{"Repair-Lock", "Cross-Session-Lock / 5m-unfixable-Cache ([x] leert Cache)."},
+	})
+
+	addSec("Kennzahlen (Tab 1 Übersicht & Tab 3 Workspaces)", [][2]string{
+		{"Calls (Heu)", "Gesamtaufrufe und heutige Aufrufe in Klammern."},
+		{"Roh → Filter", "Eingangs-Tokens vor Filterung vs. verdichtete Ausgabe-Tokens."},
+		{"Gespart (%)", "Eingesparte Tokens (Roh − Filter) & Quote (Header-Balken)."},
+		{"Ø Zeit", "Durchschnittliche Laufzeit pro Aufruf."},
+		{"Heute/Gesamt $", "Tatsächliche API-Kosten (DeepSeek/OpenAI); lokal = $0.00."},
+		{"Netto ×5", "Geschätzte Netto-Ersparnis am Hauptmodell (Gespart×5×$3/1M − Filter-$), da gesparter Kontext in Multi-Turn-Sessions mehrfach gelesen würde."},
+	})
+
+	addSec("Lokal / Prestrip & Aufrufe (Tab 1 & Tab 2)", [][2]string{
+		{"map", "Lokale Symbol-Übersicht eines Ordners (0 API-Tokens)."},
+		{"pass-strip", "Nach ANSI-/Lockfile-Stripping kurz genug (0 API-Tokens)."},
+		{"pass-direct", "Bereits kurz (≤120 Z. & ≤6 KB), 1:1 ausgegeben ([p] ein/aus)."},
+		{"Prestrip vor API", "Schon vor dem Cloud-Aufruf lokal entfernte Tokens."},
+		{"Tier", "Peak/Off-Peak (DeepSeek), effort=none|low (OpenAI) od. lokal."},
+		{"Sp (SP)", "Aufruf liegt noch im Sandbox-Spool (noch nicht gedrainet)."},
+	})
+
+	addSec("Tastenkürzel", [][2]string{
+		{"1–3 · Tab", "Views wechseln (Shift+Tab rückwärts)."},
+		{"j/k · ↑/↓ · PgUp", "Scrollen (g/G = Anfang/Ende; Mausrad & Klicks analog)."},
+		{"Enter", "Aufruf-Details (Tab 2) bzw. Workspace filtern (Tab 3)."},
+		{"b/o/w · / · s", "Backend/Modus/WS filtern · Suche · Sortieren (Esc = Reset)."},
+		{"p / m", "pass-direct ein/aus · Maus an/aus (aus = Text markieren)."},
+		{"r / d / c / x", "Balance · Spool drainen · Cooldown · Repair-Lock Cache."},
+		{"? / q / Ctrl+C", "Hilfe öffnen/schließen · Beenden."},
+	})
+
+	return lines
+}
+
+func (m Model) renderHelpModal(innerW, bodyCap int) string {
+	allLines := m.buildHelpLines(innerW)
+	total := len(allLines)
+	maxScroll := maxInt(0, total-bodyCap)
+	start := m.helpScroll
+	if start > maxScroll {
+		start = maxScroll
+	}
+	if start < 0 {
+		start = 0
+	}
+	end := minInt(total, start+bodyCap)
+
+	titleLeft := m.styles.Title.Render("ai-filter Hilfe — Statistik & Tastenkürzel")
+	if innerW < 52 {
+		titleLeft = m.styles.Title.Render("ai-filter Hilfe")
+	}
+	var titleLine string
+	if total > bodyCap {
+		pos := m.styles.Muted.Render(fmt.Sprintf("%d–%d/%d", start+1, end, total))
+		titleLine = joinLeftRight(titleLeft, pos, innerW)
+	} else {
+		titleLine = ansi.Truncate(titleLeft, innerW, "…")
+	}
+
+	div := m.styles.Divider.Render(strings.Repeat("─", innerW))
+	visible := append([]string(nil), allLines[start:end]...)
+
+	var footer string
+	if total > bodyCap {
+		if innerW < 54 {
+			footer = m.hint("j/k PgUp/Dn", "Scroll") + "  " + m.hint("Esc/q/?", "Zu")
+		} else {
+			footer = m.hint("j/k ↑/↓ PgUp/Dn", "Scrollen") + "  " + m.hint("Esc/Enter/q/?", "Schließen")
+		}
+	} else {
+		footer = m.hint("Esc/Enter/q/?", "Schließen")
+	}
+	footer = ansi.Truncate(footer, innerW, "…")
+
+	out := make([]string, 0, len(visible)+4)
+	out = append(out, titleLine, div)
+	out = append(out, visible...)
+	out = append(out, div, footer)
+	return strings.Join(out, "\n")
 }
 
 func (m Model) renderDetailModal(innerW int) string {

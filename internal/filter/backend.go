@@ -1,0 +1,780 @@
+package filter
+
+import (
+	"bytes"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"os"
+	"regexp"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"ai-filter/internal/data"
+)
+
+var (
+	reWhitespace         = regexp.MustCompile(`\s+`)
+	httpTransport        http.RoundTripper
+	defaultTransportOnce sync.Once
+	defaultTransport     http.RoundTripper
+)
+
+// loadPEMRootCAs loads standard PEM root certificates directly in pure Go so macOS
+// sandboxed invocations do not fail on Security.framework / trustd Mach IPC (OSStatus -26276).
+func loadPEMRootCAs() *x509.CertPool {
+	var candidates []string
+	if custom := strings.TrimSpace(os.Getenv("SSL_CERT_FILE")); custom != "" {
+		candidates = append(candidates, custom)
+	}
+	candidates = append(candidates,
+		"/etc/ssl/cert.pem",
+		"/opt/homebrew/etc/ca-certificates/cert.pem",
+		"/etc/ssl/certs/ca-certificates.crt",
+	)
+	for _, p := range candidates {
+		pemData, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		pool := x509.NewCertPool()
+		if pool.AppendCertsFromPEM(pemData) {
+			return pool
+		}
+	}
+	return nil
+}
+
+func getDefaultHTTPTransport() http.RoundTripper {
+	defaultTransportOnce.Do(func() {
+		base, ok := http.DefaultTransport.(*http.Transport)
+		if !ok {
+			defaultTransport = http.DefaultTransport
+			return
+		}
+		tr := base.Clone()
+		if pool := loadPEMRootCAs(); pool != nil {
+			tr.TLSClientConfig = &tls.Config{
+				MinVersion: tls.VersionTLS12,
+				RootCAs:    pool,
+			}
+		}
+		defaultTransport = tr
+	})
+	return defaultTransport
+}
+
+func newHTTPClient(timeout time.Duration) *http.Client {
+	tr := httpTransport
+	if tr == nil {
+		tr = getDefaultHTTPTransport()
+	}
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: tr,
+	}
+}
+
+// BackendHTTPError carries the HTTP status code and response body for quota/cooldown classification.
+type BackendHTTPError struct {
+	StatusCode  int
+	ErrBody     string
+	RetryAfterS *float64
+}
+
+func (e *BackendHTTPError) Error() string {
+	compact := strings.TrimSpace(reWhitespace.ReplaceAllString(e.ErrBody, " "))
+	runes := []rune(compact)
+	if len(runes) > 320 {
+		compact = string(runes[:320])
+	}
+	return fmt.Sprintf("HTTP %d: %s", e.StatusCode, compact)
+}
+
+// EmptyResponseError is returned when the model returns an empty or malformed response.
+type EmptyResponseError struct {
+	Msg string
+}
+
+func (e *EmptyResponseError) Error() string {
+	return e.Msg
+}
+
+// CallResult stores the filtered output and token/cost accounting for a single backend call.
+type CallResult struct {
+	Provider         string
+	Content          string
+	Backend          string
+	Tier             string
+	ElapsedS         float64
+	RawTokens        int
+	FilteredTokens   int
+	PromptTokens     int
+	CompletionTokens int
+	ReasoningTokens  int
+	CacheHitTokens   int
+	CostUSD          float64
+}
+
+// ParseRetryAfter parses an HTTP Retry-After numeric header clamped to [0, 30] seconds.
+func ParseRetryAfter(headers http.Header) *float64 {
+	if headers == nil {
+		return nil
+	}
+	raw := headers.Get("Retry-After")
+	if raw == "" {
+		return nil
+	}
+	val, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
+	if err != nil || math.IsNaN(val) || math.IsInf(val, 0) || val < 0.0 {
+		return nil
+	}
+	if val > 30.0 {
+		val = 30.0
+	}
+	return &val
+}
+
+// IsQuotaExhaustedError detects HTTP 402 or HTTP 429 quota/balance exhaustion errors.
+func IsQuotaExhaustedError(err error) (bool, string) {
+	var httpErr *BackendHTTPError
+	if !errors.As(err, &httpErr) {
+		return false, ""
+	}
+	if httpErr.StatusCode == http.StatusPaymentRequired {
+		return true, "http_402_insufficient_balance"
+	}
+	if httpErr.StatusCode == http.StatusTooManyRequests {
+		bodyLow := strings.ToLower(httpErr.ErrBody)
+		for _, marker := range QuotaErrorMarkers {
+			if strings.Contains(bodyLow, marker) {
+				return true, strings.ReplaceAll(marker, " ", "_")
+			}
+		}
+	}
+	return false, ""
+}
+
+func strPtr(s string) *string {
+	v := s
+	return &v
+}
+
+// FetchDeepSeekBalanceDetailed fetches the DeepSeek account balance via GET /user/balance.
+func FetchDeepSeekBalanceDetailed(ctx context.Context, timeout time.Duration) data.Balance {
+	if timeout <= 0 {
+		timeout = 4 * time.Second
+	}
+	nowStr := time.Now().Format("15:04:05")
+	key := GetAPIKey("DEEPSEEK_API_KEY")
+	if key == "" {
+		return data.Balance{
+			OK:       false,
+			Currency: "USD",
+			Error:    strPtr("Kein DEEPSEEK_API_KEY gefunden"),
+		}
+	}
+
+	baseURL := strings.TrimRight(os.Getenv("DEEPSEEK_BASE_URL"), "/")
+	if baseURL == "" {
+		baseURL = "https://api.deepseek.com"
+	}
+
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, baseURL+"/user/balance", nil)
+	if err != nil {
+		return data.Balance{
+			OK:        false,
+			Currency:  "USD",
+			FetchedAt: strPtr(nowStr),
+			Error:     strPtr(SafeErrorStr(err, key)),
+		}
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Accept", "application/json")
+
+	client := newHTTPClient(timeout)
+	resp, err := client.Do(req)
+	if err != nil {
+		return data.Balance{
+			OK:        false,
+			Currency:  "USD",
+			FetchedAt: strPtr(nowStr),
+			Error:     strPtr(SafeErrorStr(err, key)),
+		}
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
+		return data.Balance{
+			OK:        false,
+			Currency:  "USD",
+			FetchedAt: strPtr(nowStr),
+			Error:     strPtr(fmt.Sprintf("HTTP %d", resp.StatusCode)),
+		}
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return data.Balance{
+			OK:        false,
+			Currency:  "USD",
+			FetchedAt: strPtr(nowStr),
+			Error:     strPtr(SafeErrorStr(err, key)),
+		}
+	}
+
+	var parsed struct {
+		BalanceInfos []struct {
+			Currency          string `json:"currency"`
+			TotalBalance      any    `json:"total_balance"`
+			ToppedUpBalance   any    `json:"topped_up_balance"`
+			GrantedBalance    any    `json:"granted_balance"`
+		} `json:"balance_infos"`
+	}
+	if err := json.Unmarshal(body, &parsed); err != nil {
+		return data.Balance{
+			OK:        false,
+			Currency:  "USD",
+			FetchedAt: strPtr(nowStr),
+			Error:     strPtr(SafeErrorStr(err, key)),
+		}
+	}
+	if len(parsed.BalanceInfos) == 0 {
+		return data.Balance{
+			OK:        false,
+			Currency:  "USD",
+			FetchedAt: strPtr(nowStr),
+			Error:     strPtr("Keine Balance-Daten in Antwort"),
+		}
+	}
+
+	info := parsed.BalanceInfos[0]
+	currency := info.Currency
+	if currency == "" {
+		currency = "USD"
+	}
+	return data.Balance{
+		OK:        true,
+		Currency:  currency,
+		Total:     strPtr(anyToDecimalString(info.TotalBalance, "0.00")),
+		ToppedUp:  strPtr(anyToDecimalString(info.ToppedUpBalance, "0.00")),
+		Granted:   strPtr(anyToDecimalString(info.GrantedBalance, "0.00")),
+		FetchedAt: strPtr(nowStr),
+		Error:     nil,
+	}
+}
+
+func anyToDecimalString(v any, def string) string {
+	if v == nil {
+		return def
+	}
+	switch t := v.(type) {
+	case string:
+		if t == "" {
+			return def
+		}
+		return t
+	default:
+		return fmt.Sprint(t)
+	}
+}
+
+// FetchDeepSeekBalance fetches DeepSeek balance once, returning nil on error.
+func FetchDeepSeekBalance(ctx context.Context, timeout time.Duration) *data.Balance {
+	res := FetchDeepSeekBalanceDetailed(ctx, timeout)
+	if !res.OK {
+		return nil
+	}
+	return &res
+}
+
+type chatCompletionResponse struct {
+	Choices []struct {
+		Message *struct {
+			Content string `json:"content"`
+		} `json:"message"`
+	} `json:"choices"`
+	Usage *struct {
+		PromptTokens           int  `json:"prompt_tokens"`
+		CompletionTokens       int  `json:"completion_tokens"`
+		PromptCacheHitTokens   int  `json:"prompt_cache_hit_tokens"`
+		PromptCacheMissTokens  *int `json:"prompt_cache_miss_tokens"`
+		CompletionTokensDetail *struct {
+			ReasoningTokens int `json:"reasoning_tokens"`
+		} `json:"completion_tokens_details"`
+		PromptTokensDetails *struct {
+			CachedTokens int `json:"cached_tokens"`
+		} `json:"prompt_tokens_details"`
+	} `json:"usage"`
+}
+
+func extractChoiceContent(dataResp chatCompletionResponse) (string, error) {
+	if len(dataResp.Choices) == 0 {
+		return "", &EmptyResponseError{Msg: "Ungültige Modellantwort (choices fehlen)"}
+	}
+	msg := dataResp.Choices[0].Message
+	if msg == nil {
+		return "", &EmptyResponseError{Msg: "Ungültige Modellantwort (message fehlen)"}
+	}
+	content := strings.TrimSpace(msg.Content)
+	if content == "" {
+		return "", &EmptyResponseError{Msg: "Leere Modellantwort"}
+	}
+	return content, nil
+}
+
+func doChatCompletion(ctx context.Context, url, key string, payload []byte) (chatCompletionResponse, error) {
+	timeout := ResolveAPITimeout(len(payload))
+	cctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+
+	req, err := http.NewRequestWithContext(cctx, http.MethodPost, url, bytes.NewReader(payload))
+	if err != nil {
+		return chatCompletionResponse{}, err
+	}
+	req.Header.Set("Authorization", "Bearer "+key)
+	req.Header.Set("Content-Type", "application/json")
+
+	client := newHTTPClient(timeout)
+	resp, err := client.Do(req)
+	if err != nil {
+		return chatCompletionResponse{}, err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return chatCompletionResponse{}, &BackendHTTPError{
+			StatusCode:  resp.StatusCode,
+			ErrBody:     string(errBody),
+			RetryAfterS: ParseRetryAfter(resp.Header),
+		}
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 8<<20))
+	if err != nil {
+		return chatCompletionResponse{}, err
+	}
+	var parsed chatCompletionResponse
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return chatCompletionResponse{}, &EmptyResponseError{Msg: "Ungültige Modellantwort (JSON-Fehler)"}
+	}
+	return parsed, nil
+}
+
+// CallOpenAI invokes the OpenAI chat completions endpoint.
+func CallOpenAI(ctx context.Context, userContent string, systemOverheadTokens int, mode string) (CallResult, error) {
+	key := GetAPIKey("OPENAI_API_KEY")
+	if key == "" {
+		return CallResult{}, errors.New("Kein OPENAI_API_KEY gefunden (Env-Var OPENAI_API_KEY prüfen)")
+	}
+
+	model := getEnvDual("AI_OPENAI_MODEL", "AGY_OPENAI_MODEL")
+	if model == "" {
+		model = "gpt-6-luna"
+	}
+	baseURL := strings.TrimRight(os.Getenv("OPENAI_BASE_URL"), "/")
+	if baseURL == "" {
+		baseURL = "https://api.openai.com/v1"
+	}
+	effort := ResolveOpenAIEffort(mode)
+	sanitized := RedactSecrets(userContent)
+
+	body := map[string]any{
+		"model": model,
+		"messages": []map[string]string{
+			{"role": "system", "content": SystemPrompt},
+			{"role": "user", "content": sanitized},
+		},
+	}
+	if effort != "" {
+		body["reasoning_effort"] = effort
+	}
+	if effort == "none" {
+		body["temperature"] = 0.1
+	}
+
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return CallResult{}, err
+	}
+
+	t0 := time.Now()
+	parsed, err := doChatCompletion(ctx, baseURL+"/chat/completions", key, payload)
+	if err != nil {
+		return CallResult{}, err
+	}
+	elapsed := time.Since(t0).Seconds()
+
+	content, err := extractChoiceContent(parsed)
+	if err != nil {
+		return CallResult{}, err
+	}
+
+	promptTokens := (len(SystemPrompt) + len(sanitized)) / 4
+	completionTokens := maxInt(1, len(content)/4)
+	reasoningTokens := 0
+	cacheHit := 0
+
+	if parsed.Usage != nil {
+		if parsed.Usage.PromptTokens > 0 {
+			promptTokens = parsed.Usage.PromptTokens
+		}
+		if parsed.Usage.CompletionTokens > 0 {
+			completionTokens = parsed.Usage.CompletionTokens
+		}
+		if parsed.Usage.CompletionTokensDetail != nil {
+			reasoningTokens = parsed.Usage.CompletionTokensDetail.ReasoningTokens
+		}
+		if parsed.Usage.PromptTokensDetails != nil {
+			cacheHit = parsed.Usage.PromptTokensDetails.CachedTokens
+		}
+	}
+
+	cacheMiss := maxInt(0, promptTokens-cacheHit)
+	rawTokens := maxInt(1, promptTokens-systemOverheadTokens)
+	visibleCompletion := completionTokens - reasoningTokens
+	filteredTokens := visibleCompletion
+	if filteredTokens <= 0 {
+		filteredTokens = maxInt(1, len(content)/4)
+	}
+	costUSD := (float64(cacheMiss)*OpenAIInputPerM +
+		float64(cacheHit)*OpenAICachedPerM +
+		float64(completionTokens)*OpenAIOutPerM) / 1_000_000.0
+
+	return CallResult{
+		Provider:         "openai",
+		Content:          content,
+		Backend:          model,
+		Tier:             "effort=" + effort,
+		ElapsedS:         elapsed,
+		RawTokens:        rawTokens,
+		FilteredTokens:   filteredTokens,
+		PromptTokens:     promptTokens,
+		CompletionTokens: completionTokens,
+		ReasoningTokens:  reasoningTokens,
+		CacheHitTokens:   cacheHit,
+		CostUSD:          costUSD,
+	}, nil
+}
+
+// CallDeepSeek invokes the DeepSeek chat completions endpoint.
+func CallDeepSeek(ctx context.Context, userContent string, systemOverheadTokens int) (CallResult, error) {
+	key := GetAPIKey("DEEPSEEK_API_KEY")
+	if key == "" {
+		return CallResult{}, errors.New("Kein DEEPSEEK_API_KEY gefunden")
+	}
+
+	model := getEnvDual("AI_DEEPSEEK_MODEL", "AGY_DEEPSEEK_MODEL")
+	if model == "" {
+		model = "deepseek-flash"
+	}
+	baseURL := strings.TrimRight(os.Getenv("DEEPSEEK_BASE_URL"), "/")
+	if baseURL == "" {
+		baseURL = "https://api.deepseek.com"
+	}
+	sanitized := RedactSecrets(userContent)
+
+	body := map[string]any{
+		"model": model,
+		"messages": []map[string]string{
+			{"role": "system", "content": SystemPrompt},
+			{"role": "user", "content": sanitized},
+		},
+		"temperature": 0.1,
+	}
+	payload, err := json.Marshal(body)
+	if err != nil {
+		return CallResult{}, err
+	}
+
+	t0 := time.Now()
+	parsed, err := doChatCompletion(ctx, baseURL+"/chat/completions", key, payload)
+	if err != nil {
+		return CallResult{}, err
+	}
+	elapsed := time.Since(t0).Seconds()
+
+	peak := IsDeepSeekPeak(time.Now().UTC())
+	rateMult := 0.5
+	tier := "Off-Peak"
+	if peak {
+		rateMult = 1.0
+		tier = "Peak"
+	}
+
+	content, err := extractChoiceContent(parsed)
+	if err != nil {
+		return CallResult{}, err
+	}
+
+	promptTokens := (len(SystemPrompt) + len(sanitized)) / 4
+	completionTokens := maxInt(1, len(content)/4)
+	reasoningTokens := 0
+	cacheHit := 0
+	cacheMiss := promptTokens
+
+	if parsed.Usage != nil {
+		if parsed.Usage.PromptTokens > 0 {
+			promptTokens = parsed.Usage.PromptTokens
+		}
+		if parsed.Usage.CompletionTokens > 0 {
+			completionTokens = parsed.Usage.CompletionTokens
+		}
+		if parsed.Usage.CompletionTokensDetail != nil {
+			reasoningTokens = parsed.Usage.CompletionTokensDetail.ReasoningTokens
+		}
+		cacheHit = parsed.Usage.PromptCacheHitTokens
+		if cacheHit == 0 && parsed.Usage.PromptTokensDetails != nil {
+			cacheHit = parsed.Usage.PromptTokensDetails.CachedTokens
+		}
+		if parsed.Usage.PromptCacheMissTokens != nil {
+			cacheMiss = *parsed.Usage.PromptCacheMissTokens
+		} else {
+			cacheMiss = maxInt(0, promptTokens-cacheHit)
+		}
+	}
+
+	rawTokens := maxInt(1, promptTokens-systemOverheadTokens)
+	visibleCompletion := completionTokens - reasoningTokens
+	filteredTokens := visibleCompletion
+	if filteredTokens <= 0 {
+		filteredTokens = maxInt(1, len(content)/4)
+	}
+	costUSD := rateMult * (float64(cacheMiss)*DeepSeekMissPerM +
+		float64(cacheHit)*DeepSeekHitPerM +
+		float64(completionTokens)*DeepSeekOutPerM) / 1_000_000.0
+
+	return CallResult{
+		Provider:         "deepseek",
+		Content:          content,
+		Backend:          model,
+		Tier:             tier,
+		ElapsedS:         elapsed,
+		RawTokens:        rawTokens,
+		FilteredTokens:   filteredTokens,
+		PromptTokens:     promptTokens,
+		CompletionTokens: completionTokens,
+		ReasoningTokens:  reasoningTokens,
+		CacheHitTokens:   cacheHit,
+		CostUSD:          costUSD,
+	}, nil
+}
+
+// CallBackend dispatches to OpenAI or DeepSeek.
+func CallBackend(ctx context.Context, backend, userContent string, overhead int, mode string) (CallResult, error) {
+	switch backend {
+	case "openai":
+		return CallOpenAI(ctx, userContent, overhead, mode)
+	case "deepseek":
+		return CallDeepSeek(ctx, userContent, overhead)
+	default:
+		return CallResult{}, fmt.Errorf("Unbekanntes Backend: %s", backend)
+	}
+}
+
+func describeBackendErr(provider string, err error) string {
+	if isQ, qReason := IsQuotaExhaustedError(err); isQ {
+		return fmt.Sprintf("%s Quota/Budget erschöpft (%s — %v)", provider, qReason, err)
+	}
+	extra := ""
+	var httpErr *BackendHTTPError
+	if errors.As(err, &httpErr) && httpErr.RetryAfterS != nil {
+		extra = fmt.Sprintf(" (Retry-After: %gs)", *httpErr.RetryAfterS)
+	}
+	return fmt.Sprintf("%s %T: %v%s", provider, err, err, extra)
+}
+
+func emitTotalFilterFailure(stderr io.Writer, reason string) {
+	fmt.Fprintf(
+		stderr,
+		"[ai-filter] FILTER NICHT VERFÜGBAR (API Fehler): %s — "+
+			"Repair-Lock prüfen (~/.local/bin/agy-filter-repair-lock), per Repair-Subagent untersuchen/beheben; "+
+			"falls nicht behebbar, Arbeit anhalten und Nutzer berichten.\n",
+		reason,
+	)
+}
+
+func backendHasKey(provider string) bool {
+	switch provider {
+	case "openai":
+		return GetAPIKey("OPENAI_API_KEY") != ""
+	case "deepseek":
+		return GetAPIKey("DEEPSEEK_API_KEY") != ""
+	default:
+		return false
+	}
+}
+
+func callBackendWithHeartbeat(
+	ctx context.Context,
+	backend, userContent string,
+	overhead int,
+	mode string,
+	hbInterval time.Duration,
+	stderr io.Writer,
+) (CallResult, error) {
+	if hbInterval <= 0 || stderr == nil {
+		return CallBackend(ctx, backend, userContent, overhead, mode)
+	}
+	t0 := time.Now()
+	stopHB := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		ticker := time.NewTicker(hbInterval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-stopHB:
+				return
+			case <-ticker.C:
+				fmt.Fprintf(stderr, "[ai-filter] aktiv: warte auf %s-Antwort (%ds)…\n", backend, int(time.Since(t0).Seconds()))
+			}
+		}
+	}()
+	res, err := CallBackend(ctx, backend, userContent, overhead, mode)
+	close(stopHB)
+	wg.Wait()
+	return res, err
+}
+
+// InvokeWithFallback tries primary 1x and optional fallback 1x, respecting quota cooldowns.
+func InvokeWithFallback(
+	ctx context.Context,
+	backend string,
+	allowFallback bool,
+	userContent string,
+	overhead int,
+	mode string,
+	stderr io.Writer,
+) (*CallResult, string) {
+	permanentErr := map[string]string{}
+	lastErr := map[string]string{}
+
+	var candidates []string
+	if !allowFallback {
+		candidates = []string{backend}
+	} else {
+		altBackend := "openai"
+		if backend == "openai" {
+			altBackend = "deepseek"
+		}
+		primaryCD := GetQuotaCooldown(backend)
+		altCD := GetQuotaCooldown(altBackend)
+		if primaryCD != nil && altCD != nil {
+			pRem := FormatCooldownRemaining(primaryCD.RemainingS)
+			aRem := FormatCooldownRemaining(altCD.RemainingS)
+			reason := fmt.Sprintf(
+				"Beide Backends im Quota-/Budget-Cooldown (%s: noch %s, %s: noch %s)",
+				backend, pRem, altBackend, aRem,
+			)
+			emitTotalFilterFailure(stderr, reason)
+			return nil, reason
+		}
+		candidates = []string{backend, altBackend}
+		for _, pair := range []struct {
+			name string
+			cd   *QuotaCooldown
+		}{{backend, primaryCD}, {altBackend, altCD}} {
+			if pair.cd != nil {
+				rem := FormatCooldownRemaining(pair.cd.RemainingS)
+				msg := fmt.Sprintf("%s im Quota-Cooldown (noch %s)", pair.name, rem)
+				permanentErr[pair.name] = msg
+				lastErr[pair.name] = msg
+			}
+		}
+	}
+
+	hbInterval := ResolveHeartbeatInterval()
+	approxPayloadLen := len(SystemPrompt) + len(userContent)
+
+	for idx, b := range candidates {
+		if _, skip := permanentErr[b]; skip {
+			continue
+		}
+
+		nextEligible := ""
+		for _, later := range candidates[idx+1:] {
+			if _, skip := permanentErr[later]; !skip {
+				nextEligible = later
+				break
+			}
+		}
+		hasReadyFallback := nextEligible != "" && backendHasKey(nextEligible)
+
+		attemptCtx := ctx
+		var cancelAttempt context.CancelFunc
+		if hasReadyFallback && !HasExplicitAPITimeoutEnv() {
+			attemptCtx, cancelAttempt = context.WithTimeout(ctx, ResolvePrimaryWithFallbackTimeout(approxPayloadLen))
+		}
+		res, err := callBackendWithHeartbeat(attemptCtx, b, userContent, overhead, mode, hbInterval, stderr)
+		if cancelAttempt != nil {
+			cancelAttempt()
+		}
+		if err == nil {
+			ClearQuotaCooldown(b)
+			ClearUnfixableRepairCache()
+			return &res, ""
+		}
+
+		isQ, qReason := IsQuotaExhaustedError(err)
+		errTag := fmt.Sprintf("%T: %v", err, err)
+		var kindNote string
+		if isQ {
+			RecordQuotaCooldown(b, qReason)
+			kindNote = fmt.Sprintf("Quota/Budget erschöpft (%s)", errTag)
+		} else {
+			kindNote = fmt.Sprintf("Fehler (%s)", errTag)
+		}
+		lastErr[b] = describeBackendErr(b, err)
+
+		nextNote := "fehlgeschlagen (kein Retry)"
+		if nextEligible != "" {
+			nextNote = "Fallback auf " + nextEligible
+		}
+		fmt.Fprintf(stderr, "[ai-filter] %s %s → %s\n", b, kindNote, nextNote)
+	}
+
+	parts := make([]string, 0, len(candidates))
+	for idx, b := range candidates {
+		msg := lastErr[b]
+		if msg == "" {
+			msg = permanentErr[b]
+		}
+		if msg == "" {
+			msg = b + " nicht verfügbar"
+		}
+		if idx == 0 {
+			parts = append(parts, msg)
+		} else {
+			parts = append(parts, "Fallback "+msg)
+		}
+	}
+	reason := strings.Join(parts, "; ")
+	if !allowFallback {
+		reason += " [kein Fallback aktiv]"
+	}
+	emitTotalFilterFailure(stderr, reason)
+	return nil, reason
+}
+
+func maxInt(a, b int) int {
+	if a > b {
+		return a
+	}
+	return b
+}

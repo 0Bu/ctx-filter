@@ -9,7 +9,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"agy-filter-tui/internal/data"
+	"ai-filter/internal/data"
 )
 
 type Tab int
@@ -42,6 +42,7 @@ type Config struct {
 	Interval       time.Duration
 	Limit          int
 	ShowPassDirect bool
+	NoBalance      bool
 }
 
 type tickStatsMsg struct{}
@@ -86,8 +87,9 @@ type Model struct {
 	width  int
 	height int
 
-	activeTab Tab
-	modal     ModalKind
+	activeTab    Tab
+	modal        ModalKind
+	mouseEnabled bool
 
 	showPassDirect   bool
 	hasSnap          bool
@@ -120,6 +122,9 @@ type Model struct {
 	wsCursor int
 	wsScroll int
 
+	// Help modal scroll
+	helpScroll int
+
 	// Incremental search
 	searching   bool
 	searchInput textinput.Model
@@ -149,24 +154,27 @@ func NewModel(client data.Client, cfg Config) Model {
 		width:           100,
 		height:          30,
 		activeTab:       TabOverview,
+		mouseEnabled:    true,
 		showPassDirect:  cfg.ShowPassDirect,
 		callSort:        SortTime,
 		wsSort:          WsSortCalls,
 		searchInput:     ti,
 		statsInFlight:   true,
 		lockInFlight:    true,
-		balanceInFlight: true,
+		balanceInFlight: !cfg.NoBalance,
 	}
 }
 
 func (m Model) Init() tea.Cmd {
-	return tea.Batch(
+	cmds := []tea.Cmd{
 		fetchStatsCmd(m.client, m.showPassDirect, m.cfg.Limit),
 		fetchLockCmd(m.client),
-		fetchBalanceCmd(m.client),
 		tickStatsCmd(m.cfg.Interval),
-		tickBalanceCmd(5*time.Minute),
-	)
+	}
+	if !m.cfg.NoBalance {
+		cmds = append(cmds, fetchBalanceCmd(m.client), tickBalanceCmd(5*time.Minute))
+	}
+	return tea.Batch(cmds...)
 }
 
 func tickStatsCmd(d time.Duration) tea.Cmd {
@@ -358,6 +366,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tea.KeyMsg:
 		return m.handleKey(msg)
+
+	case tea.MouseMsg:
+		return m.handleMouse(msg)
 	}
 
 	return m, nil
@@ -397,6 +408,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			case "?":
 				m.modal = ModalHelp
 				m.detailEntry = nil
+				m.helpScroll = 0
 			}
 			return m, nil
 
@@ -404,6 +416,23 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 			switch k {
 			case "esc", "enter", "q", "?":
 				m.modal = ModalNone
+				m.helpScroll = 0
+			case "j", "down":
+				m.helpScroll++
+				m.clampHelpScroll()
+			case "k", "up":
+				m.helpScroll--
+				m.clampHelpScroll()
+			case "pgdown", "ctrl+d", " ":
+				m.helpScroll += m.helpPageSize()
+				m.clampHelpScroll()
+			case "pgup", "ctrl+u":
+				m.helpScroll -= m.helpPageSize()
+				m.clampHelpScroll()
+			case "g", "home":
+				m.helpScroll = 0
+			case "G", "end":
+				m.helpScroll = m.helpMaxScroll()
 			}
 			return m, nil
 
@@ -482,6 +511,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, tea.Quit
 	case "?":
 		m.modal = ModalHelp
+		m.helpScroll = 0
 		return m, nil
 	case "1":
 		m.activeTab = TabOverview
@@ -502,6 +532,8 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.activeTab = (m.activeTab + 2) % 3
 		m.clampCursors()
 		return m, nil
+	case "m":
+		return m.toggleMouse()
 	case "p":
 		m.showPassDirect = !m.showPassDirect
 		m.callCursor = 0
@@ -548,6 +580,151 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+func (m Model) toggleMouse() (Model, tea.Cmd) {
+	m.mouseEnabled = !m.mouseEnabled
+	if m.mouseEnabled {
+		m.setToast(ToastInfo, "Maus aktiv (Scrollen & Klicks). [m] aus für Text-Auswahl.")
+		return m, tea.EnableMouseCellMotion
+	}
+	m.setToast(ToastInfo, "Maus aus — Text-Auswahl im Terminal aktiv. [m] wieder ein.")
+	return m, tea.DisableMouse
+}
+
+func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
+	if !m.mouseEnabled {
+		return m, nil
+	}
+
+	// Absorb all wheel events so the terminal viewport stays fixed (k9s-style).
+	if msg.Button == tea.MouseButtonWheelUp || msg.Button == tea.MouseButtonWheelDown {
+		delta := 1
+		if msg.Button == tea.MouseButtonWheelUp {
+			delta = -1
+		}
+		if m.modal == ModalHelp {
+			m.helpScroll += delta
+			m.clampHelpScroll()
+			return m, nil
+		}
+		if m.modal != ModalNone {
+			return m, nil
+		}
+		switch m.activeTab {
+		case TabCalls:
+			calls := m.filteredCalls()
+			if len(calls) > 0 {
+				m.callCursor += delta
+				m.clampCallsCursor(len(calls))
+			}
+		case TabWorkspaces:
+			ws := m.filteredWorkspaces()
+			if len(ws) > 0 {
+				m.wsCursor += delta
+				m.clampWsCursor(len(ws))
+			}
+		}
+		return m, nil
+	}
+
+	if msg.Action != tea.MouseActionPress {
+		return m, nil
+	}
+
+	if msg.Button == tea.MouseButtonRight {
+		if m.modal == ModalDetail || m.modal == ModalHelp {
+			if m.modal == ModalHelp {
+				m.helpScroll = 0
+			}
+			m.modal = ModalNone
+			m.detailEntry = nil
+		}
+		return m, nil
+	}
+
+	if msg.Button != tea.MouseButtonLeft || m.modal != ModalNone {
+		return m, nil
+	}
+
+	if m.searching {
+		m.searching = false
+		m.searchInput.Blur()
+	}
+
+	// Tab bar row (header = 5 lines, tabs = line 5)
+	if msg.Y == 5 {
+		lay := m.tabBarLayout()
+		for _, span := range lay.tabs {
+			if msg.X >= span.startX && msg.X < span.endX {
+				m.activeTab = span.tab
+				m.clampCursors()
+				return m, nil
+			}
+		}
+		if msg.X >= lay.mouseStartX && msg.X < lay.mouseEndX {
+			return m.toggleMouse()
+		}
+		if msg.X >= lay.passStartX && msg.X < lay.passEndX {
+			m.showPassDirect = !m.showPassDirect
+			m.callCursor = 0
+			m.callScroll = 0
+			if m.showPassDirect {
+				m.setToast(ToastInfo, "pass-direct eingeblendet.")
+			} else {
+				m.setToast(ToastInfo, "pass-direct ausgeblendet.")
+			}
+			return m, m.triggerStatsPoll()
+		}
+		return m, nil
+	}
+
+	switch m.activeTab {
+	case TabCalls:
+		const firstRowY = 10
+		page := m.callsPageSize()
+		if msg.Y >= firstRowY && msg.Y < firstRowY+page && msg.X >= 1 && msg.X < m.width-1 {
+			calls := m.filteredCalls()
+			_, scroll := clampCursorAndScroll(m.callCursor, m.callScroll, len(calls), page)
+			idx := scroll + (msg.Y - firstRowY)
+			if idx >= 0 && idx < len(calls) {
+				if idx == m.callCursor {
+					c := calls[idx]
+					m.detailEntry = &c
+					m.modal = ModalDetail
+				} else {
+					m.callCursor = idx
+					m.clampCallsCursor(len(calls))
+				}
+			}
+		}
+	case TabWorkspaces:
+		firstRowY := 10
+		panelMaxX := (m.width * 60) / 100
+		if m.width < 115 {
+			firstRowY = 17
+			panelMaxX = m.width
+		}
+		page := m.wsPageSize()
+		if msg.Y >= firstRowY && msg.Y < firstRowY+page && msg.X >= 1 && msg.X < panelMaxX-1 {
+			ws := m.filteredWorkspaces()
+			_, scroll := clampCursorAndScroll(m.wsCursor, m.wsScroll, len(ws), page)
+			idx := scroll + (msg.Y - firstRowY)
+			if idx >= 0 && idx < len(ws) {
+				if idx == m.wsCursor {
+					m.callWs = ws[idx].Name
+					m.callCursor = 0
+					m.callScroll = 0
+					m.activeTab = TabCalls
+					m.setToast(ToastInfo, "Gefiltert auf Workspace: "+m.callWs)
+				} else {
+					m.wsCursor = idx
+					m.clampWsCursor(len(ws))
+				}
+			}
+		}
+	}
+	return m, nil
+}
+
 func (m Model) handleCallsTabKey(k string) (tea.Model, tea.Cmd) {
 	calls := m.filteredCalls()
 	page := m.callsPageSize()
@@ -577,7 +754,7 @@ func (m Model) handleCallsTabKey(k string) (tea.Model, tea.Cmd) {
 		m.callBackend = NextBackend(m.callBackend)
 		m.callCursor = 0
 		m.callScroll = 0
-	case "m":
+	case "o":
 		m.callMode = CycleString(m.callMode, AvailableModes(m.snap))
 		m.callCursor = 0
 		m.callScroll = 0
@@ -703,6 +880,28 @@ func (m Model) wsPageSize() int {
 func (m *Model) clampCursors() {
 	m.clampCallsCursor(len(m.filteredCalls()))
 	m.clampWsCursor(len(m.filteredWorkspaces()))
+	m.clampHelpScroll()
+}
+
+func (m Model) helpPageSize() int {
+	_, _, bodyCap := m.helpModalDims()
+	return maxInt(1, bodyCap-1)
+}
+
+func (m Model) helpMaxScroll() int {
+	_, innerW, bodyCap := m.helpModalDims()
+	total := len(m.buildHelpLines(innerW))
+	return maxInt(0, total-bodyCap)
+}
+
+func (m *Model) clampHelpScroll() {
+	maxScroll := m.helpMaxScroll()
+	if m.helpScroll > maxScroll {
+		m.helpScroll = maxScroll
+	}
+	if m.helpScroll < 0 {
+		m.helpScroll = 0
+	}
 }
 
 func (m *Model) clampCallsCursor(total int) {
