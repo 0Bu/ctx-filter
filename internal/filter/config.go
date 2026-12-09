@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	Version        = "3.0.0"
+	Version        = "3.1.0"
 	DefaultBackend = "openai"
 
 	DefaultQuotaCooldownS  = 1800.0
@@ -59,8 +59,8 @@ Regeln:
 - Nenne bei Diffs nur die semantischen Änderungen pro Datei und offensichtliche Risiken.
 - Antworte technisch präzise auf Deutsch (Code/Fehlermeldungen im Original belassen).`
 
-	UsageText = `Usage: ai-filter [--version] [--backend openai|flex|luna|deepseek] [--no-fallback] [tui|watch [--all] [--interval D] [--limit N] [--no-balance] | stats [--audit [--days N]] [--json [--balance-only] [--limit N]] [--all] [--no-balance] [--no-color|--color] [--drain-spool] [--clear-cooldown [openai|deepseek|all]] [--reset [deepseek|openai|local|all]] | repair-lock <acquire|heartbeat|release|wait|status|clear-cache> | map [<pfad>...] [--max-lines N] | run <cmd...> | read [-q "Frage"] <datei...> | hygiene | log [-q "Frage"] [<datei...>] | diff | commit | ask]` + "\n" +
-		`Standard-Backend: openai (gpt-6-luna Standard / Luna) mit automatischem Fallback auf deepseek (deepseek-flash); --backend flex bzw. AI_OPENAI_SERVICE_TIER=flex aktiviert den 50 % Flex-Tarif (Fallback: Luna Standard).`
+	UsageText = `Usage: ctx [--version] [--backend openai|flex|luna|deepseek] [--no-fallback] [tui|watch [--all] [--interval D] [--limit N] [--no-balance] | stats [--audit [--days N]] [--json [--balance-only] [--limit N]] [--all] [--no-balance] [--no-color|--color] [--drain-spool] [--clear-cooldown [openai|deepseek|all]] [--reset [deepseek|openai|local|all]] | repair-lock <acquire|heartbeat|release|wait|status|clear-cache> | map [<pfad>...] [--max-lines N] | run <cmd...> | read [-q "Frage"] <datei...> | hygiene | log [-q "Frage"] [<datei...>] | diff | commit | ask]` + "\n" +
+		`Standard-Backend: openai (gpt-6-luna Standard / Luna) mit automatischem Fallback auf deepseek (deepseek-flash); --backend flex bzw. CTX_OPENAI_SERVICE_TIER=flex aktiviert den 50 % Flex-Tarif (Fallback: Luna Standard).`
 )
 
 var (
@@ -152,20 +152,20 @@ func getEnvTrim(key string) string {
 	return strings.TrimSpace(os.Getenv(key))
 }
 
-// ConfigRootDir returns the root directory for ai-filter data and primary stats.
+// ConfigRootDir returns the root directory for ctx-filter data and primary stats.
 func ConfigRootDir() string {
-	if override := getEnvTrim("AI_FILTER_CONFIG_DIR"); override != "" {
+	if override := getEnvTrim("CTX_FILTER_CONFIG_DIR"); override != "" {
 		return ExpandHome(override)
 	}
-	if override := getEnvTrim("AI_FILTER_STATE_DIR"); override != "" {
+	if override := getEnvTrim("CTX_FILTER_STATE_DIR"); override != "" {
 		return ExpandHome(override)
 	}
-	return filepath.Join(HomeDir(), ".local", "state", "ai-filter")
+	return filepath.Join(HomeDir(), ".local", "state", "ctx-filter")
 }
 
 // CredsPath returns the path to the YAML credentials fallback file.
 func CredsPath() string {
-	if override := getEnvTrim("AI_FILTER_CREDS_PATH"); override != "" {
+	if override := getEnvTrim("CTX_FILTER_CREDS_PATH"); override != "" {
 		return ExpandHome(override)
 	}
 	return filepath.Join(HomeDir(), ".dsh", ".credentials.yaml")
@@ -186,20 +186,20 @@ func StatsPathFor(provider string) string {
 
 // CandidateStateDirs returns ordered state directories (primary + tmp fallback).
 func CandidateStateDirs() []StateDirCandidate {
-	if override := getEnvTrim("AI_FILTER_STATE_DIR"); override != "" {
+	if override := getEnvTrim("CTX_FILTER_STATE_DIR"); override != "" {
 		return []StateDirCandidate{{Dir: ExpandHome(override), IsTmp: false}}
 	}
 	home := HomeDir()
-	primaryState := filepath.Join(home, ".local", "state", "ai-filter")
+	primaryState := filepath.Join(home, ".local", "state", "ctx-filter")
 	uid := os.Getuid()
-	cfgOverride := getEnvTrim("AI_FILTER_CONFIG_DIR")
+	cfgOverride := getEnvTrim("CTX_FILTER_CONFIG_DIR")
 	var tmpState string
 	if filepath.Clean(home) == filepath.Clean(RealPWHome()) && cfgOverride == "" {
-		tmpState = "/tmp/ai-filter-state-" + strconv.Itoa(uid)
+		tmpState = "/tmp/ctx-filter-state-" + strconv.Itoa(uid)
 	} else {
 		sum := sha256.Sum256([]byte(home + ":" + ConfigRootDir()))
 		tag := hex.EncodeToString(sum[:])[:12]
-		tmpState = "/tmp/ai-filter-state-" + strconv.Itoa(uid) + "-" + tag
+		tmpState = "/tmp/ctx-filter-state-" + strconv.Itoa(uid) + "-" + tag
 	}
 	return []StateDirCandidate{
 		{Dir: primaryState, IsTmp: false},
@@ -209,7 +209,7 @@ func CandidateStateDirs() []StateDirCandidate {
 
 // CandidateSpoolDirs returns ordered spool directories.
 func CandidateSpoolDirs() []StateDirCandidate {
-	if override := getEnvTrim("AI_FILTER_SPOOL_DIR"); override != "" {
+	if override := getEnvTrim("CTX_FILTER_SPOOL_DIR"); override != "" {
 		return []StateDirCandidate{{Dir: ExpandHome(override), IsTmp: false}}
 	}
 	cands := CandidateStateDirs()
@@ -251,19 +251,19 @@ func CandidateTeeDirs() []StateDirCandidate {
 
 // RepairDir returns the cross-session repair lock directory.
 func RepairDir() string {
-	if override := getEnvTrim("AI_FILTER_REPAIR_DIR"); override != "" {
+	if override := getEnvTrim("CTX_FILTER_REPAIR_DIR"); override != "" {
 		abs, err := filepath.Abs(ExpandHome(override))
 		if err == nil {
 			return abs
 		}
 		return ExpandHome(override)
 	}
-	return "/tmp/ai-filter-repair-" + strconv.Itoa(os.Getuid())
+	return "/tmp/ctx-filter-repair-" + strconv.Itoa(os.Getuid())
 }
 
 // TranscriptsDir returns the root directory containing agent conversation transcripts.
 func TranscriptsDir() string {
-	if override := getEnvTrim("AI_FILTER_TRANSCRIPTS_DIR"); override != "" {
+	if override := getEnvTrim("CTX_FILTER_TRANSCRIPTS_DIR"); override != "" {
 		return ExpandHome(override)
 	}
 	return filepath.Join(HomeDir(), ".gemini", "antigravity", "brain")
@@ -440,9 +440,9 @@ func IsDeepSeekPeak(utcTime time.Time) bool {
 	return (hr >= 1 && hr < 4) || (hr >= 6 && hr < 10)
 }
 
-// HasExplicitAPITimeoutEnv reports whether AI_FILTER_TIMEOUT_S sets a positive timeout.
+// HasExplicitAPITimeoutEnv reports whether CTX_FILTER_TIMEOUT_S sets a positive timeout.
 func HasExplicitAPITimeoutEnv() bool {
-	if raw := getEnvTrim("AI_FILTER_TIMEOUT_S"); raw != "" {
+	if raw := getEnvTrim("CTX_FILTER_TIMEOUT_S"); raw != "" {
 		if v, err := strconv.ParseFloat(raw, 64); err == nil && v > 0 {
 			return true
 		}
@@ -452,7 +452,7 @@ func HasExplicitAPITimeoutEnv() bool {
 
 // ResolveAPITimeout returns the HTTP timeout for a payload of payloadBytes.
 func ResolveAPITimeout(payloadBytes int) time.Duration {
-	if raw := getEnvTrim("AI_FILTER_TIMEOUT_S"); raw != "" {
+	if raw := getEnvTrim("CTX_FILTER_TIMEOUT_S"); raw != "" {
 		if v, err := strconv.ParseFloat(raw, 64); err == nil && v > 0 {
 			return time.Duration(v * float64(time.Second))
 		}
@@ -476,7 +476,7 @@ func ResolvePrimaryWithFallbackTimeout(payloadBytes int) time.Duration {
 
 // ResolveRunTimeout returns the hard command timeout for `run` mode (0 disables).
 func ResolveRunTimeout() time.Duration {
-	if raw := getEnvTrim("AI_FILTER_CMD_TIMEOUT_S"); raw != "" {
+	if raw := getEnvTrim("CTX_FILTER_CMD_TIMEOUT_S"); raw != "" {
 		if v, err := strconv.ParseFloat(raw, 64); err == nil {
 			if v <= 0 {
 				return 0
@@ -489,7 +489,7 @@ func ResolveRunTimeout() time.Duration {
 
 // ResolveHeartbeatInterval returns the stderr progress heartbeat interval (0 disables).
 func ResolveHeartbeatInterval() time.Duration {
-	if raw := getEnvTrim("AI_FILTER_HEARTBEAT_S"); raw != "" {
+	if raw := getEnvTrim("CTX_FILTER_HEARTBEAT_S"); raw != "" {
 		if v, err := strconv.ParseFloat(raw, 64); err == nil {
 			if v <= 0 {
 				return 0
@@ -502,7 +502,7 @@ func ResolveHeartbeatInterval() time.Duration {
 
 // QuotaCooldownTTL returns the configured quota cooldown duration in seconds.
 func QuotaCooldownTTL() float64 {
-	raw := getEnvTrim("AI_FILTER_QUOTA_COOLDOWN_S")
+	raw := getEnvTrim("CTX_FILTER_QUOTA_COOLDOWN_S")
 	if raw == "" {
 		return DefaultQuotaCooldownS
 	}
@@ -518,7 +518,7 @@ func QuotaCooldownTTL() float64 {
 
 // ResolveOpenAIEffort resolves the reasoning_effort for OpenAI given the filter mode.
 func ResolveOpenAIEffort(mode string) string {
-	if envVal := strings.ToLower(getEnvTrim("AI_OPENAI_REASONING")); envVal != "" {
+	if envVal := strings.ToLower(getEnvTrim("CTX_OPENAI_REASONING")); envVal != "" {
 		return envVal
 	}
 	if eff, ok := DefaultOpenAIReasoning[mode]; ok {
@@ -529,7 +529,7 @@ func ResolveOpenAIEffort(mode string) string {
 
 // ResolveOpenAIServiceTier resolves the OpenAI service_tier setting ("flex", "default", "auto", "priority").
 func ResolveOpenAIServiceTier() string {
-	raw := strings.ToLower(getEnvTrim("AI_OPENAI_SERVICE_TIER"))
+	raw := strings.ToLower(getEnvTrim("CTX_OPENAI_SERVICE_TIER"))
 	switch raw {
 	case "":
 		return DefaultOpenAIServiceTier
@@ -548,7 +548,7 @@ func ResolveOpenAIServiceTier() string {
 
 // ResolveOpenAIFlexFallback reports whether automatic fallback from flex to default tier is enabled.
 func ResolveOpenAIFlexFallback() bool {
-	val := strings.ToLower(strings.TrimSpace(getEnvTrim("AI_OPENAI_FLEX_FALLBACK")))
+	val := strings.ToLower(strings.TrimSpace(getEnvTrim("CTX_OPENAI_FLEX_FALLBACK")))
 	switch val {
 	case "0", "false", "off", "no":
 		return false
@@ -575,7 +575,7 @@ func OpenAIBadgeLabel() string {
 
 // ResolveOpenAIModel returns the configured OpenAI model name.
 func ResolveOpenAIModel() string {
-	if m := getEnvTrim("AI_OPENAI_MODEL"); m != "" {
+	if m := getEnvTrim("CTX_OPENAI_MODEL"); m != "" {
 		return m
 	}
 	return "gpt-6-luna"
@@ -583,7 +583,7 @@ func ResolveOpenAIModel() string {
 
 // ResolveDeepSeekModel returns the configured DeepSeek model name.
 func ResolveDeepSeekModel() string {
-	if m := getEnvTrim("AI_DEEPSEEK_MODEL"); m != "" {
+	if m := getEnvTrim("CTX_DEEPSEEK_MODEL"); m != "" {
 		return m
 	}
 	return "deepseek-flash"
@@ -591,7 +591,7 @@ func ResolveDeepSeekModel() string {
 
 // ResolveCacheEnabled reports whether the local SHA-256 response cache is enabled.
 func ResolveCacheEnabled() bool {
-	val := strings.ToLower(strings.TrimSpace(getEnvTrim("AI_FILTER_CACHE")))
+	val := strings.ToLower(strings.TrimSpace(getEnvTrim("CTX_FILTER_CACHE")))
 	switch val {
 	case "0", "false", "off", "no":
 		return false
@@ -602,7 +602,7 @@ func ResolveCacheEnabled() bool {
 
 // ResolveCacheTTL returns the TTL for local response cache entries (0 disables).
 func ResolveCacheTTL() time.Duration {
-	if raw := getEnvTrim("AI_FILTER_CACHE_TTL_S"); raw != "" {
+	if raw := getEnvTrim("CTX_FILTER_CACHE_TTL_S"); raw != "" {
 		if v, err := strconv.ParseFloat(raw, 64); err == nil {
 			if v <= 0 {
 				return 0
@@ -615,7 +615,7 @@ func ResolveCacheTTL() time.Duration {
 
 // ResolveTeeEnabled reports whether raw-log tee archiving is enabled.
 func ResolveTeeEnabled() bool {
-	val := strings.ToLower(strings.TrimSpace(getEnvTrim("AI_FILTER_TEE")))
+	val := strings.ToLower(strings.TrimSpace(getEnvTrim("CTX_FILTER_TEE")))
 	switch val {
 	case "0", "false", "off", "no":
 		return false
@@ -626,7 +626,7 @@ func ResolveTeeEnabled() bool {
 
 // ResolveTeeMaxFiles returns the ringbuffer limit for tee raw-log files (<= 0 disables).
 func ResolveTeeMaxFiles() int {
-	if raw := strings.TrimSpace(getEnvTrim("AI_FILTER_TEE_MAX_FILES")); raw != "" {
+	if raw := strings.TrimSpace(getEnvTrim("CTX_FILTER_TEE_MAX_FILES")); raw != "" {
 		if v, err := strconv.Atoi(raw); err == nil {
 			return v
 		}

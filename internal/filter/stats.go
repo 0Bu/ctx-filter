@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"ai-filter/internal/data"
+	"ctx-filter/internal/data"
 )
 
 // RawEntry represents one JSONL log record from stats.jsonl or spool/*.jsonl.
@@ -617,7 +617,7 @@ func RecordStats(mode string, res CallResult, prestripSavedTokens int, cwdOverri
 	}
 	ok, err := appendSpoolStats(res.Provider, entry)
 	if !ok && err != nil && stderr != nil && !isPermissionError(err) {
-		fmt.Fprintf(stderr, "[ai-filter] Konnte Statistik nicht schreiben: %v\n", err)
+		fmt.Fprintf(stderr, "[ctx] Konnte Statistik nicht schreiben: %v\n", err)
 	}
 }
 
@@ -655,7 +655,7 @@ func RecordLocalStatsWithSlug(mode string, rawBytesLen, outBytesLen int, elapsed
 	}
 	RecordStats(mode, CallResult{
 		Provider:         "local",
-		Backend:          "ai-filter (local)",
+		Backend:          "ctx (local)",
 		Tier:             tier,
 		CmdSlug:          cmdSlug,
 		ElapsedS:         elapsedS,
@@ -674,7 +674,7 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 	nowLocal := time.Now()
 	today := nowLocal.Format("2006-01-02")
 
-	envBackend := strings.ToLower(getEnvTrim("AI_FILTER_BACKEND"))
+	envBackend := strings.ToLower(getEnvTrim("CTX_FILTER_BACKEND"))
 	defaultBackend := DefaultBackend
 	switch envBackend {
 	case "deepseek":
@@ -682,7 +682,7 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 	case "openai", "flex", "openai-flex", "luna", "openai-std":
 		defaultBackend = "openai"
 	}
-	fallbackEnabled := getEnvTrim("AI_FILTER_FALLBACK") != "0"
+	fallbackEnabled := getEnvTrim("CTX_FILTER_FALLBACK") != "0"
 	peakNow := IsDeepSeekPeak(nowUTC)
 
 	byProv := map[string][]RawEntry{"openai": nil, "deepseek": nil, "local": nil}
@@ -1003,7 +1003,7 @@ func ResetStats(target string, stdout, stderr io.Writer) int {
 		targets = append(targets, resetTarget{"Lokal", "local", StatsPathFor("local")})
 	}
 	if len(targets) == 0 {
-		fmt.Fprintln(stderr, "Usage: ai-filter stats --reset [deepseek|openai|local|all]")
+		fmt.Fprintln(stderr, "Usage: ctx stats --reset [deepseek|openai|local|all]")
 		return 1
 	}
 
@@ -1012,7 +1012,7 @@ func ResetStats(target string, stdout, stderr io.Writer) int {
 	for _, rt := range targets {
 		if _, err := os.Stat(rt.path); err == nil {
 			if err := os.Remove(rt.path); err != nil {
-				fmt.Fprintf(stderr, "[ai-filter] Konnte %s-Statistik nicht löschen (%s): %v\n", rt.label, rt.path, err)
+				fmt.Fprintf(stderr, "[ctx] Konnte %s-Statistik nicht löschen (%s): %v\n", rt.label, rt.path, err)
 				hadErr = true
 			} else {
 				fmt.Fprintf(stdout, "%s-Statistik zurückgesetzt (%s gelöscht).\n", rt.label, rt.path)
@@ -1063,7 +1063,7 @@ func FormatFooter(res CallResult, prestripSavedTokens int) string {
 		prestripNote = fmt.Sprintf(" (Prestrip: -%s)", formatCommaInt64(int64(prestripSavedTokens)))
 	}
 	line1 := fmt.Sprintf(
-		"[ai-filter: %s/%s (%s) | %.1fs | Roh: %s → Filter: %s Tok%s | Gespart: %s Tok (%.1f%%) | Cost: $%.4f]",
+		"[ctx: %s/%s (%s) | %.1fs | Roh: %s → Filter: %s Tok%s | Gespart: %s Tok (%.1f%%) | Cost: $%.4f]",
 		res.Provider, res.Backend, tier, res.ElapsedS,
 		formatCommaInt64(effRaw), formatCommaInt64(filtered), prestripNote,
 		formatSignedCommaInt64(saved), pct, res.CostUSD,
@@ -1132,7 +1132,7 @@ func providerStatusBadge(useColor bool, keyOK bool, cd *QuotaCooldown) string {
 	return ansiColor(useColor, "● Key fehlt", "1", "31")
 }
 
-// RenderStats renders the plain/ANSI text statistics table for `ai-filter stats` and non-TTY `watch`.
+// RenderStats renders the plain/ANSI text statistics table for `ctx stats` and non-TTY `watch`.
 func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) string {
 	c := func(text string, codes ...string) string {
 		return ansiColor(useColor, text, codes...)
@@ -1214,7 +1214,7 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 		out = append(out, c(strings.Repeat("─", 124), "90"))
 	}
 
-	out = append(out, fmt.Sprintf("%s  [%s · %s · %s]", c("━━ ai-filter Statistik (OpenAI + DeepSeek + Lokal) ━━", "1", "96"), oaBadge, dsBadge, locBadge))
+	out = append(out, fmt.Sprintf("%s  [%s · %s · %s]", c("━━ ctx-filter Statistik (OpenAI + DeepSeek + Lokal) ━━", "1", "96"), oaBadge, dsBadge, locBadge))
 
 	section("1. Backend-Vergleich")
 	hdr := fmt.Sprintf("  %-21s │ %11s │ %19s │ %19s │ %6s │ %8s │ %8s │ %10s",
@@ -1513,9 +1513,9 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 	}
 
 	out = append(out, fmt.Sprintf("\n%s  %s  %s",
-		c("Logs: ~/.local/state/ai-filter/stats/{openai,deepseek,local}.jsonl", "90"),
+		c("Logs: ~/.local/state/ctx-filter/stats/{openai,deepseek,local}.jsonl", "90"),
 		c("·  --all inkl. pass-direct", "90"),
-		c("·  ai-filter stats --reset [openai|deepseek|local|all]", "90"),
+		c("·  ctx stats --reset [openai|deepseek|local|all]", "90"),
 	))
 	return strings.Join(out, "\n")
 }

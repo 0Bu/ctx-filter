@@ -7,8 +7,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mattn/go-isatty"
 
-	"ai-filter/internal/filter"
-	"ai-filter/internal/ui"
+	"ctx-filter/internal/filter"
+	"ctx-filter/internal/ui"
 )
 
 func isTerminal(f *os.File) bool {
@@ -29,7 +29,7 @@ func launchTUI(cfg filter.TUIConfig) int {
 	})
 	prog := tea.NewProgram(model, tea.WithAltScreen(), tea.WithMouseCellMotion())
 	if _, err := prog.Run(); err != nil {
-		fmt.Fprintf(os.Stderr, "[ai-filter] TUI-Fehler: %v\n", err)
+		fmt.Fprintf(os.Stderr, "[ctx] TUI-Fehler: %v\n", err)
 		return 1
 	}
 	return 0

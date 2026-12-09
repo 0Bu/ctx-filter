@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"ai-filter/internal/data"
+	"ctx-filter/internal/data"
 )
 
 var (
@@ -758,8 +758,8 @@ func describeBackendErr(provider string, err error) string {
 func emitTotalFilterFailure(stderr io.Writer, reason string) {
 	fmt.Fprintf(
 		stderr,
-		"[ai-filter] FILTER NICHT VERFÜGBAR (API Fehler): %s — "+
-			"Repair-Lock prüfen (~/.local/bin/ai-filter repair-lock), per Repair-Subagent untersuchen/beheben; "+
+		"[ctx] FILTER NICHT VERFÜGBAR (API Fehler): %s — "+
+			"Repair-Lock prüfen (~/.local/bin/ctx repair-lock), per Repair-Subagent untersuchen/beheben; "+
 			"falls nicht behebbar, Arbeit anhalten und Nutzer berichten.\n",
 		reason,
 	)
@@ -807,7 +807,7 @@ func callAttemptWithHeartbeat(
 			case <-stopHB:
 				return
 			case <-ticker.C:
-				fmt.Fprintf(stderr, "[ai-filter] aktiv: warte auf %s-Antwort (%ds)…\n", att.label, int(time.Since(t0).Seconds()))
+				fmt.Fprintf(stderr, "[ctx] aktiv: warte auf %s-Antwort (%ds)…\n", att.label, int(time.Since(t0).Seconds()))
 			}
 		}
 	}()
@@ -954,7 +954,7 @@ func InvokeWithFallback(
 		if nextEligible != nil {
 			nextNote = "Fallback auf " + nextEligible.label
 		}
-		fmt.Fprintf(stderr, "[ai-filter] %s %s → %s\n", att.label, kindNote, nextNote)
+		fmt.Fprintf(stderr, "[ctx] %s %s → %s\n", att.label, kindNote, nextNote)
 	}
 
 	for _, p := range uniqueProviders {

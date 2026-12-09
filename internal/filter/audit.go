@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"ai-filter/internal/data"
+	"ctx-filter/internal/data"
 )
 
 const (
@@ -115,7 +115,7 @@ type AuditAnomalies struct {
 	DuplicateSuspects int            `json:"duplicate_suspects"`
 }
 
-// AuditReport is the read-only audit payload produced by `ai-filter stats --audit`.
+// AuditReport is the read-only audit payload produced by `ctx stats --audit`.
 type AuditReport struct {
 	SchemaVersion   int                       `json:"schema_version"`
 	GeneratedAt     string                    `json:"generated_at"`
@@ -275,7 +275,7 @@ func summarizeAuditEntries(entries []RawEntry) AuditSummary {
 }
 
 func resolveDefaultBackendLabel() string {
-	envBackend := strings.ToLower(getEnvTrim("AI_FILTER_BACKEND"))
+	envBackend := strings.ToLower(getEnvTrim("CTX_FILTER_BACKEND"))
 	switch envBackend {
 	case "deepseek":
 		return "deepseek"
@@ -594,7 +594,7 @@ func FormatAuditText(rep AuditReport, color bool) string {
 
 	var out []string
 	out = append(out, fmt.Sprintf("%s  %s  %s",
-		c(fmt.Sprintf("ai-filter Audit (%d Tage: %s .. %s)", rep.WindowDays, rep.FromDate, rep.ToDate), "1", "96"),
+		c(fmt.Sprintf("ctx-filter Audit (%d Tage: %s .. %s)", rep.WindowDays, rep.FromDate, rep.ToDate), "1", "96"),
 		c("·  "+rep.OpenAIBadge, "36"),
 		c("·  Stand "+rep.GeneratedLocal, "90"),
 	))

@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"ai-filter/internal/data"
+	"ctx-filter/internal/data"
 )
 
 const (
@@ -258,16 +258,16 @@ func parsePositiveOrZeroFloat(vals map[string]string, key string, def, minVal fl
 	return v, nil
 }
 
-// RunRepairLockCLI implements `ai-filter repair-lock <acquire|heartbeat|release|wait|status|clear-cache>`.
+// RunRepairLockCLI implements `ctx repair-lock <acquire|heartbeat|release|wait|status|clear-cache>`.
 func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 	if len(rest) == 0 || rest[0] == "-h" || rest[0] == "--help" || rest[0] == "help" {
-		fmt.Fprintln(stdout, "Usage: ai-filter repair-lock <acquire|heartbeat|release|wait|status|clear-cache> [options]")
+		fmt.Fprintln(stdout, "Usage: ctx repair-lock <acquire|heartbeat|release|wait|status|clear-cache> [options]")
 		return 0
 	}
 	sub := rest[0]
 	vals, bools, err := parseRepairStringAndFloatFlags(rest[1:])
 	if err != nil {
-		fmt.Fprintf(stderr, "[ai-filter] repair-lock: %v\n", err)
+		fmt.Fprintf(stderr, "[ctx] repair-lock: %v\n", err)
 		return 2
 	}
 
@@ -276,17 +276,17 @@ func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 		owner := strings.TrimSpace(vals["--owner"])
 		reason := strings.TrimSpace(vals["--reason"])
 		if owner == "" || reason == "" {
-			fmt.Fprintln(stderr, "[ai-filter] repair-lock acquire erfordert --owner und --reason")
+			fmt.Fprintln(stderr, "[ctx] repair-lock acquire erfordert --owner und --reason")
 			return 2
 		}
 		ttl, err := parsePositiveOrZeroFloat(vals, "--ttl", DefaultRepairLockTTLS, 1.0)
 		if err != nil {
-			fmt.Fprintf(stderr, "[ai-filter] repair-lock: %v\n", err)
+			fmt.Fprintf(stderr, "[ctx] repair-lock: %v\n", err)
 			return 2
 		}
 		unfixTTL, err := parsePositiveOrZeroFloat(vals, "--unfixable-ttl", DefaultRepairUnfixableTTLS, 0.0)
 		if err != nil {
-			fmt.Fprintf(stderr, "[ai-filter] repair-lock: %v\n", err)
+			fmt.Fprintf(stderr, "[ctx] repair-lock: %v\n", err)
 			return 2
 		}
 		forceAfterUnfixable := bools["--force-after-unfixable"]
@@ -348,11 +348,11 @@ func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 			return nil
 		})
 		if mutexErr != nil {
-			fmt.Fprintf(stderr, "[ai-filter] %v\n", mutexErr)
+			fmt.Fprintf(stderr, "[ctx] %v\n", mutexErr)
 			return 2
 		}
 		if ioErr != nil {
-			fmt.Fprintf(stderr, "[ai-filter] repair-lock I/O Fehler: %v\n", ioErr)
+			fmt.Fprintf(stderr, "[ctx] repair-lock I/O Fehler: %v\n", ioErr)
 			return 2
 		}
 		return exitCode
@@ -360,12 +360,12 @@ func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 	case "heartbeat":
 		token := vals["--token"]
 		if strings.TrimSpace(token) == "" {
-			fmt.Fprintln(stderr, "[ai-filter] repair-lock heartbeat erfordert --token")
+			fmt.Fprintln(stderr, "[ctx] repair-lock heartbeat erfordert --token")
 			return 2
 		}
 		ttl, err := parsePositiveOrZeroFloat(vals, "--ttl", DefaultRepairLockTTLS, 1.0)
 		if err != nil {
-			fmt.Fprintf(stderr, "[ai-filter] repair-lock: %v\n", err)
+			fmt.Fprintf(stderr, "[ctx] repair-lock: %v\n", err)
 			return 2
 		}
 		exitCode := 0
@@ -394,11 +394,11 @@ func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 			return nil
 		})
 		if mutexErr != nil {
-			fmt.Fprintf(stderr, "[ai-filter] %v\n", mutexErr)
+			fmt.Fprintf(stderr, "[ctx] %v\n", mutexErr)
 			return 2
 		}
 		if ioErr != nil {
-			fmt.Fprintf(stderr, "[ai-filter] repair-lock I/O Fehler: %v\n", ioErr)
+			fmt.Fprintf(stderr, "[ctx] repair-lock I/O Fehler: %v\n", ioErr)
 			return 2
 		}
 		return exitCode
@@ -406,7 +406,7 @@ func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 	case "release":
 		status := strings.TrimSpace(vals["--status"])
 		if status != "fixed" && status != "unfixable" && status != "aborted" {
-			fmt.Fprintln(stderr, "[ai-filter] repair-lock release erfordert --status fixed|unfixable|aborted")
+			fmt.Fprintln(stderr, "[ctx] repair-lock release erfordert --status fixed|unfixable|aborted")
 			return 2
 		}
 		token := vals["--token"]
@@ -470,11 +470,11 @@ func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 			return nil
 		})
 		if mutexErr != nil {
-			fmt.Fprintf(stderr, "[ai-filter] %v\n", mutexErr)
+			fmt.Fprintf(stderr, "[ctx] %v\n", mutexErr)
 			return 2
 		}
 		if ioErr != nil {
-			fmt.Fprintf(stderr, "[ai-filter] repair-lock I/O Fehler: %v\n", ioErr)
+			fmt.Fprintf(stderr, "[ctx] repair-lock I/O Fehler: %v\n", ioErr)
 			return 2
 		}
 		return exitCode
@@ -482,17 +482,17 @@ func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 	case "wait":
 		timeout, err := parsePositiveOrZeroFloat(vals, "--timeout", DefaultRepairWaitTimeoutS, 0.0)
 		if err != nil {
-			fmt.Fprintf(stderr, "[ai-filter] repair-lock: %v\n", err)
+			fmt.Fprintf(stderr, "[ctx] repair-lock: %v\n", err)
 			return 2
 		}
 		poll, err := parsePositiveOrZeroFloat(vals, "--poll", DefaultRepairPollIntervalS, 0.05)
 		if err != nil {
-			fmt.Fprintf(stderr, "[ai-filter] repair-lock: %v\n", err)
+			fmt.Fprintf(stderr, "[ctx] repair-lock: %v\n", err)
 			return 2
 		}
 		unfixTTL, err := parsePositiveOrZeroFloat(vals, "--unfixable-ttl", DefaultRepairUnfixableTTLS, 0.0)
 		if err != nil {
-			fmt.Fprintf(stderr, "[ai-filter] repair-lock: %v\n", err)
+			fmt.Fprintf(stderr, "[ctx] repair-lock: %v\n", err)
 			return 2
 		}
 		waitStartedAt := nowFloatSeconds()
@@ -543,7 +543,7 @@ func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 				return nil
 			})
 			if mutexErr != nil {
-				fmt.Fprintf(stderr, "[ai-filter] %v\n", mutexErr)
+				fmt.Fprintf(stderr, "[ctx] %v\n", mutexErr)
 				return 2
 			}
 			if done {
@@ -555,12 +555,12 @@ func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 	case "status":
 		unfixTTL, err := parsePositiveOrZeroFloat(vals, "--unfixable-ttl", DefaultRepairUnfixableTTLS, 0.0)
 		if err != nil {
-			fmt.Fprintf(stderr, "[ai-filter] repair-lock: %v\n", err)
+			fmt.Fprintf(stderr, "[ctx] repair-lock: %v\n", err)
 			return 2
 		}
 		st, err := GetRepairLockStatus(unfixTTL)
 		if err != nil {
-			fmt.Fprintf(stderr, "[ai-filter] %v\n", err)
+			fmt.Fprintf(stderr, "[ctx] %v\n", err)
 			return 2
 		}
 		emitRepairJSON(stdout, st)
@@ -569,14 +569,14 @@ func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 	case "clear-cache":
 		res, err := ClearRepairLockCacheReport()
 		if err != nil {
-			fmt.Fprintf(stderr, "[ai-filter] %v\n", err)
+			fmt.Fprintf(stderr, "[ctx] %v\n", err)
 			return 2
 		}
 		emitRepairJSON(stdout, res)
 		return 0
 
 	default:
-		fmt.Fprintf(stderr, "[ai-filter] Unbekannter repair-lock Befehl %q\n", sub)
+		fmt.Fprintf(stderr, "[ctx] Unbekannter repair-lock Befehl %q\n", sub)
 		return 2
 	}
 }

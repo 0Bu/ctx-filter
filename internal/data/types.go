@@ -1,6 +1,6 @@
 package data
 
-// Snapshot mirrors the JSON output of `ai-filter stats --json`.
+// Snapshot mirrors the JSON output of `ctx stats --json`.
 type Snapshot struct {
 	SchemaVersion           int             `json:"schema_version"`
 	GeneratedAt             string          `json:"generated_at"`
@@ -158,7 +158,7 @@ type CallEntry struct {
 	FromSpool           bool    `json:"from_spool"`
 }
 
-// RepairLockStatus mirrors the JSON output of `ai-filter repair-lock status`.
+// RepairLockStatus mirrors the JSON output of `ctx repair-lock status`.
 type RepairLockStatus struct {
 	StateDir             string        `json:"state_dir"`
 	ActiveLock           *RepairLock   `json:"active_lock"`
