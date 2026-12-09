@@ -158,7 +158,7 @@ type CallEntry struct {
 	FromSpool           bool    `json:"from_spool"`
 }
 
-// RepairLockStatus mirrors the JSON output of `agy-filter-repair-lock status`.
+// RepairLockStatus mirrors the JSON output of `ai-filter repair-lock status`.
 type RepairLockStatus struct {
 	StateDir             string        `json:"state_dir"`
 	ActiveLock           *RepairLock   `json:"active_lock"`

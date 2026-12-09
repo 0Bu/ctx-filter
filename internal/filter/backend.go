@@ -759,7 +759,7 @@ func emitTotalFilterFailure(stderr io.Writer, reason string) {
 	fmt.Fprintf(
 		stderr,
 		"[ai-filter] FILTER NICHT VERFÜGBAR (API Fehler): %s — "+
-			"Repair-Lock prüfen (~/.local/bin/agy-filter-repair-lock), per Repair-Subagent untersuchen/beheben; "+
+			"Repair-Lock prüfen (~/.local/bin/ai-filter repair-lock), per Repair-Subagent untersuchen/beheben; "+
 			"falls nicht behebbar, Arbeit anhalten und Nutzer berichten.\n",
 		reason,
 	)

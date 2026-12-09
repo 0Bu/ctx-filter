@@ -674,7 +674,7 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 	nowLocal := time.Now()
 	today := nowLocal.Format("2006-01-02")
 
-	envBackend := strings.ToLower(getEnvDual("AI_FILTER_BACKEND", "AGY_FILTER_BACKEND"))
+	envBackend := strings.ToLower(getEnvTrim("AI_FILTER_BACKEND"))
 	defaultBackend := DefaultBackend
 	switch envBackend {
 	case "deepseek":
@@ -682,7 +682,7 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 	case "openai", "flex", "openai-flex", "luna", "openai-std":
 		defaultBackend = "openai"
 	}
-	fallbackEnabled := getEnvDual("AI_FILTER_FALLBACK", "AGY_FILTER_FALLBACK") != "0"
+	fallbackEnabled := getEnvTrim("AI_FILTER_FALLBACK") != "0"
 	peakNow := IsDeepSeekPeak(nowUTC)
 
 	byProv := map[string][]RawEntry{"openai": nil, "deepseek": nil, "local": nil}
@@ -1513,7 +1513,7 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 	}
 
 	out = append(out, fmt.Sprintf("\n%s  %s  %s",
-		c("Logs: ~/.gemini/config/{agy-openai,agy-deepseek,agy-filter}/*.jsonl", "90"),
+		c("Logs: ~/.local/state/ai-filter/stats/{openai,deepseek,local}.jsonl", "90"),
 		c("·  --all inkl. pass-direct", "90"),
 		c("·  ai-filter stats --reset [openai|deepseek|local|all]", "90"),
 	))

@@ -98,10 +98,15 @@ func TestSnapshotAndMaintenanceJSONParsing(t *testing.T) {
 func TestExecClientSubprocessAndErrors(t *testing.T) {
 	td := t.TempDir()
 	fakeFilter := filepath.Join(td, "fake-filter")
-	fakeLock := filepath.Join(td, "fake-lock")
 
 	filterScript := `#!/bin/sh
 case "$*" in
+  *"repair-lock status"*)
+    echo '{"state_dir":"/tmp/r","active_lock":null,"last_result":null,"unfixable_cache_active":false}'
+    ;;
+  *"repair-lock clear-cache"*)
+    echo '{"state":"cleared"}'
+    ;;
   *"--balance-only"*)
     echo '{"generated_at":"2026-11-25T15:00:00Z","generated_local":"16:00:00","balance":{"ok":true,"currency":"USD","total":"12.34","topped_up":"12.34","granted":"0.00","fetched_at":"16:00:00","error":null}}'
     ;;
@@ -120,24 +125,11 @@ case "$*" in
     ;;
 esac
 `
-	lockScript := `#!/bin/sh
-if [ "$1" = "status" ]; then
-  echo '{"state_dir":"/tmp/r","active_lock":null,"last_result":null,"unfixable_cache_active":false}'
-elif [ "$1" = "clear-cache" ]; then
-  echo '{"state":"cleared"}'
-else
-  echo 'broken'
-  exit 2
-fi
-`
 	if err := os.WriteFile(fakeFilter, []byte(filterScript), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(fakeLock, []byte(lockScript), 0o755); err != nil {
-		t.Fatal(err)
-	}
 
-	c := NewExecClient(fakeFilter, fakeLock)
+	c := NewExecClient(fakeFilter)
 	ctx := context.Background()
 
 	snap, err := c.FetchStats(ctx, false, 100)
@@ -170,7 +162,7 @@ fi
 	if err := os.WriteFile(badFilter, []byte("#!/bin/sh\necho '{not-json'\n"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	cBad := NewExecClient(badFilter, fakeLock)
+	cBad := NewExecClient(badFilter)
 	if _, err := cBad.FetchStats(ctx, false, 10); err == nil {
 		t.Fatalf("expected error on malformed JSON")
 	}

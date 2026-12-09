@@ -11,11 +11,7 @@ import (
 	"time"
 )
 
-const (
-	DefaultAIFilterBin  = "~/.local/bin/ai-filter"
-	DefaultAgyFilterBin = DefaultAIFilterBin
-	DefaultRepairLock   = "~/.local/bin/agy-filter-repair-lock"
-)
+const DefaultAIFilterBin = "~/.local/bin/ai-filter"
 
 // Client abstracts CLI queries and safe maintenance operations for ai-filter.
 type Client interface {
@@ -27,22 +23,17 @@ type Client interface {
 	ClearRepairCache(ctx context.Context) (ClearCacheResult, error)
 }
 
-// ExecClient invokes ai-filter and agy-filter-repair-lock subprocesses.
+// ExecClient invokes ai-filter subprocesses.
 type ExecClient struct {
-	AgyFilterBin  string
-	RepairLockBin string
+	AIFilterBin string
 }
 
-func NewExecClient(agyFilterBin, repairLockBin string) *ExecClient {
-	if strings.TrimSpace(agyFilterBin) == "" {
-		agyFilterBin = DefaultAgyFilterBin
-	}
-	if strings.TrimSpace(repairLockBin) == "" {
-		repairLockBin = DefaultRepairLock
+func NewExecClient(aiFilterBin string) *ExecClient {
+	if strings.TrimSpace(aiFilterBin) == "" {
+		aiFilterBin = DefaultAIFilterBin
 	}
 	return &ExecClient{
-		AgyFilterBin:  agyFilterBin,
-		RepairLockBin: repairLockBin,
+		AIFilterBin: aiFilterBin,
 	}
 }
 
@@ -55,7 +46,7 @@ func (c *ExecClient) FetchStats(ctx context.Context, includePassDirect bool, lim
 		args = append(args, "--all")
 	}
 	var snap Snapshot
-	if err := c.runJSON(ctx, 5*time.Second, c.AgyFilterBin, args, &snap); err != nil {
+	if err := c.runJSON(ctx, 5*time.Second, c.AIFilterBin, args, &snap); err != nil {
 		return Snapshot{}, err
 	}
 	return snap, nil
@@ -63,7 +54,7 @@ func (c *ExecClient) FetchStats(ctx context.Context, includePassDirect bool, lim
 
 func (c *ExecClient) FetchBalance(ctx context.Context) (Balance, error) {
 	var resp BalanceOnlyResponse
-	err := c.runJSON(ctx, 8*time.Second, c.AgyFilterBin, []string{"stats", "--json", "--balance-only"}, &resp)
+	err := c.runJSON(ctx, 8*time.Second, c.AIFilterBin, []string{"stats", "--json", "--balance-only"}, &resp)
 	if err != nil {
 		return Balance{}, err
 	}
@@ -72,7 +63,7 @@ func (c *ExecClient) FetchBalance(ctx context.Context) (Balance, error) {
 
 func (c *ExecClient) FetchRepairLock(ctx context.Context) (RepairLockStatus, error) {
 	var st RepairLockStatus
-	if err := c.runJSON(ctx, 5*time.Second, c.RepairLockBin, []string{"status"}, &st); err != nil {
+	if err := c.runJSON(ctx, 5*time.Second, c.AIFilterBin, []string{"repair-lock", "status"}, &st); err != nil {
 		return RepairLockStatus{}, err
 	}
 	return st, nil
@@ -80,7 +71,7 @@ func (c *ExecClient) FetchRepairLock(ctx context.Context) (RepairLockStatus, err
 
 func (c *ExecClient) DrainSpool(ctx context.Context) (DrainResult, error) {
 	var res DrainResult
-	err := c.runJSONAllowExitJSON(ctx, 10*time.Second, c.AgyFilterBin, []string{"stats", "--drain-spool", "--json"}, &res)
+	err := c.runJSONAllowExitJSON(ctx, 10*time.Second, c.AIFilterBin, []string{"stats", "--drain-spool", "--json"}, &res)
 	if err != nil {
 		return res, err
 	}
@@ -92,7 +83,7 @@ func (c *ExecClient) ClearCooldown(ctx context.Context, target string) (ClearCoo
 		target = "all"
 	}
 	var res ClearCooldownResult
-	err := c.runJSONAllowExitJSON(ctx, 5*time.Second, c.AgyFilterBin, []string{"stats", "--clear-cooldown", target, "--json"}, &res)
+	err := c.runJSONAllowExitJSON(ctx, 5*time.Second, c.AIFilterBin, []string{"stats", "--clear-cooldown", target, "--json"}, &res)
 	if err != nil {
 		return res, err
 	}
@@ -101,7 +92,7 @@ func (c *ExecClient) ClearCooldown(ctx context.Context, target string) (ClearCoo
 
 func (c *ExecClient) ClearRepairCache(ctx context.Context) (ClearCacheResult, error) {
 	var res ClearCacheResult
-	if err := c.runJSON(ctx, 5*time.Second, c.RepairLockBin, []string{"clear-cache"}, &res); err != nil {
+	if err := c.runJSON(ctx, 5*time.Second, c.AIFilterBin, []string{"repair-lock", "clear-cache"}, &res); err != nil {
 		return ClearCacheResult{}, err
 	}
 	return res, nil

@@ -20,7 +20,7 @@ func isTerminal(f *os.File) bool {
 }
 
 func launchTUI(cfg filter.TUIConfig) int {
-	client := filter.NewDirectClient(cfg.RepairLockBin)
+	client := filter.NewDirectClient()
 	model := ui.NewModel(client, ui.Config{
 		Interval:       cfg.Interval,
 		Limit:          cfg.Limit,

@@ -9,7 +9,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -82,7 +81,6 @@ type TUIConfig struct {
 	Limit          int
 	ShowPassDirect bool
 	NoBalance      bool
-	RepairLockBin  string
 }
 
 func isValidBackend(b string) bool {
@@ -96,26 +94,13 @@ func isValidBackend(b string) bool {
 
 // ParseGlobalOptions extracts global backend/fallback flags before and (for non-run modes) after the subcommand.
 func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
-	prog := "ai-filter"
-	if len(argv) > 0 && argv[0] != "" {
-		prog = filepath.Base(argv[0])
+	defaultBackend := DefaultBackend
+	envBackend := strings.ToLower(getEnvTrim("AI_FILTER_BACKEND"))
+	if isValidBackend(envBackend) {
+		defaultBackend = envBackend
 	}
 
-	var defaultBackend string
-	if strings.Contains(prog, "deepseek") {
-		defaultBackend = "deepseek"
-	} else if strings.Contains(prog, "openai") {
-		defaultBackend = "openai"
-	} else {
-		envBackend := strings.ToLower(getEnvDual("AI_FILTER_BACKEND", "AGY_FILTER_BACKEND"))
-		if isValidBackend(envBackend) {
-			defaultBackend = envBackend
-		} else {
-			defaultBackend = DefaultBackend
-		}
-	}
-
-	allowFallback := getEnvDual("AI_FILTER_FALLBACK", "AGY_FILTER_FALLBACK") != "0"
+	allowFallback := getEnvTrim("AI_FILTER_FALLBACK") != "0"
 
 	var args []string
 	if len(argv) > 1 {
@@ -275,9 +260,8 @@ func hasFlag(rest []string, flag string) bool {
 
 func parseTUIConfig(rest []string) (TUIConfig, *bool, error) {
 	cfg := TUIConfig{
-		Interval:      2 * time.Second,
-		Limit:         500,
-		RepairLockBin: data.DefaultRepairLock,
+		Interval: 2 * time.Second,
+		Limit:    500,
 	}
 	var forceColor *bool
 
@@ -328,14 +312,6 @@ func parseTUIConfig(rest []string) (TUIConfig, *bool, error) {
 				return cfg, forceColor, fmt.Errorf("ungültiges --limit %q: %w", raw, err)
 			}
 			cfg.Limit = v
-		case tok == "--repair-lock":
-			if i+1 >= len(rest) {
-				return cfg, forceColor, errors.New("--repair-lock erwartet einen Pfad")
-			}
-			cfg.RepairLockBin = rest[i+1]
-			i++
-		case strings.HasPrefix(tok, "--repair-lock="):
-			cfg.RepairLockBin = strings.SplitN(tok, "=", 2)[1]
 		}
 	}
 
@@ -558,6 +534,10 @@ func RunCLI(
 
 	if mode == "stats" {
 		return runStatsCLI(ctx, rest, stdout, stderr, stdoutIsTTY)
+	}
+
+	if mode == "repair-lock" {
+		return RunRepairLockCLI(rest, stdout, stderr)
 	}
 
 	if mode == "map" {
@@ -1014,7 +994,7 @@ func RunCLI(
 			fmt.Fprintf(
 				stdout,
 				"\n[ai-filter: FILTER_FAILED — %s | "+
-					"Repair-Lock prüfen (~/.local/bin/agy-filter-repair-lock), per Repair-Subagent untersuchen/beheben; "+
+					"Repair-Lock prüfen (~/.local/bin/ai-filter repair-lock), per Repair-Subagent untersuchen/beheben; "+
 					"falls nicht behebbar, Arbeit anhalten und Nutzer berichten.]\n",
 				failureReason,
 			)
