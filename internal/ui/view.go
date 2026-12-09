@@ -629,7 +629,9 @@ func (m Model) renderCallRow(c data.CallEntry, innerW int, selected bool) string
 	)
 	if innerW >= 102 {
 		tierStyle := m.styles.Muted
-		if c.Provider == "deepseek" {
+		if c.Provider == "local" && c.Tier == "cache-hit" {
+			tierStyle = m.styles.Success
+		} else if c.Provider == "deepseek" {
 			if c.Tier == "Peak" {
 				tierStyle = m.styles.Warning
 			} else {
@@ -1094,6 +1096,7 @@ func (m Model) buildHelpLines(innerW int) []string {
 		{"map", "Lokale Symbol-Übersicht eines Ordners (0 API-Tokens)."},
 		{"pass-strip", "Nach ANSI-/Lockfile-Stripping kurz genug (0 API-Tokens)."},
 		{"pass-direct", "Bereits kurz (≤120 Z. & ≤6 KB), 1:1 ausgegeben ([p] ein/aus)."},
+		{"cache-hit", "Identische Anfrage lokal aus SHA-256-Cache bedient (0 API-Tokens)."},
 		{"Prestrip vor API", "Schon vor dem Cloud-Aufruf lokal entfernte Tokens."},
 		{"Tier", "Peak/Off-Peak (DeepSeek), flex/std+effort (OpenAI) od. lokal."},
 		{"Sp (SP)", "Aufruf liegt noch im Sandbox-Spool (noch nicht gedrainet)."},

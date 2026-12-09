@@ -502,10 +502,22 @@ func RunCLI(
 	fromTail := mode == "log" || mode == "run"
 	taskPrompt := ""
 	var rawBytes []byte
+	var teeRawBytes []byte
+	var teeSlug string
+	teeEligible := false
 	prestripSavedTokens := 0
 	hasRawInput := true
 	exitCode := 0
 	inferredCWD := SafeGetcwd()
+
+	emitTeeHint := func() {
+		if !teeEligible || len(teeRawBytes) == 0 {
+			return
+		}
+		if teePath := SaveTeeRawLog(teeSlug, teeRawBytes); teePath != "" {
+			fmt.Fprintf(stdout, "[Roh-Log: %s]\n", teePath)
+		}
+	}
 
 	switch mode {
 	case "run":
@@ -633,7 +645,9 @@ func RunCLI(
 			return exitCode
 		}
 
+		origRawBytes := rawBytes
 		origLen := len(rawBytes)
+		runSlug := BuildTeeSlug(rest)
 		rawBytes = PrestripBuildLog(rawBytes)
 		if origLen > len(rawBytes) {
 			prestripSavedTokens = (origLen - len(rawBytes)) / 4
@@ -647,7 +661,20 @@ func RunCLI(
 			}
 			RecordLocalStats("run", inLen, len(rawBytes), time.Since(tRun).Seconds(), tierName, inferredCWD, stderr)
 			_, _ = stdout.Write(rawBytes)
+			if tierName == "pass-strip" && (exitCode != 0 || origLen >= TeeMinArchiveBytes) {
+				if teePath := SaveTeeRawLog(runSlug, origRawBytes); teePath != "" {
+					if len(rawBytes) > 0 && rawBytes[len(rawBytes)-1] != '\n' {
+						fmt.Fprintln(stdout)
+					}
+					fmt.Fprintf(stdout, "[Roh-Log: %s]\n", teePath)
+				}
+			}
 			return exitCode
+		}
+		if exitCode != 0 || origLen >= TeeMinArchiveBytes {
+			teeRawBytes = origRawBytes
+			teeSlug = runSlug
+			teeEligible = true
 		}
 		if exitCode == 0 {
 			taskPrompt = "Fasse das Build-/Test-Ergebnis und etwaige Warnungen kompakt zusammen."
@@ -742,7 +769,9 @@ func RunCLI(
 			_, _ = stdout.Write(rawBytes)
 			return 0
 		}
+		origRawBytes := rawBytes
 		origLen := len(rawBytes)
+		logFromStdin := logCWD == ""
 		rawBytes = PrestripBuildLog(rawBytes)
 		if origLen > len(rawBytes) {
 			prestripSavedTokens = (origLen - len(rawBytes)) / 4
@@ -756,10 +785,24 @@ func RunCLI(
 			}
 			RecordLocalStats("log", inLen, len(rawBytes), time.Since(tLog).Seconds(), tierName, inferredCWD, stderr)
 			_, _ = stdout.Write(rawBytes)
+			if tierName == "pass-strip" && logFromStdin && origLen >= TeeMinArchiveBytes {
+				if teePath := SaveTeeRawLog("log_stdin", origRawBytes); teePath != "" {
+					if len(rawBytes) > 0 && rawBytes[len(rawBytes)-1] != '\n' {
+						fmt.Fprintln(stdout)
+					}
+					fmt.Fprintf(stdout, "[Roh-Log: %s]\n", teePath)
+				}
+			}
 			return 0
+		}
+		if logFromStdin && origLen >= TeeMinArchiveBytes {
+			teeRawBytes = origRawBytes
+			teeSlug = "log_stdin"
+			teeEligible = true
 		}
 
 	case "diff":
+		tDiff := time.Now()
 		taskPrompt = "Fasse die Änderungen dieses Git-Diffs kompakt pro Datei zusammen und nenne potenzielle Risiken oder Fehler."
 		if stdinIsTTY || len(rest) > 0 {
 			rawBytes = runGitDiff(rest, stderr)
@@ -770,10 +813,26 @@ func RunCLI(
 			fmt.Fprintln(stdout, "Kein Diff vorhanden.")
 			return 0
 		}
+		if FitsPassthrough(rawBytes) {
+			RecordLocalStats("diff", len(rawBytes), len(rawBytes), time.Since(tDiff).Seconds(), "pass-direct", inferredCWD, stderr)
+			_, _ = stdout.Write(rawBytes)
+			return 0
+		}
 		origLen := len(rawBytes)
 		rawBytes, _ = PrestripDiff(rawBytes, false)
 		if origLen > len(rawBytes) {
 			prestripSavedTokens = (origLen - len(rawBytes)) / 4
+		}
+		if FitsPassthrough(rawBytes) {
+			tierName := "pass-direct"
+			inLen := len(rawBytes)
+			if prestripSavedTokens > 0 {
+				tierName = "pass-strip"
+				inLen = origLen
+			}
+			RecordLocalStats("diff", inLen, len(rawBytes), time.Since(tDiff).Seconds(), tierName, inferredCWD, stderr)
+			_, _ = stdout.Write(rawBytes)
+			return 0
 		}
 
 	case "commit":
@@ -819,6 +878,53 @@ func RunCLI(
 		overhead = (len(SystemPrompt) + len(suffix)) / 4
 	}
 
+	var cacheKey string
+	if ResolveCacheEnabled() && IsCacheableMode(mode) {
+		if cacheTTL := ResolveCacheTTL(); cacheTTL > 0 {
+			modelKey, tierKey, effortKey := ResolveOpenAIModel(), ResolveOpenAIServiceTier(), ResolveOpenAIEffort(mode)
+			switch backend {
+			case "deepseek":
+				modelKey, tierKey, effortKey = ResolveDeepSeekModel(), "", ""
+			case "flex", "openai-flex":
+				tierKey = "flex"
+			case "luna", "openai-std":
+				tierKey = "default"
+			}
+			cacheKey = ComputeResponseCacheKey(mode, backend, tierKey, modelKey, effortKey, RedactSecrets(userContent))
+			tCache := time.Now()
+			if hit, ok := LookupResponseCache(cacheKey, cacheTTL); ok {
+				filtTok := hit.FilteredTokens
+				if filtTok <= 0 {
+					filtTok = maxInt(1, len(hit.Content)/4)
+				}
+				rawTok := maxInt(1, (len(SystemPrompt)+len(userContent))/4-overhead)
+				if len(rawBytes) > 0 {
+					rawTok = maxInt(1, len(rawBytes)/4)
+				}
+				cachedRes := CallResult{
+					Provider:       "local",
+					Backend:        "ai-filter (local-cache)",
+					Tier:           "cache-hit",
+					ElapsedS:       time.Since(tCache).Seconds(),
+					RawTokens:      rawTok,
+					FilteredTokens: filtTok,
+					PromptTokens:   rawTok + overhead,
+					CostUSD:        0.0,
+					Content:        hit.Content,
+				}
+				RecordStats(mode, cachedRes, prestripSavedTokens, inferredCWD, stderr)
+				fmt.Fprintln(stdout, cachedRes.Content)
+				fmt.Fprintln(stdout)
+				if mode == "run" {
+					fmt.Fprintf(stdout, "[Exit-Code: %d]\n", exitCode)
+				}
+				emitTeeHint()
+				fmt.Fprintln(stdout, FormatFooter(cachedRes, prestripSavedTokens))
+				return exitCode
+			}
+		}
+	}
+
 	result, failureReason := InvokeWithFallback(ctx, backend, allowFallback, userContent, overhead, mode, stderr)
 	if result == nil {
 		if mode == "run" {
@@ -829,6 +935,7 @@ func RunCLI(
 			if len(lines) > 0 {
 				fmt.Fprintln(stdout, strings.Join(lines, "\n"))
 			}
+			emitTeeHint()
 			fmt.Fprintf(
 				stdout,
 				"\n[ai-filter: FILTER_FAILED — %s | "+
@@ -841,12 +948,24 @@ func RunCLI(
 		return 1
 	}
 
+	if cacheKey != "" {
+		StoreResponseCache(cacheKey, CacheEntry{
+			CreatedAtUnix:  time.Now().Unix(),
+			Mode:           mode,
+			Provider:       result.Provider,
+			Backend:        result.Backend,
+			Content:        result.Content,
+			FilteredTokens: result.FilteredTokens,
+		})
+	}
+
 	RecordStats(mode, *result, prestripSavedTokens, inferredCWD, stderr)
 	fmt.Fprintln(stdout, result.Content)
 	fmt.Fprintln(stdout)
 	if mode == "run" {
 		fmt.Fprintf(stdout, "[Exit-Code: %d]\n", exitCode)
 	}
+	emitTeeHint()
 	fmt.Fprintln(stdout, FormatFooter(*result, prestripSavedTokens))
 	return exitCode
 }

@@ -428,10 +428,7 @@ func callOpenAIWithTier(ctx context.Context, userContent string, systemOverheadT
 		return CallResult{}, errors.New("Kein OPENAI_API_KEY gefunden (Env-Var OPENAI_API_KEY prüfen)")
 	}
 
-	model := getEnvDual("AI_OPENAI_MODEL", "AGY_OPENAI_MODEL")
-	if model == "" {
-		model = "gpt-6-luna"
-	}
+	model := ResolveOpenAIModel()
 	baseURL := strings.TrimRight(os.Getenv("OPENAI_BASE_URL"), "/")
 	if baseURL == "" {
 		baseURL = "https://api.openai.com/v1"
@@ -547,10 +544,7 @@ func CallDeepSeek(ctx context.Context, userContent string, systemOverheadTokens 
 		return CallResult{}, errors.New("Kein DEEPSEEK_API_KEY gefunden")
 	}
 
-	model := getEnvDual("AI_DEEPSEEK_MODEL", "AGY_DEEPSEEK_MODEL")
-	if model == "" {
-		model = "deepseek-flash"
-	}
+	model := ResolveDeepSeekModel()
 	baseURL := strings.TrimRight(os.Getenv("DEEPSEEK_BASE_URL"), "/")
 	if baseURL == "" {
 		baseURL = "https://api.deepseek.com"
