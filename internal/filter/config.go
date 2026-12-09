@@ -17,10 +17,15 @@ import (
 )
 
 const (
-	Version        = "2.3.0"
+	Version        = "2.4.0"
 	DefaultBackend = "openai"
 
-	DefaultQuotaCooldownS = 1800.0
+	DefaultQuotaCooldownS  = 1800.0
+	DefaultCacheTTLS       = 1200.0
+	MaxCacheEntries        = 128
+	DefaultTeeMaxFiles     = 20
+	DefaultTeeMaxFileBytes = 2 * 1024 * 1024
+	TeeMinArchiveBytes     = 16_384
 
 	FrontierInputPricePerM = 3.00
 
@@ -28,7 +33,7 @@ const (
 	OpenAICachedPerM         = 0.01
 	OpenAIOutPerM            = 0.50
 	OpenAIFlexMultiplier     = 0.5
-	DefaultOpenAIServiceTier = "flex"
+	DefaultOpenAIServiceTier = "default"
 
 	DeepSeekMissPerM = 0.30
 	DeepSeekHitPerM  = 0.006
@@ -55,7 +60,7 @@ Regeln:
 - Antworte technisch präzise auf Deutsch (Code/Fehlermeldungen im Original belassen).`
 
 	UsageText = `Usage: ai-filter [--version] [--backend openai|flex|luna|deepseek] [--no-fallback] [tui|watch [--all] [--interval D] [--limit N] [--no-balance] | stats [--json [--balance-only] [--limit N]] [--all] [--no-balance] [--no-color|--color] [--drain-spool] [--clear-cooldown [openai|deepseek|all]] [--reset [deepseek|openai|local|all]] | map [<pfad>...] [--max-lines N] | run <cmd...> | read [-q "Frage"] <datei...> | hygiene | log [-q "Frage"] [<datei...>] | diff | commit | ask]
-Standard-Backend: openai (gpt-6-luna, Flex-Tarif) mit automatischem Fallback auf gpt-6-luna Standard (Luna); --backend wählt das primäre Backend, Fallback bleibt aktiv sofern nicht --no-fallback gesetzt ist.`
+Standard-Backend: openai (gpt-6-luna Standard / Luna) mit automatischem Fallback auf deepseek (deepseek-flash); --backend flex bzw. AI_OPENAI_SERVICE_TIER=flex aktiviert den 50 % Flex-Tarif (Fallback: Luna Standard).`
 )
 
 var (
@@ -76,7 +81,7 @@ var (
 		"log":     "none",
 		"diff":    "none",
 		"commit":  "none",
-		"read":    "low",
+		"read":    "none",
 		"hygiene": "low",
 		"ask":     "low",
 	}
@@ -212,6 +217,32 @@ func CandidateSpoolDirs() []StateDirCandidate {
 	for _, c := range cands {
 		out = append(out, StateDirCandidate{
 			Dir:   filepath.Join(c.Dir, "spool"),
+			IsTmp: c.IsTmp,
+		})
+	}
+	return out
+}
+
+// CandidateCacheDirs returns ordered local response cache directories.
+func CandidateCacheDirs() []StateDirCandidate {
+	cands := CandidateStateDirs()
+	out := make([]StateDirCandidate, 0, len(cands))
+	for _, c := range cands {
+		out = append(out, StateDirCandidate{
+			Dir:   filepath.Join(c.Dir, "cache"),
+			IsTmp: c.IsTmp,
+		})
+	}
+	return out
+}
+
+// CandidateTeeDirs returns ordered raw-log tee archive directories.
+func CandidateTeeDirs() []StateDirCandidate {
+	cands := CandidateStateDirs()
+	out := make([]StateDirCandidate, 0, len(cands))
+	for _, c := range cands {
+		out = append(out, StateDirCandidate{
+			Dir:   filepath.Join(c.Dir, "tee"),
 			IsTmp: c.IsTmp,
 		})
 	}
@@ -492,7 +523,9 @@ func ResolveOpenAIEffort(mode string) string {
 func ResolveOpenAIServiceTier() string {
 	raw := strings.ToLower(getEnvDual("AI_OPENAI_SERVICE_TIER", "AGY_OPENAI_SERVICE_TIER"))
 	switch raw {
-	case "", "flex":
+	case "":
+		return DefaultOpenAIServiceTier
+	case "flex":
 		return "flex"
 	case "default", "standard", "flat", "off", "none":
 		return "default"
@@ -528,8 +561,69 @@ func OpenAIBadgeLabel() string {
 	case "priority":
 		return "PRIORITY"
 	default:
-		return "FLEX (50%)"
+		return "FLAT"
 	}
+}
+
+// ResolveOpenAIModel returns the configured OpenAI model name.
+func ResolveOpenAIModel() string {
+	if m := getEnvDual("AI_OPENAI_MODEL", "AGY_OPENAI_MODEL"); m != "" {
+		return m
+	}
+	return "gpt-6-luna"
+}
+
+// ResolveDeepSeekModel returns the configured DeepSeek model name.
+func ResolveDeepSeekModel() string {
+	if m := getEnvDual("AI_DEEPSEEK_MODEL", "AGY_DEEPSEEK_MODEL"); m != "" {
+		return m
+	}
+	return "deepseek-flash"
+}
+
+// ResolveCacheEnabled reports whether the local SHA-256 response cache is enabled.
+func ResolveCacheEnabled() bool {
+	val := strings.ToLower(strings.TrimSpace(getEnvDual("AI_FILTER_CACHE", "AGY_FILTER_CACHE")))
+	switch val {
+	case "0", "false", "off", "no":
+		return false
+	default:
+		return true
+	}
+}
+
+// ResolveCacheTTL returns the TTL for local response cache entries (0 disables).
+func ResolveCacheTTL() time.Duration {
+	if raw := getEnvDual("AI_FILTER_CACHE_TTL_S", "AGY_FILTER_CACHE_TTL_S"); raw != "" {
+		if v, err := strconv.ParseFloat(raw, 64); err == nil {
+			if v <= 0 {
+				return 0
+			}
+			return time.Duration(v * float64(time.Second))
+		}
+	}
+	return time.Duration(DefaultCacheTTLS * float64(time.Second))
+}
+
+// ResolveTeeEnabled reports whether raw-log tee archiving is enabled.
+func ResolveTeeEnabled() bool {
+	val := strings.ToLower(strings.TrimSpace(getEnvDual("AI_FILTER_TEE", "AGY_FILTER_TEE")))
+	switch val {
+	case "0", "false", "off", "no":
+		return false
+	default:
+		return true
+	}
+}
+
+// ResolveTeeMaxFiles returns the ringbuffer limit for tee raw-log files (<= 0 disables).
+func ResolveTeeMaxFiles() int {
+	if raw := strings.TrimSpace(getEnvDual("AI_FILTER_TEE_MAX_FILES", "AGY_FILTER_TEE_MAX_FILES")); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil {
+			return v
+		}
+	}
+	return DefaultTeeMaxFiles
 }
 
 // SafeErrorStr sanitizes an error message by redacting known secrets and truncating to 240 runes.

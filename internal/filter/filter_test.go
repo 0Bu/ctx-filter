@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"math"
 	"net/http"
@@ -66,6 +67,14 @@ func setupIsolatedFilterEnv(t *testing.T) (cfgDir, stateDir, repairDir string) {
 	t.Setenv("AGY_FILTER_HEARTBEAT_S", "")
 	t.Setenv("AI_FILTER_QUOTA_COOLDOWN_S", "")
 	t.Setenv("AGY_FILTER_QUOTA_COOLDOWN_S", "")
+	t.Setenv("AI_FILTER_CACHE", "")
+	t.Setenv("AGY_FILTER_CACHE", "")
+	t.Setenv("AI_FILTER_CACHE_TTL_S", "")
+	t.Setenv("AGY_FILTER_CACHE_TTL_S", "")
+	t.Setenv("AI_FILTER_TEE", "")
+	t.Setenv("AGY_FILTER_TEE", "")
+	t.Setenv("AI_FILTER_TEE_MAX_FILES", "")
+	t.Setenv("AGY_FILTER_TEE_MAX_FILES", "")
 	t.Setenv("AI_OPENAI_MODEL", "")
 	t.Setenv("AGY_OPENAI_MODEL", "")
 	t.Setenv("AI_OPENAI_REASONING", "")
@@ -777,7 +786,16 @@ func TestOpenAIFlexServiceTierAndFallback(t *testing.T) {
 		seenServiceTiers = nil
 	}
 
-	// 1. Default: sends service_tier="flex", echoes "flex" -> 50% cost, Tier="flex/none", badge="FLEX (50%)"
+	// 0. Unset AI_OPENAI_SERVICE_TIER defaults to "default" ("FLAT")
+	if tier := ResolveOpenAIServiceTier(); tier != "default" {
+		t.Fatalf("expected default service tier 'default', got %q", tier)
+	}
+	if lbl := OpenAIBadgeLabel(); lbl != "FLAT" {
+		t.Fatalf("expected default badge FLAT, got %q", lbl)
+	}
+
+	// 1. With AI_OPENAI_SERVICE_TIER=flex: sends service_tier="flex", echoes "flex" -> 50% cost, Tier="flex/none", badge="FLEX (50%)"
+	t.Setenv("AI_OPENAI_SERVICE_TIER", "flex")
 	if lbl := OpenAIBadgeLabel(); lbl != "FLEX (50%)" {
 		t.Fatalf("expected badge FLEX (50%%), got %q", lbl)
 	}
@@ -832,7 +850,7 @@ func TestOpenAIFlexServiceTierAndFallback(t *testing.T) {
 			"usage":{"prompt_tokens":1000000,"completion_tokens":100000,"prompt_tokens_details":{"cached_tokens":200000}}
 		}`), nil
 	}
-	res, err = CallOpenAI(context.Background(), "hello", 0, "read")
+	res, err = CallOpenAI(context.Background(), "hello", 0, "hygiene")
 	if err != nil {
 		t.Fatalf("expected flex capacity fallback to succeed, got %v", err)
 	}
@@ -978,8 +996,56 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 		seenServiceTiers = nil
 	}
 
-	// 1. Default (DefaultBackend="openai", allowFallback=true) -> Flex primary, 50% cost, 0 deepseek calls
+	oaHandler = func(r *http.Request, body map[string]any) (*http.Response, error) {
+		return makeJSONResponse(http.StatusOK, `{
+			"service_tier":"default",
+			"choices":[{"message":{"content":"Luna Standard Primary OK"}}],
+			"usage":{"prompt_tokens":1000000,"completion_tokens":100000,"prompt_tokens_details":{"cached_tokens":200000}}
+		}`), nil
+	}
+	var stderr bytes.Buffer
+	// 1a. Default (DefaultBackend="openai", unset AI_OPENAI_SERVICE_TIER, allowFallback=true) -> Luna Standard primary, 100% cost, 0 deepseek calls
 	resetLog()
+	res, reason := InvokeWithFallback(context.Background(), DefaultBackend, true, "hello", 0, "run", &stderr)
+	if res == nil || reason != "" {
+		t.Fatalf("expected default Luna Standard primary to succeed, got res=%v reason=%q stderr=%s", res, reason, stderr.String())
+	}
+	if oaCalls.Load() != 1 || dsCalls.Load() != 0 || len(seenServiceTiers) != 1 || seenServiceTiers[0] != nil {
+		t.Fatalf("unexpected default calls/tiers: oa=%d ds=%d tiers=%v", oaCalls.Load(), dsCalls.Load(), seenServiceTiers)
+	}
+	if res.Tier != "std/none" {
+		t.Fatalf("expected Tier=std/none, got %q", res.Tier)
+	}
+	assertCostClose(res.CostUSD, 0.132)
+
+	// 1b. Default Luna Standard HTTP 500 -> falls back to DeepSeek (1 oa call + 1 ds call)
+	prevTransportDefault := httpTransport
+	var dsFallbackCalls atomic.Int32
+	httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "openai.test" {
+			oaCalls.Add(1)
+			return makeJSONResponse(http.StatusInternalServerError, `{"error":{"message":"server error"}}`), nil
+		}
+		if r.URL.Host == "deepseek.test" {
+			dsFallbackCalls.Add(1)
+			return makeJSONResponse(http.StatusOK, `{
+				"choices":[{"message":{"content":"DeepSeek Fallback OK"}}],
+				"usage":{"prompt_tokens":100,"completion_tokens":10}
+			}`), nil
+		}
+		return makeJSONResponse(http.StatusNotFound, `{}`), nil
+	})
+	oaCalls.Store(0)
+	stderr.Reset()
+	res, reason = InvokeWithFallback(context.Background(), DefaultBackend, true, "hello", 0, "run", &stderr)
+	httpTransport = prevTransportDefault
+	if res == nil || reason != "" || res.Provider != "deepseek" || oaCalls.Load() != 1 || dsFallbackCalls.Load() != 1 {
+		t.Fatalf("expected OpenAI Standard 500 to fall back to DeepSeek, res=%+v reason=%q oa=%d ds=%d", res, reason, oaCalls.Load(), dsFallbackCalls.Load())
+	}
+
+	// 1c. Explicit backend="flex" (allowFallback=true) -> Flex primary, 50% cost, 0 deepseek calls
+	resetLog()
+	stderr.Reset()
 	oaHandler = func(r *http.Request, body map[string]any) (*http.Response, error) {
 		return makeJSONResponse(http.StatusOK, `{
 			"service_tier":"flex",
@@ -987,10 +1053,9 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 			"usage":{"prompt_tokens":1000000,"completion_tokens":100000,"prompt_tokens_details":{"cached_tokens":200000}}
 		}`), nil
 	}
-	var stderr bytes.Buffer
-	res, reason := InvokeWithFallback(context.Background(), DefaultBackend, true, "hello", 0, "run", &stderr)
+	res, reason = InvokeWithFallback(context.Background(), "flex", true, "hello", 0, "run", &stderr)
 	if res == nil || reason != "" {
-		t.Fatalf("expected default flex primary to succeed, got res=%v reason=%q stderr=%s", res, reason, stderr.String())
+		t.Fatalf("expected flex primary to succeed, got res=%v reason=%q stderr=%s", res, reason, stderr.String())
 	}
 	if oaCalls.Load() != 1 || dsCalls.Load() != 0 || len(seenServiceTiers) != 1 || seenServiceTiers[0] != "flex" {
 		t.Fatalf("unexpected calls/tiers: oa=%d ds=%d tiers=%v", oaCalls.Load(), dsCalls.Load(), seenServiceTiers)
@@ -1013,7 +1078,7 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 			"usage":{"prompt_tokens":1000000,"completion_tokens":100000,"prompt_tokens_details":{"cached_tokens":200000}}
 		}`), nil
 	}
-	res, reason = InvokeWithFallback(context.Background(), DefaultBackend, true, "hello", 0, "run", &stderr)
+	res, reason = InvokeWithFallback(context.Background(), "flex", true, "hello", 0, "run", &stderr)
 	if res == nil || reason != "" {
 		t.Fatalf("expected flex 429 fallback to succeed, got res=%v reason=%q stderr=%s", res, reason, stderr.String())
 	}
@@ -1043,7 +1108,7 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 			"usage":{"prompt_tokens":1000000,"completion_tokens":100000,"prompt_tokens_details":{"cached_tokens":200000}}
 		}`), nil
 	}
-	res, reason = InvokeWithFallback(context.Background(), DefaultBackend, true, "hello", 0, "run", &stderr)
+	res, reason = InvokeWithFallback(context.Background(), "flex", true, "hello", 0, "run", &stderr)
 	if res == nil || reason != "" {
 		t.Fatalf("expected flex timeout fallback to succeed, got res=%v reason=%q stderr=%s", res, reason, stderr.String())
 	}
@@ -1069,7 +1134,7 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 			oaHandler = func(r *http.Request, body map[string]any) (*http.Response, error) {
 				return makeJSONResponse(tc.status, tc.body), nil
 			}
-			got, rsn := InvokeWithFallback(context.Background(), DefaultBackend, true, "hello", 0, "run", &stderr)
+			got, rsn := InvokeWithFallback(context.Background(), "flex", true, "hello", 0, "run", &stderr)
 			if got != nil || rsn == "" {
 				t.Fatalf("%s: expected failure, got res=%v reason=%q", tc.name, got, rsn)
 			}
@@ -1081,7 +1146,7 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 			}
 			// Subsequent call aborts with 0 HTTP calls
 			beforeOA := oaCalls.Load()
-			got2, rsn2 := InvokeWithFallback(context.Background(), DefaultBackend, true, "hello", 0, "run", &stderr)
+			got2, rsn2 := InvokeWithFallback(context.Background(), "flex", true, "hello", 0, "run", &stderr)
 			if got2 != nil || !strings.Contains(rsn2, "Quota-/Budget-Cooldown") || oaCalls.Load() != beforeOA {
 				t.Fatalf("%s: expected cooldown abort with 0 HTTP calls, got res=%v reason=%q oa=%d", tc.name, got2, rsn2, oaCalls.Load())
 			}
@@ -1095,7 +1160,7 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 	oaHandler = func(r *http.Request, body map[string]any) (*http.Response, error) {
 		return makeJSONResponse(http.StatusUnauthorized, `{"error":{"message":"Invalid API key"}}`), nil
 	}
-	res, reason = InvokeWithFallback(context.Background(), DefaultBackend, true, "hello", 0, "run", &stderr)
+	res, reason = InvokeWithFallback(context.Background(), "flex", true, "hello", 0, "run", &stderr)
 	if res != nil || reason == "" || oaCalls.Load() != 1 || dsCalls.Load() != 0 {
 		t.Fatalf("expected 401 to fail in 1 oa call without std/ds retry, res=%v reason=%q oa=%d ds=%d", res, reason, oaCalls.Load(), dsCalls.Load())
 	}
@@ -1106,7 +1171,7 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 	oaHandler = func(r *http.Request, body map[string]any) (*http.Response, error) {
 		return makeJSONResponse(http.StatusTooManyRequests, `{"error":{"code":"flex_unavailable","message":"Resource unavailable"}}`), nil
 	}
-	res, reason = InvokeWithFallback(context.Background(), DefaultBackend, false, "hello", 0, "run", &stderr)
+	res, reason = InvokeWithFallback(context.Background(), "flex", false, "hello", 0, "run", &stderr)
 	if res != nil || reason == "" || oaCalls.Load() != 1 || dsCalls.Load() != 0 {
 		t.Fatalf("expected --no-fallback to skip std retry, res=%v reason=%q oa=%d ds=%d", res, reason, oaCalls.Load(), dsCalls.Load())
 	}
@@ -1132,9 +1197,333 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 	}
 	assertCostClose(res.CostUSD, 0.132)
 
-	// 8. BuildStatsSnapshot defaults to DefaultBackend="openai" and Badges.OpenAI="FLEX (50%)"
+	// 8. BuildStatsSnapshot defaults to DefaultBackend="openai" and Badges.OpenAI="FLAT"
 	snap := BuildStatsSnapshot(context.Background(), false, true, 10)
-	if snap.DefaultBackend != "openai" || snap.Badges.OpenAI != "FLEX (50%)" {
+	if snap.DefaultBackend != "openai" || snap.Badges.OpenAI != "FLAT" {
 		t.Fatalf("unexpected snapshot defaults: DefaultBackend=%q Badges.OpenAI=%q", snap.DefaultBackend, snap.Badges.OpenAI)
+	}
+}
+
+func TestPrestripBuildLogTestsDockerAndDrainFolding(t *testing.T) {
+	var lines []string
+	// Passing Go, pytest, Playwright, Unity lines
+	for i := 0; i < 12; i++ {
+		lines = append(lines,
+			fmt.Sprintf("=== RUN   TestCase%d", i),
+			fmt.Sprintf("--- PASS: TestCase%d (0.01s)", i),
+			fmt.Sprintf("tests/test_api.py::test_ok_%d PASSED [ 50%%]", i),
+			fmt.Sprintf("  ✓ passing spec %d (12ms)", i),
+			fmt.Sprintf("test_foo.c:%d:test_case_%d:PASS", 10+i, i),
+		)
+	}
+	// Docker/APT/esptool progress & verbose compiler cmd
+	lines = append(lines,
+		"#5 1.23 Get:1 http://deb.debian.org/debian bookworm InRelease",
+		"Preparing to unpack .../libfoo_1.0_amd64.deb ...",
+		"Unpacking libfoo (1.0) ...",
+		"Writing at 0x00010000... (100 %)",
+		"Hash of data verified.",
+		"xtensa-esp32-elf-gcc -I/opt/esp/idf/components/a -I/opt/esp/idf/components/b -I/opt/esp/idf/components/c -DIDF_VER=5.3 -DMBEDTLS_CONFIG_FILE=\\\"m.h\\\" -O2 -Wall -c main.c -o main.c.obj",
+		"Compiling src/driver.c ...",
+		"Checking types in driver.c ...",
+	)
+	// Signal error that MUST be preserved (along with its ±2 context lines)
+	lines = append(lines, "src/driver.c:88:12: error: invalid conversion in foo()")
+	// Repetitive timestamped runtime log lines (500 lines)
+	for i := 0; i < 500; i++ {
+		lines = append(lines, fmt.Sprintf("2026-12-09T23:00:%02d.%03dZ INFO worker poll tick=%d addr=0x%08x", i%60, i%1000, i, 0x1000+i))
+	}
+	// Keep tail intact
+	lines = append(lines, "SUMMARY: 1 failed, 60 passed")
+
+	raw := []byte(strings.Join(lines, "\n") + "\n")
+	stripped := PrestripBuildLog(raw)
+	out := string(stripped)
+
+	if !strings.Contains(out, "Fortschritts-/Noise-Zeilen lokal entfernt") {
+		t.Fatalf("expected PrestripBuildLog header, got:\n%s", out)
+	}
+	if !strings.Contains(out, "src/driver.c:88:12: error: invalid conversion in foo()") {
+		t.Fatalf("expected error line preserved, got:\n%s", out)
+	}
+	if !strings.Contains(out, "SUMMARY: 1 failed, 60 passed") {
+		t.Fatalf("expected tail line preserved, got:\n%s", out)
+	}
+	if strings.Contains(out, "--- PASS: TestCase0") || strings.Contains(out, "Writing at 0x00010000") || strings.Contains(out, "xtensa-esp32-elf-gcc") {
+		t.Fatalf("expected passing/progress/compiler noise removed, got:\n%s", out)
+	}
+	if !FitsPassthrough(stripped) {
+		t.Fatalf("expected folded/stripped log (%d bytes, %d lines) to fit FitsPassthrough", len(stripped), len(splitLinesLikePython(out)))
+	}
+}
+
+func TestPrestripDiffExtendedAndPerFileCap(t *testing.T) {
+	makeHunk := func(path string, count int) string {
+		var b strings.Builder
+		fmt.Fprintf(&b, "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1,%d +1,%d @@\n", path, path, path, path, count, count)
+		for i := 0; i < count; i++ {
+			fmt.Fprintf(&b, "+line_%d_in_%s\n", i, filepath.Base(path))
+		}
+		return b.String()
+	}
+
+	rawDiff := makeHunk("go.sum", 30) +
+		makeHunk("proto/msg.pb.go", 30) +
+		makeHunk("tests/__snapshots__/ui.snap", 30) +
+		makeHunk("assets/logo.svg", 30) +
+		makeHunk("big_generated_table.go", 500) +
+		"diff --git a/.env.local b/.env.local\n--- a/.env.local\n+++ b/.env.local\n@@ -1 +1 @@\n+API_KEY=secret\n" +
+		"diff --git a/internal/app.go b/internal/app.go\n--- a/internal/app.go\n+++ b/internal/app.go\n@@ -1 +1 @@\n-oldCall()\n+newCall()\n"
+
+	stripped, hadSens := PrestripDiff([]byte(rawDiff), false)
+	s := string(stripped)
+	if !hadSens {
+		t.Fatal("expected hadSensitive=true")
+	}
+	for _, skipped := range []string{"go.sum", "proto/msg.pb.go", "tests/__snapshots__/ui.snap", "assets/logo.svg"} {
+		if !strings.Contains(s, "generierte/Lockfile-Datei lokal übersprungen") || strings.Contains(s, "line_0_in_"+filepath.Base(skipped)) {
+			t.Fatalf("expected %s hunk skipped, got:\n%s", skipped, s)
+		}
+	}
+	if !strings.Contains(s, "Diff-Zeilen in big_generated_table.go lokal gekürzt (504 Zeilen gesamt)") {
+		t.Fatalf("expected big_generated_table.go hunk capped, got:\n%s", s)
+	}
+	if strings.Contains(s, "line_200_in_big_generated_table.go") || !strings.Contains(s, "line_499_in_big_generated_table.go") {
+		t.Fatalf("expected middle of capped hunk omitted and tail kept, got:\n%s", s)
+	}
+	if strings.Contains(s, "API_KEY=secret") || !strings.Contains(s, "+newCall()") {
+		t.Fatalf("expected sensitive file redacted and normal diff preserved, got:\n%s", s)
+	}
+}
+
+func TestDiffModePassthroughAndResponseCache(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	t.Setenv("OPENAI_API_KEY", "oa-test-key")
+	t.Setenv("OPENAI_BASE_URL", "https://openai.test")
+	t.Setenv("AI_FILTER_HEARTBEAT_S", "0")
+
+	if got := ResolveOpenAIEffort("read"); got != "none" {
+		t.Fatalf("expected read effort 'none', got %q", got)
+	}
+	if got := ResolveOpenAIEffort("hygiene"); got != "low" {
+		t.Fatalf("expected hygiene effort 'low', got %q", got)
+	}
+
+	var oaCalls atomic.Int32
+	var seenQueries []string
+	prevTransport := httpTransport
+	httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		n := oaCalls.Add(1)
+		raw, _ := io.ReadAll(r.Body)
+		seenQueries = append(seenQueries, string(raw))
+		return makeJSONResponse(http.StatusOK, fmt.Sprintf(`{
+			"service_tier":"default",
+			"choices":[{"message":{"content":"Antwort #%d"}}],
+			"usage":{"prompt_tokens":2000,"completion_tokens":15}
+		}`, n)), nil
+	})
+	t.Cleanup(func() { httpTransport = prevTransport })
+
+	// 1. Small diff via RunCLI takes pass-direct with 0 HTTP calls
+	smallDiff := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-old\n+new\n"
+	var out, errBuf bytes.Buffer
+	code := RunCLI([]string{"ai-filter", "diff"}, strings.NewReader(smallDiff), false, &out, false, &errBuf, nil)
+	if code != 0 || oaCalls.Load() != 0 || out.String() != smallDiff {
+		t.Fatalf("expected small diff passthrough with 0 HTTP calls, code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
+	}
+
+	// 2. Two identical large `read` calls: 1st hits API, 2nd hits SHA-256 cache (0 HTTP calls, $0.0000)
+	tmp := t.TempDir()
+	bigGo := filepath.Join(tmp, "big.go")
+	var src strings.Builder
+	src.WriteString("package big\n")
+	for i := 0; i < 250; i++ {
+		fmt.Fprintf(&src, "func Fn%d() int { return %d }\n", i, i)
+	}
+	if err := os.WriteFile(bigGo, []byte(src.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = RunCLI([]string{"ai-filter", "read", "-q", "Was macht big.go?", bigGo}, strings.NewReader(""), true, &out, false, &errBuf, nil)
+	if code != 0 || oaCalls.Load() != 1 || !strings.Contains(out.String(), "Antwort #1") {
+		t.Fatalf("expected 1st read to call API once, code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = RunCLI([]string{"ai-filter", "read", "-q", "Was macht big.go?", bigGo}, strings.NewReader(""), true, &out, false, &errBuf, nil)
+	if code != 0 || oaCalls.Load() != 1 || !strings.Contains(out.String(), "Antwort #1") || !strings.Contains(out.String(), "cache-hit") {
+		t.Fatalf("expected 2nd identical read to hit cache (0 extra HTTP calls), code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
+	}
+
+	// Verify local cache-hit recorded with CostUSD == 0
+	snap := BuildStatsSnapshot(context.Background(), false, true, 10)
+	foundCacheHit := false
+	for _, r := range snap.Recent {
+		if r.Provider == "local" && r.Tier == "cache-hit" && r.CostUSD == 0 {
+			foundCacheHit = true
+		}
+	}
+	if !foundCacheHit {
+		t.Fatalf("expected local cache-hit stat with cost 0, recent=%+v", snap.Recent)
+	}
+
+	// 3. Different -q question misses cache -> 2nd API call
+	out.Reset()
+	errBuf.Reset()
+	code = RunCLI([]string{"ai-filter", "read", "-q", "Wie viele Funktionen?", bigGo}, strings.NewReader(""), true, &out, false, &errBuf, nil)
+	if code != 0 || oaCalls.Load() != 2 || !strings.Contains(out.String(), "Antwort #2") {
+		t.Fatalf("expected different -q to miss cache, code=%d oa=%d out=%q", code, oaCalls.Load(), out.String())
+	}
+
+	// 4. AI_FILTER_CACHE=0 bypasses cache -> 3rd API call
+	t.Setenv("AI_FILTER_CACHE", "0")
+	out.Reset()
+	errBuf.Reset()
+	code = RunCLI([]string{"ai-filter", "read", "-q", "Was macht big.go?", bigGo}, strings.NewReader(""), true, &out, false, &errBuf, nil)
+	if code != 0 || oaCalls.Load() != 3 || !strings.Contains(out.String(), "Antwort #3") {
+		t.Fatalf("expected AI_FILTER_CACHE=0 to bypass cache, code=%d oa=%d out=%q", code, oaCalls.Load(), out.String())
+	}
+}
+
+func TestTeeRawLogArchivingRedactionAndRingbuffer(t *testing.T) {
+	_, stateDir, _ := setupIsolatedFilterEnv(t)
+	t.Setenv("OPENAI_API_KEY", "oa-test-key")
+	t.Setenv("OPENAI_BASE_URL", "https://openai.test")
+	t.Setenv("AI_FILTER_HEARTBEAT_S", "0")
+
+	extractTeePath := func(outStr string) string {
+		for _, ln := range strings.Split(outStr, "\n") {
+			if strings.HasPrefix(ln, "[Roh-Log: ") && strings.HasSuffix(ln, "]") {
+				return strings.TrimSuffix(strings.TrimPrefix(ln, "[Roh-Log: "), "]")
+			}
+		}
+		return ""
+	}
+
+	// 1. Failed `run` compressed via pass-strip archives redacted raw log & emits [Roh-Log: <path>]
+	var out, errBuf bytes.Buffer
+	script := `i=1; while [ $i -le 140 ]; do echo "[$i/140] Building C object file_${i}.c.obj"; i=$((i+1)); done; echo "\033[31msrc/main.c:42: error: fail with sk-testsecret12345678901234567890 and ghp_abcdefghijklmnopqrstuvwx\033[0m"; exit 2`
+	code := RunCLI([]string{"ai-filter", "run", "sh", "-c", script}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 2 {
+		t.Fatalf("expected exit 2, got %d (out=%q err=%q)", code, out.String(), errBuf.String())
+	}
+	teePath1 := extractTeePath(out.String())
+	if teePath1 == "" || !strings.HasPrefix(teePath1, filepath.Join(stateDir, "tee")+string(filepath.Separator)) {
+		t.Fatalf("expected [Roh-Log: ...] in stateDir/tee, got out=%q", out.String())
+	}
+	info, err := os.Stat(teePath1)
+	if err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("expected 0600 tee file at %s, err=%v info=%v", teePath1, err, info)
+	}
+	rawBytes, err := os.ReadFile(teePath1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawTxt := string(rawBytes)
+	if !strings.Contains(rawTxt, "[1/140] Building C object file_1.c.obj") || !strings.Contains(rawTxt, "src/main.c:42: error:") {
+		t.Fatalf("expected full raw log preserved in %s, got:\n%s", teePath1, rawTxt)
+	}
+	if strings.Contains(rawTxt, "sk-testsecret") || strings.Contains(rawTxt, "ghp_abcdefgh") || !strings.Contains(rawTxt, "[REDACTED]") {
+		t.Fatalf("expected secrets redacted in tee file, got:\n%s", rawTxt)
+	}
+	if strings.Contains(rawTxt, "\x1b[31m") {
+		t.Fatalf("expected ANSI stripped in tee file, got:\n%s", rawTxt)
+	}
+
+	// 2. Failed `run` handled by mocked LLM also archives raw log
+	prevTransport := httpTransport
+	httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return makeJSONResponse(http.StatusOK, `{
+			"service_tier":"default",
+			"choices":[{"message":{"content":"LLM Fehler-Zusammenfassung"}}],
+			"usage":{"prompt_tokens":500,"completion_tokens":20}
+		}`), nil
+	})
+	t.Cleanup(func() { httpTransport = prevTransport })
+
+	out.Reset()
+	errBuf.Reset()
+	llmScript := `i=1; while [ $i -le 130 ]; do echo "unique diagnostic line number $i for llm"; i=$((i+1)); done; echo "fatal crash at line 99"; exit 3`
+	code = RunCLI([]string{"ai-filter", "run", "sh", "-c", llmScript}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 3 {
+		t.Fatalf("expected exit 3, got %d", code)
+	}
+	if teePathLLM := extractTeePath(out.String()); teePathLLM == "" {
+		t.Fatalf("expected [Roh-Log: ...] after LLM run, got:\n%s", out.String())
+	}
+
+	// 3. Short pass-direct `run` (even with exit != 0) does NOT create a tee file
+	beforeFiles, _ := os.ReadDir(filepath.Join(stateDir, "tee"))
+	out.Reset()
+	errBuf.Reset()
+	code = RunCLI([]string{"ai-filter", "run", "sh", "-c", "echo short fail; exit 4"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 4 || extractTeePath(out.String()) != "" {
+		t.Fatalf("expected short pass-direct run NOT to emit tee, code=%d out=%q", code, out.String())
+	}
+	afterFiles, _ := os.ReadDir(filepath.Join(stateDir, "tee"))
+	if len(afterFiles) != len(beforeFiles) {
+		t.Fatalf("expected no tee file created on pass-direct, before=%d after=%d", len(beforeFiles), len(afterFiles))
+	}
+
+	// 4. Large piped `log` (>= 16 KB) creates log_stdin tee file; file-based `log <file>` does NOT
+	var bigLog strings.Builder
+	for i := 0; i < 400; i++ {
+		fmt.Fprintf(&bigLog, "2026-12-09T23:00:00Z INFO subsystem component-%d processed batch item payload=%020d\n", i%7, i)
+	}
+	bigLog.WriteString("panic: runtime failure in piped log\n")
+	if bigLog.Len() < TeeMinArchiveBytes {
+		t.Fatalf("test setup bug: bigLog %d < %d", bigLog.Len(), TeeMinArchiveBytes)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = RunCLI([]string{"ai-filter", "log"}, strings.NewReader(bigLog.String()), false, &out, false, &errBuf, nil)
+	if code != 0 {
+		t.Fatalf("expected piped log exit 0, got %d (err=%q)", code, errBuf.String())
+	}
+	if pipeTee := extractTeePath(out.String()); pipeTee == "" || !strings.Contains(filepath.Base(pipeTee), "log_stdin") {
+		t.Fatalf("expected log_stdin tee file for large piped log, got out=%q", out.String())
+	}
+
+	tmpDir := t.TempDir()
+	logFile := filepath.Join(tmpDir, "app.log")
+	if err := os.WriteFile(logFile, []byte(bigLog.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	errBuf.Reset()
+	code = RunCLI([]string{"ai-filter", "log", logFile}, strings.NewReader(""), true, &out, false, &errBuf, nil)
+	if code != 0 || extractTeePath(out.String()) != "" {
+		t.Fatalf("expected file-based log NOT to create duplicate tee, code=%d out=%q", code, out.String())
+	}
+
+	// 5. Ringbuffer pruning with AI_FILTER_TEE_MAX_FILES=3
+	t.Setenv("AI_FILTER_TEE_MAX_FILES", "3")
+	for i := 0; i < 5; i++ {
+		if p := SaveTeeRawLog(fmt.Sprintf("ring_%d", i), []byte(fmt.Sprintf("log payload %d\n", i))); p == "" {
+			t.Fatalf("expected SaveTeeRawLog #%d to succeed", i)
+		}
+	}
+	ringEntries, err := os.ReadDir(filepath.Join(stateDir, "tee"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	logCount := 0
+	for _, ent := range ringEntries {
+		if strings.HasSuffix(ent.Name(), ".log") {
+			logCount++
+		}
+	}
+	if logCount != 3 {
+		t.Fatalf("expected ringbuffer pruned to 3 .log files, got %d", logCount)
+	}
+
+	// 6. AI_FILTER_TEE=0 disables archiving completely
+	t.Setenv("AI_FILTER_TEE", "0")
+	if p := SaveTeeRawLog("disabled", []byte("should not save\n")); p != "" {
+		t.Fatalf("expected AI_FILTER_TEE=0 to disable archiving, got %q", p)
 	}
 }

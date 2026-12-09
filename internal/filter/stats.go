@@ -1476,7 +1476,11 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 		}
 		tierCol := fmt.Sprintf("%-11s", tier)
 		if prov == "local" {
-			tierCol = c(tierCol, "90")
+			if tier == "cache-hit" {
+				tierCol = c(tierCol, "32")
+			} else {
+				tierCol = c(tierCol, "90")
+			}
 		} else if prov == "deepseek" {
 			if tier == "Peak" {
 				tierCol = c(tierCol, "33")

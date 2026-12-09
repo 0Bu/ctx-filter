@@ -15,19 +15,42 @@ import (
 	"unicode/utf8"
 )
 
+const (
+	DiffSingleFileCapLines  = 350
+	DiffSingleFileHeadLines = 80
+	DiffSingleFileTailLines = 40
+)
+
 var (
 	reANSICSI  = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
 	reLogNoise = regexp.MustCompile(
 		`^(?:\[\d+/\d+\]\s+(?:Building|Linking|Generating|Performing|Running|Creating|Consolidating|Re-running|cd\b)\b` +
 			`|--\s+(?:Found|Check(?:ing)?|Detecting|Configuring|Build files|Compiler|Using|Looking for|Performing Test|Component(?:s|\s+paths)?|Adding linker script|App\s+")\b` +
 			`|#\d+\s+(?:CACHED|DONE|transferring|load metadata|resolve)\b` +
-			`|(?:ccache|ninja: Entering directory)\b)`,
+			`|#\d+\s+\d+\.\d+\s+(?:Get:|Hit:|Ign:|Reading |Building dependency|Selecting previously|Preparing to unpack|Unpacking |Setting up |Processing triggers|Downloading |Installing |Collecting |Using cached |Requirement already satisfied)` +
+			`|Step \d+/\d+\s*:|---> (?:Using cache|Running in [0-9a-f]+)` +
+			`|(?:Get|Hit|Ign):\d+\s+http` +
+			`|(?:Preparing to unpack|Unpacking |Setting up |Selecting previously unselected|Reading package lists|Building dependency tree|Reading state information|Processing triggers for)\b` +
+			`|(?:Writing at 0x[0-9a-fA-F]+|Hash of data verified|Executing action:|Running (?:cmake|ninja) in directory|Generating binary image|esptool(?:\.py)? v|Serial port |Connecting\.+|Chip is |Features:|Crystal is |MAC:|Uploading stub|Running stub|Stub running|Changing baud rate|Changed\.|Configuring flash size|Compressed \d+ bytes)` +
+			`|(?:ccache|ninja: Entering directory)\b)` +
+			`|^===\s+(?:RUN|PAUSE|CONT)\s+` +
+			`|^\s*---\s+PASS:\s+` +
+			`|\s+PASSED(?:\s+\[\s*\d+%\])?$` +
+			`|^\s*[✓✔]\s+` +
+			`|^\S+:\d+:test_\S+:PASS$`,
 	)
 	reLogSignal = regexp.MustCompile(
 		`(?i)(?::\d+:\d*:\s*(?:error|warning|note):|\b(?:error|warning|failed|failure|fatal|panic|` +
 			`assert(?:ion)?|exception|traceback|undefined reference|multiple definition|` +
-			`cannot find|no such file|segmentation fault|coredump|ninja: build stopped)\b)`,
+			`cannot find|no such file|segmentation fault|coredump|ninja: build stopped|fail)\b` +
+			`|---\s+FAIL:|\bErrors?:\s*[1-9]|\bWarnings?:\s*[1-9]|EXIT[ _-]?CODE\s*[:=]\s*[1-9])`,
 	)
+	reCompilerCmd = regexp.MustCompile(`^(?:ccache\s+|(?:\S*/)?(?:xtensa-\S+|riscv32-\S+|arm-none-eabi-\S+|gcc|g\+\+|clang(?:\+\+)?)(?:\s|$))`)
+	reNormISO     = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?`)
+	reNormTime    = regexp.MustCompile(`\b\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\b`)
+	reNormHex0x   = regexp.MustCompile(`0x[0-9a-fA-F]+`)
+	reNormHexLong = regexp.MustCompile(`\b[0-9a-fA-F]{8,}\b`)
+	reNormNum     = regexp.MustCompile(`\b\d+(?:\.\d+)?(?:ms|s|us|ns|KB|MB|GB|B|%)?\b`)
 	reDiffHeader  = regexp.MustCompile(`^diff --git "?a/(.+?)"? "?b/(.+?)"?$`)
 	reDiffHunk    = regexp.MustCompile(`(?m)^@@\s`)
 	rePySym       = regexp.MustCompile(`^(?:\s{0,4})(?:async\s+)?(?:def|class)\s+[A-Za-z_]\w*[^\n:]*:`)
@@ -47,6 +70,17 @@ var (
 		"cargo.lock":        true,
 		"poetry.lock":       true,
 		"composer.lock":     true,
+		"go.sum":            true,
+		"uv.lock":           true,
+		"bun.lock":          true,
+		"bun.lockb":         true,
+		"flake.lock":        true,
+		"podfile.lock":      true,
+		"gemfile.lock":      true,
+		"pubspec.lock":      true,
+		"gradle.lockfile":   true,
+		"mix.lock":          true,
+		"paket.lock":        true,
 	}
 
 	mapIgnoreDirs = map[string]bool{
@@ -146,6 +180,146 @@ func TrimBytes(rawBytes []byte, maxBytes int, fromTail bool) string {
 	return fmt.Sprintf("%s\n[... %s Bytes am Ende gekürzt ...]", body, formatCommaInt64(int64(dropped)))
 }
 
+func isVerboseCompilerCmd(trimmed string) bool {
+	if len(trimmed) <= 160 || reLogSignal.MatchString(trimmed) {
+		return false
+	}
+	if !reCompilerCmd.MatchString(trimmed) {
+		return false
+	}
+	return strings.Contains(trimmed, " -I") || strings.Contains(trimmed, " -D") || strings.Contains(trimmed, " -o ")
+}
+
+func isLogNoiseLine(trimmed string) bool {
+	if trimmed == "" {
+		return false
+	}
+	return reLogNoise.MatchString(trimmed) || isVerboseCompilerCmd(trimmed)
+}
+
+func normalizeLogTemplate(line string) string {
+	s := reNormISO.ReplaceAllString(line, "<TS>")
+	s = reNormTime.ReplaceAllString(s, "<TS>")
+	s = reNormHex0x.ReplaceAllString(s, "<HEX>")
+	s = reNormHexLong.ReplaceAllString(s, "<HEX>")
+	s = reNormNum.ReplaceAllString(s, "<N>")
+	return strings.TrimSpace(s)
+}
+
+func foldRepetitiveLogLines(lines []string) ([]string, int) {
+	n := len(lines)
+	if n <= 24 {
+		return lines, 0
+	}
+	tailKeepStart := maxInt(0, n-20)
+	isProtected := make([]bool, n)
+	templates := make([]string, n)
+	for i, ln := range lines {
+		if i >= tailKeepStart {
+			isProtected[i] = true
+			continue
+		}
+		trimmed := strings.TrimSpace(ln)
+		if trimmed == "" || reLogSignal.MatchString(trimmed) {
+			isProtected[i] = true
+			continue
+		}
+		templates[i] = normalizeLogTemplate(trimmed)
+	}
+
+	// Pass 1: collapse consecutive identical-template runs of length >= 4
+	pass1 := make([]string, 0, n)
+	pass1Protected := make([]bool, 0, n)
+	pass1Templates := make([]string, 0, n)
+	folded := 0
+	for i := 0; i < n; {
+		if isProtected[i] || templates[i] == "" {
+			pass1 = append(pass1, lines[i])
+			pass1Protected = append(pass1Protected, true)
+			pass1Templates = append(pass1Templates, "")
+			i++
+			continue
+		}
+		j := i + 1
+		for j < n && !isProtected[j] && templates[j] == templates[i] {
+			j++
+		}
+		runLen := j - i
+		if runLen >= 4 {
+			pass1 = append(pass1, lines[i])
+			pass1Protected = append(pass1Protected, true)
+			pass1Templates = append(pass1Templates, "")
+
+			pass1 = append(pass1, fmt.Sprintf("[... %d ähnliche Zeilen ausgelassen ...]", runLen-2))
+			pass1Protected = append(pass1Protected, true)
+			pass1Templates = append(pass1Templates, "")
+
+			pass1 = append(pass1, lines[j-1])
+			pass1Protected = append(pass1Protected, true)
+			pass1Templates = append(pass1Templates, "")
+			folded += runLen - 2
+		} else {
+			for k := i; k < j; k++ {
+				pass1 = append(pass1, lines[k])
+				pass1Protected = append(pass1Protected, false)
+				pass1Templates = append(pass1Templates, templates[k])
+			}
+		}
+		i = j
+	}
+
+	if len(pass1) <= RunPassthroughMaxLines {
+		return pass1, folded
+	}
+
+	// Pass 2: collapse non-consecutive templates appearing >= 6 times
+	counts := make(map[string]int)
+	positions := make(map[string][]int)
+	for idx, tpl := range pass1Templates {
+		if pass1Protected[idx] || tpl == "" {
+			continue
+		}
+		counts[tpl]++
+		positions[tpl] = append(positions[tpl], idx)
+	}
+	drop := make([]bool, len(pass1))
+	droppedPass2 := 0
+	distinctTemplates := 0
+	for tpl, cnt := range counts {
+		if cnt < 6 {
+			continue
+		}
+		distinctTemplates++
+		pos := positions[tpl]
+		// Keep first 2 and last 1 occurrence
+		for _, idx := range pos[2 : len(pos)-1] {
+			drop[idx] = true
+			droppedPass2++
+		}
+	}
+	if droppedPass2 == 0 {
+		return pass1, folded
+	}
+
+	out := make([]string, 0, len(pass1)-droppedPass2+1)
+	insertedNote := false
+	insertAt := maxInt(0, len(pass1)-20)
+	for idx, ln := range pass1 {
+		if idx == insertAt && !insertedNote {
+			out = append(out, fmt.Sprintf("[... %d wiederkehrende Log-Zeilen (%d Muster) lokal dedupliziert ...]", droppedPass2, distinctTemplates))
+			insertedNote = true
+		}
+		if drop[idx] {
+			continue
+		}
+		out = append(out, ln)
+	}
+	if !insertedNote {
+		out = append(out, fmt.Sprintf("[... %d wiederkehrende Log-Zeilen (%d Muster) lokal dedupliziert ...]", droppedPass2, distinctTemplates))
+	}
+	return out, folded + droppedPass2
+}
+
 // PrestripBuildLog drops pure build-progress noise lines while keeping errors, context, and non-noise tail.
 func PrestripBuildLog(rawBytes []byte) []byte {
 	text := StripANSI(DecodeUTF8Replace(rawBytes))
@@ -162,7 +336,7 @@ func PrestripBuildLog(rawBytes []byte) []byte {
 	tailStart := maxInt(0, n-20)
 	for idx := tailStart; idx < n; idx++ {
 		trimmed := strings.TrimSpace(lines[idx])
-		if trimmed != "" && !reLogNoise.MatchString(trimmed) {
+		if trimmed != "" && !isLogNoiseLine(trimmed) {
 			keep[idx] = true
 		}
 	}
@@ -175,7 +349,7 @@ func PrestripBuildLog(rawBytes []byte) []byte {
 			for k := start; k < end; k++ {
 				keep[k] = true
 			}
-		} else if trimmed != "" && !reLogNoise.MatchString(trimmed) {
+		} else if trimmed != "" && !isLogNoiseLine(trimmed) {
 			keep[idx] = true
 		}
 	}
@@ -187,16 +361,26 @@ func PrestripBuildLog(rawBytes []byte) []byte {
 		}
 	}
 	removed := n - len(kept)
-	if removed < 5 {
+	folded, foldedCount := foldRepetitiveLogLines(kept)
+	totalSaved := removed + foldedCount
+	if totalSaved < 5 {
 		if len(text) < len(rawBytes) {
 			return []byte(text)
 		}
 		return rawBytes
 	}
-	header := fmt.Sprintf("[ai-filter: %d Fortschritts-/Noise-Zeilen lokal entfernt]", removed)
-	out := make([]string, 0, len(kept)+1)
+	var header string
+	switch {
+	case foldedCount > 0 && removed > 0:
+		header = fmt.Sprintf("[ai-filter: %d Fortschritts-/Noise-Zeilen lokal entfernt, %d repetitive Zeilen gefaltet]", removed, foldedCount)
+	case foldedCount > 0:
+		header = fmt.Sprintf("[ai-filter: %d Fortschritts-/Noise-Zeilen lokal entfernt (%d repetitive Zeilen gefaltet)]", totalSaved, foldedCount)
+	default:
+		header = fmt.Sprintf("[ai-filter: %d Fortschritts-/Noise-Zeilen lokal entfernt]", removed)
+	}
+	out := make([]string, 0, len(folded)+1)
 	out = append(out, header)
-	out = append(out, kept...)
+	out = append(out, folded...)
 	candidate := []byte(strings.Join(out, "\n"))
 	if len(candidate) < len(rawBytes) {
 		return candidate
@@ -209,9 +393,12 @@ func isGeneratedDiffPath(path string) bool {
 	if generatedDiffNames[name] || strings.HasPrefix(name, "dependencies.lock.") {
 		return true
 	}
-	return strings.HasSuffix(name, ".min.js") ||
-		strings.HasSuffix(name, ".min.css") ||
-		strings.HasSuffix(name, ".map")
+	for _, suf := range []string{".min.js", ".min.css", ".map", ".pb.go", ".pb.cc", ".pb.h", "_pb2.py", ".snap", ".snapshot", ".svg"} {
+		if strings.HasSuffix(name, suf) {
+			return true
+		}
+	}
+	return false
 }
 
 // splitDiffParts splits a unified git diff at lines starting with "diff --git " (preserving line endings).
@@ -295,6 +482,21 @@ func PrestripDiff(rawBytes []byte, allowSingleFileSkip bool) ([]byte, bool) {
 			if len(lines) > 20 && isGeneratedDiffPath(bPath) && (allowSingleFileSkip || fileChunkCount > 1) {
 				outParts = append(outParts, fmt.Sprintf("%s[ai-filter: generierte/Lockfile-Datei lokal übersprungen (%d Zeilen): %s]\n", lines[0], len(lines), bPath))
 				continue
+			}
+			if len(lines) > DiffSingleFileCapLines && (fileChunkCount > 1 || len(lines) > 600) {
+				omitted := len(lines) - DiffSingleFileHeadLines - DiffSingleFileTailLines
+				if omitted > 20 {
+					var b strings.Builder
+					for _, ln := range lines[:DiffSingleFileHeadLines] {
+						b.WriteString(ln)
+					}
+					fmt.Fprintf(&b, "[ai-filter: %d Diff-Zeilen in %s lokal gekürzt (%d Zeilen gesamt)]\n", omitted, bPath, len(lines))
+					for _, ln := range lines[len(lines)-DiffSingleFileTailLines:] {
+						b.WriteString(ln)
+					}
+					outParts = append(outParts, b.String())
+					continue
+				}
 			}
 		}
 		outParts = append(outParts, part)

@@ -1,6 +1,6 @@
 # ai-filter
 
-Einheitliches Vorfilter-CLI und interaktive Terminal-UI (`htop` + `k9s`-Stil) für KI-Coding-Agenten (Standard-Backend: OpenAI `gpt-6-luna` im Flex-Tarif, Fallback: `gpt-6-luna` Standard / Luna; DeepSeek `deepseek-flash` über `--backend deepseek`).
+Einheitliches Vorfilter-CLI und interaktive Terminal-UI (`htop` + `k9s`-Stil) für KI-Coding-Agenten (Standard-Backend: OpenAI `gpt-6-luna` Standard / Luna, Fallback: DeepSeek `deepseek-flash`; optional 50-%-Flex-Tarif über `--backend flex` oder `AI_OPENAI_SERVICE_TIER=flex` mit Fallback auf Luna Standard).
 
 ## Architektur
 - **Ein einziges Go-Binary (`~/.local/bin/ai-filter`):** Vereint alle Vorfilter-Modi (`run`, `read`, `map`, `log`, `diff`, `hygiene`, `commit`, `ask`), Statistik-/Spool-/Cooldown-Verwaltung (`stats`) und die Bubble-Tea-TUI (`tui` / `watch` bzw. Aufruf ohne Argumente im Terminal) in-process.
@@ -17,7 +17,10 @@ go build -o ~/.local/bin/ai-filter ./cmd/ai-filter
 - `log [-q "Frage"] [<datei...>]`: Akzeptiert Log-Dateien direkt als Argumente (oder per Pipe auf `stdin`); bei Terminal-`stdin` (PTY) ohne Datei bricht `log` sofort mit Exit-Code `2` ab statt zu hängen.
 - `AI_FILTER_CMD_TIMEOUT_S` (Standard: `900` Sekunden, `0` = aus): Begrenzt `run`-Befehle inklusive Kindprozessgruppe (`SIGTERM` → `SIGKILL`, Exit-Code `124`).
 - `AI_FILTER_HEARTBEAT_S` (Standard: `20` Sekunden, `0` = aus): Schreibt bei längeren Befehlen bzw. API-Aufrufen periodische Fortschrittszeilen auf `stderr`.
-- `AI_OPENAI_SERVICE_TIER` (Standard: `flex` = 50 % günstiger; `default`/`standard` für regulären Tarif) und `AI_OPENAI_FLEX_FALLBACK` (Standard: `1` = automatischer 1× Fallback auf Standard bei Flex-Kapazitätsengpass `429`/`503`/`504`, Timeout oder `400` wegen `service_tier`).
+- `AI_OPENAI_SERVICE_TIER` (Standard: `default` = regulärer Luna-Tarif; `flex` = 50 % günstiger) und `AI_OPENAI_FLEX_FALLBACK` (Standard: `1` = automatischer 1× Fallback von Flex auf Standard bei `429`/`503`/`504`, Timeout oder `400` wegen `service_tier`).
+- `AI_FILTER_CACHE` (Standard: `1`, `0` = aus) und `AI_FILTER_CACHE_TTL_S` (Standard: `1200` Sekunden = 20 Min.): Lokaler SHA-256-Antwort-Cache für idempotente Vorfilter-Anfragen (`run`, `read`, `diff`, `hygiene`, `log`, `commit`).
+- `AI_FILTER_TEE` (Standard: `1`, `0` = aus) und `AI_FILTER_TEE_MAX_FILES` (Standard: `20`): Archiviert bei fehlgeschlagenen `run`-Aufrufen (`exitCode != 0`) oder großen gekürzten Outputs (≥ 16 KB) das bereinigte und Secret-redacted Roh-Log im Ringbuffer (`~/.local/state/agy-filter/tee/`) und gibt `[Roh-Log: <pfad>]` aus.
+- **Lokale Vorfilterung (`prestrip` & `passthrough`):** Entfernt Build-/Docker-/APT-/esptool-Noise, bestandene Testzeilen, repetitive Log-Muster sowie generierte Diff-Hunks (`go.sum`, `.pb.go`, `.snap`, Lockfiles) und reicht kompakte Outputs (inkl. `diff`) direkt ohne API-Call durch.
 
 ## TUI-Bedienung (`ai-filter` / `ai-filter tui` / `ai-filter watch`)
 - `1` / `2` / `3` oder `Tab` / `Shift+Tab`: Views wechseln (*Übersicht*, *Aufrufe*, *Workspaces & Health*)
