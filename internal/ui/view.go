@@ -981,7 +981,7 @@ func (m Model) renderModalScreen() string {
 			m.styles.Warning.Render("Repair-Lock unfixable-Cache leeren?"),
 			"",
 			fmt.Sprintf("Aktueller Cache-Status: %s", statusStr),
-			"Aktion: agy-filter-repair-lock clear-cache",
+			"Aktion: ai-filter repair-lock clear-cache",
 			"(Aktive Repair-Locks bleiben unberührt.)",
 			"",
 			m.hint("y/Enter", "Bestätigen") + "   " + m.hint("n/Esc", "Abbrechen"),

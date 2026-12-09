@@ -132,6 +132,7 @@ type AuditReport struct {
 	Daily           []AuditDayStat            `json:"daily"`
 	TopByCost       []AuditSlugStat           `json:"top_by_cost"`
 	Anomalies24h    AuditAnomalies            `json:"anomalies_24h"`
+	AgentUsage      AgentUsageAudit           `json:"agent_usage"`
 	TeeFiles        []AuditTeeFile            `json:"tee_files"`
 	Spool           data.SpoolInfo            `json:"spool"`
 	Cooldowns       map[string]*data.Cooldown `json:"cooldowns"`
@@ -274,7 +275,7 @@ func summarizeAuditEntries(entries []RawEntry) AuditSummary {
 }
 
 func resolveDefaultBackendLabel() string {
-	envBackend := strings.ToLower(getEnvDual("AI_FILTER_BACKEND", "AGY_FILTER_BACKEND"))
+	envBackend := strings.ToLower(getEnvTrim("AI_FILTER_BACKEND"))
 	switch envBackend {
 	case "deepseek":
 		return "deepseek"
@@ -572,8 +573,9 @@ func BuildAuditReport(days int) AuditReport {
 			SlowCalls:         slowCalls,
 			DuplicateSuspects: dupSuspects,
 		},
-		TeeFiles: listRecentTeeFiles(10),
-		Spool:    spoolMeta,
+		AgentUsage: BuildAgentUsageAudit(24),
+		TeeFiles:   listRecentTeeFiles(10),
+		Spool:      spoolMeta,
 		Cooldowns: map[string]*data.Cooldown{
 			"openai":   ToDataCooldown("openai", GetQuotaCooldown("openai")),
 			"deepseek": ToDataCooldown("deepseek", GetQuotaCooldown("deepseek")),
@@ -630,6 +632,18 @@ func FormatAuditText(rep AuditReport, color bool) string {
 	anom := rep.Anomalies24h
 	out = append(out, fmt.Sprintf("\nAnomalien (24h): >60k Post-Prestrip=%d · <20%% Ersparnis=%d · >20s Slow=%d · Duplikat-Verdacht=%d · Spool=%d · Tee-Logs=%d",
 		len(anom.LargePayloads), len(anom.LowSavings), len(anom.SlowCalls), anom.DuplicateSuspects, rep.Spool.Pending, len(rep.TeeFiles)))
+
+	au := rep.AgentUsage
+	if !au.Readable {
+		out = append(out, c(fmt.Sprintf("Agenten-Nutzung (%dh): Transkripte nicht lesbar (z. B. Sandbox): %s", au.WindowHours, au.UnreadablePath), "33"))
+	} else {
+		out = append(out, fmt.Sprintf("Agenten-Nutzung (%dh): %d/%d Sessions mit Filter · %d Filter-Calls (%d Flex, %d Legacy) · %d schwere Calls ohne Filter · %d große read_file · Tee %d/%d geöffnet · %d Research-Sub ohne Flash",
+			au.WindowHours, au.SessionsUsingFilter, au.SessionsScanned, au.FilterInvocations, au.FlexInvocations,
+			au.LegacyNameCalls, au.UnwrappedHeavyCommands, au.LargeReadFileCalls, au.TeeOpenedByAgent, au.TeeEmitted, au.ResearchNonFlashSub))
+		for _, sig := range au.CoachingSignals {
+			out = append(out, "  - "+sig)
+		}
+	}
 
 	return strings.Join(out, "\n")
 }

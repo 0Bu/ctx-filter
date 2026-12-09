@@ -121,7 +121,7 @@ func sampleSnapshot() data.Snapshot {
 			{TS: "2026-11-25T16:00:00+01:00", TSShort: "11-25 16:00:00", Provider: "deepseek", Backend: "deepseek-flash", Mode: "run", CWD: "/tmp/alpha-repo", Workspace: "alpha-repo", RawTokens: 7000, FilteredTokens: 600, SavedTokens: 6400, SavedPct: 91.4, ElapsedS: 2.1, Tier: "Off-Peak", CostUSD: 0.006, FromSpool: true},
 			{TS: "2026-11-25T15:55:00+01:00", TSShort: "11-25 15:55:00", Provider: "openai", Backend: "gpt-6-luna", Mode: "diff", CWD: "/tmp/beta-repo", Workspace: "beta-repo", RawTokens: 4900, FilteredTokens: 400, SavedTokens: 4500, SavedPct: 91.8, ElapsedS: 1.4, Tier: "none", CostUSD: 0.002},
 			{TS: "2026-11-25T15:50:00+01:00", TSShort: "11-25 15:50:00", Provider: "deepseek", Backend: "deepseek-flash", Mode: "run", CWD: "/tmp/alpha-repo", Workspace: "alpha-repo", RawTokens: 3000, FilteredTokens: 400, SavedTokens: 2600, SavedPct: 86.7, ElapsedS: 1.8, Tier: "Off-Peak", CostUSD: 0.004},
-			{TS: "2026-11-25T15:45:00+01:00", TSShort: "11-25 15:45:00", Provider: "local", Backend: "agy-filter (local)", Mode: "run", CWD: "/tmp/alpha-repo", Workspace: "alpha-repo", RawTokens: 100, FilteredTokens: 100, SavedTokens: 0, SavedPct: 0.0, ElapsedS: 0.1, Tier: "pass-direct", CostUSD: 0},
+			{TS: "2026-11-25T15:45:00+01:00", TSShort: "11-25 15:45:00", Provider: "local", Backend: "ai-filter (local)", Mode: "run", CWD: "/tmp/alpha-repo", Workspace: "alpha-repo", RawTokens: 100, FilteredTokens: 100, SavedTokens: 0, SavedPct: 0.0, ElapsedS: 0.1, Tier: "pass-direct", CostUSD: 0},
 		},
 	}
 }

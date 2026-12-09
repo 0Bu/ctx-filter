@@ -45,46 +45,27 @@ func setupIsolatedFilterEnv(t *testing.T) (cfgDir, stateDir, repairDir string) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", homeDir)
-	t.Setenv("AI_FILTER_CONFIG_DIR", "")
-	t.Setenv("AGY_FILTER_CONFIG_DIR", cfgDir)
-	t.Setenv("AI_FILTER_STATE_DIR", "")
-	t.Setenv("AGY_FILTER_STATE_DIR", stateDir)
+	t.Setenv("AI_FILTER_CONFIG_DIR", cfgDir)
+	t.Setenv("AI_FILTER_STATE_DIR", stateDir)
 	t.Setenv("AI_FILTER_SPOOL_DIR", "")
-	t.Setenv("AGY_FILTER_SPOOL_DIR", "")
-	t.Setenv("AI_FILTER_REPAIR_DIR", "")
-	t.Setenv("AGY_FILTER_REPAIR_DIR", repairDir)
-	t.Setenv("AI_FILTER_CREDS_PATH", "")
-	t.Setenv("AGY_FILTER_CREDS_PATH", credsFile)
+	t.Setenv("AI_FILTER_REPAIR_DIR", repairDir)
+	t.Setenv("AI_FILTER_CREDS_PATH", credsFile)
+	t.Setenv("AI_FILTER_TRANSCRIPTS_DIR", filepath.Join(tmp, "transcripts"))
 	t.Setenv("AI_FILTER_BACKEND", "")
-	t.Setenv("AGY_FILTER_BACKEND", "")
 	t.Setenv("AI_FILTER_FALLBACK", "")
-	t.Setenv("AGY_FILTER_FALLBACK", "")
 	t.Setenv("AI_FILTER_TIMEOUT_S", "")
-	t.Setenv("AGY_FILTER_TIMEOUT_S", "")
 	t.Setenv("AI_FILTER_CMD_TIMEOUT_S", "")
-	t.Setenv("AGY_FILTER_CMD_TIMEOUT_S", "")
 	t.Setenv("AI_FILTER_HEARTBEAT_S", "")
-	t.Setenv("AGY_FILTER_HEARTBEAT_S", "")
 	t.Setenv("AI_FILTER_QUOTA_COOLDOWN_S", "")
-	t.Setenv("AGY_FILTER_QUOTA_COOLDOWN_S", "")
 	t.Setenv("AI_FILTER_CACHE", "")
-	t.Setenv("AGY_FILTER_CACHE", "")
 	t.Setenv("AI_FILTER_CACHE_TTL_S", "")
-	t.Setenv("AGY_FILTER_CACHE_TTL_S", "")
 	t.Setenv("AI_FILTER_TEE", "")
-	t.Setenv("AGY_FILTER_TEE", "")
 	t.Setenv("AI_FILTER_TEE_MAX_FILES", "")
-	t.Setenv("AGY_FILTER_TEE_MAX_FILES", "")
 	t.Setenv("AI_OPENAI_MODEL", "")
-	t.Setenv("AGY_OPENAI_MODEL", "")
 	t.Setenv("AI_OPENAI_REASONING", "")
-	t.Setenv("AGY_OPENAI_REASONING", "")
 	t.Setenv("AI_OPENAI_SERVICE_TIER", "")
-	t.Setenv("AGY_OPENAI_SERVICE_TIER", "")
 	t.Setenv("AI_OPENAI_FLEX_FALLBACK", "")
-	t.Setenv("AGY_OPENAI_FLEX_FALLBACK", "")
 	t.Setenv("AI_DEEPSEEK_MODEL", "")
-	t.Setenv("AGY_DEEPSEEK_MODEL", "")
 	t.Setenv("OPENAI_API_KEY", "")
 	t.Setenv("DEEPSEEK_API_KEY", "")
 	t.Setenv("NO_COLOR", "1")
@@ -107,14 +88,9 @@ func TestParseGlobalOptions(t *testing.T) {
 		t.Fatalf("unexpected default parse: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
 	}
 
-	b, fb, rest, err = ParseGlobalOptions([]string{"/Users/user/.local/bin/agy-openai", "stats", "--no-balance"})
-	if err != nil || b != "openai" || !fb || len(rest) != 2 {
-		t.Fatalf("unexpected agy-openai parse: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
-	}
-
-	b, fb, rest, err = ParseGlobalOptions([]string{"agy-deepseek", "map", "."})
-	if err != nil || b != "deepseek" || !fb || len(rest) != 2 {
-		t.Fatalf("unexpected agy-deepseek parse: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
+	b, fb, rest, err = ParseGlobalOptions([]string{"/Users/user/.local/bin/ai-filter", "--backend=deepseek", "map", "."})
+	if err != nil || b != "deepseek" || !fb || len(rest) != 2 || rest[0] != "map" {
+		t.Fatalf("unexpected --backend=deepseek parse: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
 	}
 
 	b, fb, rest, err = ParseGlobalOptions([]string{"ai-filter", "--backend=openai", "diff"})
@@ -158,14 +134,12 @@ func TestParseGlobalOptions(t *testing.T) {
 		t.Fatal("expected error for invalid backend")
 	}
 
-	// AI_FILTER_* takes precedence over AGY_FILTER_*
-	t.Setenv("AGY_FILTER_BACKEND", "openai")
+	// AI_FILTER_BACKEND / AI_FILTER_FALLBACK env overrides work cleanly
 	t.Setenv("AI_FILTER_BACKEND", "deepseek")
-	t.Setenv("AGY_FILTER_FALLBACK", "1")
 	t.Setenv("AI_FILTER_FALLBACK", "0")
 	b, fb, _, err = ParseGlobalOptions([]string{"ai-filter", "diff"})
 	if err != nil || b != "deepseek" || fb {
-		t.Fatalf("expected AI_FILTER_* precedence over AGY_FILTER_*, got b=%q fb=%v err=%v", b, fb, err)
+		t.Fatalf("expected AI_FILTER_* env override, got b=%q fb=%v err=%v", b, fb, err)
 	}
 }
 
@@ -192,7 +166,7 @@ func TestRedactSecretsAndGuards(t *testing.T) {
 	if !IsSensitivePath("/tmp/daikin_ota_signing_key.pem") || !IsSensitivePath(".env.local") || !IsSensitivePath("nvs_dump.bin") {
 		t.Fatal("expected sensitive paths to be flagged")
 	}
-	if IsSensitivePath("cmd/agy-filter/main.go") {
+	if IsSensitivePath("cmd/ai-filter/main.go") {
 		t.Fatal("normal Go source should not be flagged as sensitive")
 	}
 
@@ -288,7 +262,7 @@ func TestSpoolDrainDeduplicationAndStatsSnapshot(t *testing.T) {
 	if err := os.MkdirAll(cfgDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	blocker := filepath.Join(cfgDir, "agy-deepseek")
+	blocker := filepath.Join(cfgDir, "stats")
 	if err := os.WriteFile(blocker, []byte("block"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -477,7 +451,7 @@ func TestRunCLIModesAndTUIHandoff(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	tuiCalled := false
-	code = RunCLI([]string{"openai-filter", "watch"}, strings.NewReader(""), false, &out, false, &errBuf, func(cfg TUIConfig) int {
+	code = RunCLI([]string{"ai-filter", "watch"}, strings.NewReader(""), false, &out, false, &errBuf, func(cfg TUIConfig) int {
 		tuiCalled = true
 		return 0
 	})
@@ -720,8 +694,8 @@ func TestRecordStatsSilencesPermissionErrors(t *testing.T) {
 		_ = os.Chmod(roCfg, 0o700)
 		_ = os.Chmod(roSpool, 0o700)
 	})
-	t.Setenv("AGY_FILTER_CONFIG_DIR", roCfg)
-	t.Setenv("AGY_FILTER_SPOOL_DIR", roSpool)
+	t.Setenv("AI_FILTER_CONFIG_DIR", roCfg)
+	t.Setenv("AI_FILTER_SPOOL_DIR", roSpool)
 
 	var stderr bytes.Buffer
 	RecordLocalStats("map", 400, 120, 0.01, "map-local", "/tmp/ws", &stderr)
@@ -1733,5 +1707,250 @@ func TestCmdSlugAndStatsAudit(t *testing.T) {
 	code = RunCLI([]string{"ai-filter", "stats", "--audit", "--days", "0"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 2 {
 		t.Fatalf("expected exit 2 for --days 0, got %d", code)
+	}
+}
+
+func TestRepairLockSubcommand(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+
+	var out, errBuf bytes.Buffer
+	code := RunCLI([]string{"ai-filter", "repair-lock", "status"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 0 {
+		t.Fatalf("repair-lock status exit %d (err=%q)", code, errBuf.String())
+	}
+	var st data.RepairLockStatus
+	if err := json.Unmarshal(out.Bytes(), &st); err != nil || st.ActiveLock != nil || st.UnfixableCacheActive {
+		t.Fatalf("unexpected initial repair-lock status: %+v err=%v", st, err)
+	}
+
+	// Acquire lock
+	out.Reset()
+	errBuf.Reset()
+	code = RunCLI([]string{"ai-filter", "repair-lock", "acquire", "--owner", "sess-1", "--reason", "parse bug"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 0 {
+		t.Fatalf("repair-lock acquire exit %d (err=%q)", code, errBuf.String())
+	}
+	var acq struct {
+		State string `json:"state"`
+		Token string `json:"token"`
+	}
+	if err := json.Unmarshal(out.Bytes(), &acq); err != nil || acq.State != "acquired" || acq.Token == "" {
+		t.Fatalf("unexpected acquire payload: %q err=%v", out.String(), err)
+	}
+
+	// Second acquire sees locked (exit 10)
+	out.Reset()
+	code = RunCLI([]string{"ai-filter", "repair-lock", "acquire", "--owner", "sess-2", "--reason", "other"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 10 {
+		t.Fatalf("expected exit 10 when locked, got %d (%s)", code, out.String())
+	}
+
+	// Heartbeat extends TTL
+	out.Reset()
+	code = RunCLI([]string{"ai-filter", "repair-lock", "heartbeat", "--token", acq.Token, "--ttl", "120"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 0 || !strings.Contains(out.String(), `"extended"`) {
+		t.Fatalf("heartbeat failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// Release unfixable triggers negative cache (exit 11 on next acquire)
+	out.Reset()
+	code = RunCLI([]string{"ai-filter", "repair-lock", "release", "--token", acq.Token, "--status", "unfixable", "--summary", "http_402"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 0 || !strings.Contains(out.String(), `"released"`) {
+		t.Fatalf("release unfixable failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	code = RunCLI([]string{"ai-filter", "repair-lock", "acquire", "--owner", "sess-2", "--reason", "retry"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 11 || !strings.Contains(out.String(), `"cached_unfixable"`) {
+		t.Fatalf("expected exit 11 cached_unfixable, got code=%d out=%q", code, out.String())
+	}
+
+	// Status reflects unfixable_cache_active = true, then clear-cache resets it
+	out.Reset()
+	code = RunCLI([]string{"ai-filter", "repair-lock", "status"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 0 || json.Unmarshal(out.Bytes(), &st) != nil || !st.UnfixableCacheActive {
+		t.Fatalf("expected unfixable_cache_active=true, got %+v", st)
+	}
+	out.Reset()
+	code = RunCLI([]string{"ai-filter", "repair-lock", "clear-cache"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 0 || !strings.Contains(out.String(), `"cleared"`) {
+		t.Fatalf("clear-cache failed: code=%d out=%q", code, out.String())
+	}
+
+	// Re-acquire and release as fixed -> wait sees fixed (exit 0)
+	out.Reset()
+	code = RunCLI([]string{"ai-filter", "repair-lock", "acquire", "--owner", "sess-1", "--reason", "bug"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 0 || json.Unmarshal(out.Bytes(), &acq) != nil {
+		t.Fatalf("re-acquire failed: code=%d out=%q", code, out.String())
+	}
+	out.Reset()
+	code = RunCLI([]string{"ai-filter", "repair-lock", "release", "--token", acq.Token, "--status", "fixed", "--summary", "patched"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 0 {
+		t.Fatalf("release fixed failed: code=%d", code)
+	}
+	out.Reset()
+	code = RunCLI([]string{"ai-filter", "repair-lock", "wait", "--timeout", "1"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 0 || !strings.Contains(out.String(), `"fixed"`) {
+		t.Fatalf("wait expected fixed exit 0, got code=%d out=%q", code, out.String())
+	}
+}
+
+func TestAgentUsageAudit(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	tRoot := TranscriptsDir()
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "self-conv-skip")
+
+	makeLine := func(obj any) string {
+		b, err := json.Marshal(obj)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	quoteArg := func(s string) string {
+		b, _ := json.Marshal(s)
+		return string(b)
+	}
+
+	// 1. Self session must be skipped
+	selfLog := filepath.Join(tRoot, "self-conv-skip", ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(selfLog), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(selfLog, []byte(makeLine(map[string]any{
+		"type": "PLANNER_RESPONSE",
+		"tool_calls": []map[string]any{
+			{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("pytest -q")}},
+		},
+	})+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Session with mixed good & problematic agent patterns
+	sess1Log := filepath.Join(tRoot, "conv-1", ".system_generated", "logs", "transcript.jsonl")
+	if err := os.MkdirAll(filepath.Dir(sess1Log), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	sess1Lines := []string{
+		// Good ai-filter run --backend flex
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/Users/user/.local/bin/ai-filter --backend flex run pytest -q")}},
+			},
+		}),
+		// Emitted tee log #1
+		makeLine(map[string]any{
+			"type":    "GENERIC",
+			"content": "[Roh-Log: /Users/user/.local/state/ai-filter/tee/1-pytest_q.log]",
+		}),
+		// Agent reads tee log #1 -> counts tee_opened_by_agent
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "read_file", "args": map[string]any{"Path": quoteArg("/Users/user/.local/state/ai-filter/tee/1-pytest_q.log")}},
+			},
+		}),
+		// Another run with tee log #2, NOT read -> then re-run quickly -> counts tee_ignored_reruns
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/Users/user/.local/bin/ai-filter run ./scripts/run-mock-tests.sh")}},
+			},
+		}),
+		makeLine(map[string]any{
+			"type":    "GENERIC",
+			"content": "[Roh-Log: /Users/user/.local/state/ai-filter/tee/2-run-mock-tests_sh.log]",
+		}),
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/Users/user/.local/bin/ai-filter run ./scripts/run-mock-tests.sh")}},
+			},
+		}),
+		// Legacy agy-filter + redundant --backend openai
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/Users/user/.local/bin/agy-filter --backend openai diff")}},
+			},
+		}),
+		// Hook-guard violation (wrapping git push)
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/Users/user/.local/bin/ai-filter run git push origin main")}},
+			},
+		}),
+		// Unwrapped heavy commands
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("gh run view 12345 --log-failed")}},
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("pytest -q tests/")}},
+			},
+		}),
+		// Self-repo Go test in ai-filter MUST be excluded from unwrapped_heavy_commands
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("go test -C /Users/user/Projects/ai-filter -v ./...")}},
+			},
+		}),
+		// Large read_file on .log (>200 lines), large code read_file (>300 lines), and excluded SKILL.md (>300 lines)
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "read_file", "args": map[string]any{"Path": quoteArg("/tmp/build.log")}},
+				{"name": "read_file", "args": map[string]any{"Path": quoteArg("/repo/big.go")}},
+				{"name": "read_file", "args": map[string]any{"Path": quoteArg("/repo/SKILL.md")}},
+			},
+		}),
+		makeLine(map[string]any{"type": "GENERIC", "content": "Showing lines 1-240 of 500"}),
+		makeLine(map[string]any{"type": "GENERIC", "content": "Showing lines 1-420 of 800"}),
+		makeLine(map[string]any{"type": "GENERIC", "content": "Showing lines 1-400 of 400"}),
+		// Research subagent with inherit instead of flash
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "invoke_subagent", "args": map[string]any{
+					"TypeName": quoteArg("research"),
+					"Role":     quoteArg("Codebase Survey"),
+					"Model":    quoteArg("inherit"),
+				}},
+			},
+		}),
+	}
+	if err := os.WriteFile(sess1Log, []byte(strings.Join(sess1Lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	au := BuildAgentUsageAudit(24)
+	if !au.Readable {
+		t.Fatalf("expected readable=true, got unreadable=%q", au.UnreadablePath)
+	}
+	if au.SessionsScanned != 1 || au.SessionsUsingFilter != 1 {
+		t.Fatalf("expected 1 scanned & 1 using filter, got scanned=%d using=%d", au.SessionsScanned, au.SessionsUsingFilter)
+	}
+	if au.FilterInvocations != 4 || au.FlexInvocations != 1 || au.LegacyNameCalls != 1 || au.RedundantBackendFlags != 1 {
+		t.Fatalf("unexpected filter counts: %+v", au)
+	}
+	if au.HookGuardViolations != 1 {
+		t.Fatalf("expected 1 hook guard violation, got %d", au.HookGuardViolations)
+	}
+	if au.UnwrappedHeavyCommands != 2 {
+		t.Fatalf("expected 2 unwrapped heavy commands (gh run view + pytest, excluding ai-filter self-test), got %d (%+v)", au.UnwrappedHeavyCommands, au.UnwrappedHeavyPatterns)
+	}
+	if au.LargeReadFileCalls != 2 {
+		t.Fatalf("expected 2 large read_file calls (excluding SKILL.md), got %d (%+v)", au.LargeReadFileCalls, au.LargeReadCategories)
+	}
+	if au.TeeEmitted != 2 || au.TeeOpenedByAgent != 1 || au.TeeIgnoredReruns != 1 {
+		t.Fatalf("unexpected tee stats: emitted=%d opened=%d ignored=%d", au.TeeEmitted, au.TeeOpenedByAgent, au.TeeIgnoredReruns)
+	}
+	if au.ResearchNonFlashSub != 1 {
+		t.Fatalf("expected 1 non-flash research subagent, got %d", au.ResearchNonFlashSub)
+	}
+	if len(au.CoachingSignals) < 4 {
+		t.Fatalf("expected multiple coaching signals, got %+v", au.CoachingSignals)
 	}
 }

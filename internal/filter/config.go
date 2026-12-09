@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	Version        = "2.5.0"
+	Version        = "3.0.0"
 	DefaultBackend = "openai"
 
 	DefaultQuotaCooldownS  = 1800.0
@@ -59,7 +59,7 @@ Regeln:
 - Nenne bei Diffs nur die semantischen Änderungen pro Datei und offensichtliche Risiken.
 - Antworte technisch präzise auf Deutsch (Code/Fehlermeldungen im Original belassen).`
 
-	UsageText = `Usage: ai-filter [--version] [--backend openai|flex|luna|deepseek] [--no-fallback] [tui|watch [--all] [--interval D] [--limit N] [--no-balance] | stats [--audit [--days N]] [--json [--balance-only] [--limit N]] [--all] [--no-balance] [--no-color|--color] [--drain-spool] [--clear-cooldown [openai|deepseek|all]] [--reset [deepseek|openai|local|all]] | map [<pfad>...] [--max-lines N] | run <cmd...> | read [-q "Frage"] <datei...> | hygiene | log [-q "Frage"] [<datei...>] | diff | commit | ask]` + "\n" +
+	UsageText = `Usage: ai-filter [--version] [--backend openai|flex|luna|deepseek] [--no-fallback] [tui|watch [--all] [--interval D] [--limit N] [--no-balance] | stats [--audit [--days N]] [--json [--balance-only] [--limit N]] [--all] [--no-balance] [--no-color|--color] [--drain-spool] [--clear-cooldown [openai|deepseek|all]] [--reset [deepseek|openai|local|all]] | repair-lock <acquire|heartbeat|release|wait|status|clear-cache> | map [<pfad>...] [--max-lines N] | run <cmd...> | read [-q "Frage"] <datei...> | hygiene | log [-q "Frage"] [<datei...>] | diff | commit | ask]` + "\n" +
 		`Standard-Backend: openai (gpt-6-luna Standard / Luna) mit automatischem Fallback auf deepseek (deepseek-flash); --backend flex bzw. AI_OPENAI_SERVICE_TIER=flex aktiviert den 50 % Flex-Tarif (Fallback: Luna Standard).`
 )
 
@@ -148,24 +148,24 @@ func ExpandHome(raw string) string {
 	return raw
 }
 
-func getEnvDual(primary, legacy string) string {
-	if v := strings.TrimSpace(os.Getenv(primary)); v != "" {
-		return v
-	}
-	return strings.TrimSpace(os.Getenv(legacy))
+func getEnvTrim(key string) string {
+	return strings.TrimSpace(os.Getenv(key))
 }
 
-// ConfigRootDir returns the root directory for ai-filter configuration and primary stats.
+// ConfigRootDir returns the root directory for ai-filter data and primary stats.
 func ConfigRootDir() string {
-	if override := getEnvDual("AI_FILTER_CONFIG_DIR", "AGY_FILTER_CONFIG_DIR"); override != "" {
+	if override := getEnvTrim("AI_FILTER_CONFIG_DIR"); override != "" {
 		return ExpandHome(override)
 	}
-	return filepath.Join(HomeDir(), ".gemini", "config")
+	if override := getEnvTrim("AI_FILTER_STATE_DIR"); override != "" {
+		return ExpandHome(override)
+	}
+	return filepath.Join(HomeDir(), ".local", "state", "ai-filter")
 }
 
 // CredsPath returns the path to the YAML credentials fallback file.
 func CredsPath() string {
-	if override := getEnvDual("AI_FILTER_CREDS_PATH", "AGY_FILTER_CREDS_PATH"); override != "" {
+	if override := getEnvTrim("AI_FILTER_CREDS_PATH"); override != "" {
 		return ExpandHome(override)
 	}
 	return filepath.Join(HomeDir(), ".dsh", ".credentials.yaml")
@@ -173,33 +173,33 @@ func CredsPath() string {
 
 // StatsPathFor returns the primary JSONL path for the given provider.
 func StatsPathFor(provider string) string {
-	root := ConfigRootDir()
+	root := filepath.Join(ConfigRootDir(), "stats")
 	switch provider {
 	case "openai":
-		return filepath.Join(root, "agy-openai", "stats.jsonl")
+		return filepath.Join(root, "openai.jsonl")
 	case "local":
-		return filepath.Join(root, "agy-filter", "local_stats.jsonl")
+		return filepath.Join(root, "local.jsonl")
 	default:
-		return filepath.Join(root, "agy-deepseek", "stats.jsonl")
+		return filepath.Join(root, "deepseek.jsonl")
 	}
 }
 
 // CandidateStateDirs returns ordered state directories (primary + tmp fallback).
 func CandidateStateDirs() []StateDirCandidate {
-	if override := getEnvDual("AI_FILTER_STATE_DIR", "AGY_FILTER_STATE_DIR"); override != "" {
+	if override := getEnvTrim("AI_FILTER_STATE_DIR"); override != "" {
 		return []StateDirCandidate{{Dir: ExpandHome(override), IsTmp: false}}
 	}
 	home := HomeDir()
-	primaryState := filepath.Join(home, ".local", "state", "agy-filter")
+	primaryState := filepath.Join(home, ".local", "state", "ai-filter")
 	uid := os.Getuid()
-	cfgOverride := getEnvDual("AI_FILTER_CONFIG_DIR", "AGY_FILTER_CONFIG_DIR")
+	cfgOverride := getEnvTrim("AI_FILTER_CONFIG_DIR")
 	var tmpState string
 	if filepath.Clean(home) == filepath.Clean(RealPWHome()) && cfgOverride == "" {
-		tmpState = "/tmp/agy-filter-state-" + strconv.Itoa(uid)
+		tmpState = "/tmp/ai-filter-state-" + strconv.Itoa(uid)
 	} else {
 		sum := sha256.Sum256([]byte(home + ":" + ConfigRootDir()))
 		tag := hex.EncodeToString(sum[:])[:12]
-		tmpState = "/tmp/agy-filter-state-" + strconv.Itoa(uid) + "-" + tag
+		tmpState = "/tmp/ai-filter-state-" + strconv.Itoa(uid) + "-" + tag
 	}
 	return []StateDirCandidate{
 		{Dir: primaryState, IsTmp: false},
@@ -209,7 +209,7 @@ func CandidateStateDirs() []StateDirCandidate {
 
 // CandidateSpoolDirs returns ordered spool directories.
 func CandidateSpoolDirs() []StateDirCandidate {
-	if override := getEnvDual("AI_FILTER_SPOOL_DIR", "AGY_FILTER_SPOOL_DIR"); override != "" {
+	if override := getEnvTrim("AI_FILTER_SPOOL_DIR"); override != "" {
 		return []StateDirCandidate{{Dir: ExpandHome(override), IsTmp: false}}
 	}
 	cands := CandidateStateDirs()
@@ -251,14 +251,22 @@ func CandidateTeeDirs() []StateDirCandidate {
 
 // RepairDir returns the cross-session repair lock directory.
 func RepairDir() string {
-	if override := getEnvDual("AI_FILTER_REPAIR_DIR", "AGY_FILTER_REPAIR_DIR"); override != "" {
+	if override := getEnvTrim("AI_FILTER_REPAIR_DIR"); override != "" {
 		abs, err := filepath.Abs(ExpandHome(override))
 		if err == nil {
 			return abs
 		}
 		return ExpandHome(override)
 	}
-	return "/tmp/agy-filter-repair-" + strconv.Itoa(os.Getuid())
+	return "/tmp/ai-filter-repair-" + strconv.Itoa(os.Getuid())
+}
+
+// TranscriptsDir returns the root directory containing agent conversation transcripts.
+func TranscriptsDir() string {
+	if override := getEnvTrim("AI_FILTER_TRANSCRIPTS_DIR"); override != "" {
+		return ExpandHome(override)
+	}
+	return filepath.Join(HomeDir(), ".gemini", "antigravity", "brain")
 }
 
 // EnsurePrivateDir ensures dir exists with 0700 permissions and isn't a symlink or foreign-owned.
@@ -432,9 +440,9 @@ func IsDeepSeekPeak(utcTime time.Time) bool {
 	return (hr >= 1 && hr < 4) || (hr >= 6 && hr < 10)
 }
 
-// HasExplicitAPITimeoutEnv reports whether AI_FILTER_TIMEOUT_S or AGY_FILTER_TIMEOUT_S sets a positive timeout.
+// HasExplicitAPITimeoutEnv reports whether AI_FILTER_TIMEOUT_S sets a positive timeout.
 func HasExplicitAPITimeoutEnv() bool {
-	if raw := getEnvDual("AI_FILTER_TIMEOUT_S", "AGY_FILTER_TIMEOUT_S"); raw != "" {
+	if raw := getEnvTrim("AI_FILTER_TIMEOUT_S"); raw != "" {
 		if v, err := strconv.ParseFloat(raw, 64); err == nil && v > 0 {
 			return true
 		}
@@ -444,7 +452,7 @@ func HasExplicitAPITimeoutEnv() bool {
 
 // ResolveAPITimeout returns the HTTP timeout for a payload of payloadBytes.
 func ResolveAPITimeout(payloadBytes int) time.Duration {
-	if raw := getEnvDual("AI_FILTER_TIMEOUT_S", "AGY_FILTER_TIMEOUT_S"); raw != "" {
+	if raw := getEnvTrim("AI_FILTER_TIMEOUT_S"); raw != "" {
 		if v, err := strconv.ParseFloat(raw, 64); err == nil && v > 0 {
 			return time.Duration(v * float64(time.Second))
 		}
@@ -468,7 +476,7 @@ func ResolvePrimaryWithFallbackTimeout(payloadBytes int) time.Duration {
 
 // ResolveRunTimeout returns the hard command timeout for `run` mode (0 disables).
 func ResolveRunTimeout() time.Duration {
-	if raw := getEnvDual("AI_FILTER_CMD_TIMEOUT_S", "AGY_FILTER_CMD_TIMEOUT_S"); raw != "" {
+	if raw := getEnvTrim("AI_FILTER_CMD_TIMEOUT_S"); raw != "" {
 		if v, err := strconv.ParseFloat(raw, 64); err == nil {
 			if v <= 0 {
 				return 0
@@ -481,7 +489,7 @@ func ResolveRunTimeout() time.Duration {
 
 // ResolveHeartbeatInterval returns the stderr progress heartbeat interval (0 disables).
 func ResolveHeartbeatInterval() time.Duration {
-	if raw := getEnvDual("AI_FILTER_HEARTBEAT_S", "AGY_FILTER_HEARTBEAT_S"); raw != "" {
+	if raw := getEnvTrim("AI_FILTER_HEARTBEAT_S"); raw != "" {
 		if v, err := strconv.ParseFloat(raw, 64); err == nil {
 			if v <= 0 {
 				return 0
@@ -494,7 +502,7 @@ func ResolveHeartbeatInterval() time.Duration {
 
 // QuotaCooldownTTL returns the configured quota cooldown duration in seconds.
 func QuotaCooldownTTL() float64 {
-	raw := getEnvDual("AI_FILTER_QUOTA_COOLDOWN_S", "AGY_FILTER_QUOTA_COOLDOWN_S")
+	raw := getEnvTrim("AI_FILTER_QUOTA_COOLDOWN_S")
 	if raw == "" {
 		return DefaultQuotaCooldownS
 	}
@@ -510,7 +518,7 @@ func QuotaCooldownTTL() float64 {
 
 // ResolveOpenAIEffort resolves the reasoning_effort for OpenAI given the filter mode.
 func ResolveOpenAIEffort(mode string) string {
-	if envVal := strings.ToLower(getEnvDual("AI_OPENAI_REASONING", "AGY_OPENAI_REASONING")); envVal != "" {
+	if envVal := strings.ToLower(getEnvTrim("AI_OPENAI_REASONING")); envVal != "" {
 		return envVal
 	}
 	if eff, ok := DefaultOpenAIReasoning[mode]; ok {
@@ -521,7 +529,7 @@ func ResolveOpenAIEffort(mode string) string {
 
 // ResolveOpenAIServiceTier resolves the OpenAI service_tier setting ("flex", "default", "auto", "priority").
 func ResolveOpenAIServiceTier() string {
-	raw := strings.ToLower(getEnvDual("AI_OPENAI_SERVICE_TIER", "AGY_OPENAI_SERVICE_TIER"))
+	raw := strings.ToLower(getEnvTrim("AI_OPENAI_SERVICE_TIER"))
 	switch raw {
 	case "":
 		return DefaultOpenAIServiceTier
@@ -540,7 +548,7 @@ func ResolveOpenAIServiceTier() string {
 
 // ResolveOpenAIFlexFallback reports whether automatic fallback from flex to default tier is enabled.
 func ResolveOpenAIFlexFallback() bool {
-	val := strings.ToLower(strings.TrimSpace(getEnvDual("AI_OPENAI_FLEX_FALLBACK", "AGY_OPENAI_FLEX_FALLBACK")))
+	val := strings.ToLower(strings.TrimSpace(getEnvTrim("AI_OPENAI_FLEX_FALLBACK")))
 	switch val {
 	case "0", "false", "off", "no":
 		return false
@@ -567,7 +575,7 @@ func OpenAIBadgeLabel() string {
 
 // ResolveOpenAIModel returns the configured OpenAI model name.
 func ResolveOpenAIModel() string {
-	if m := getEnvDual("AI_OPENAI_MODEL", "AGY_OPENAI_MODEL"); m != "" {
+	if m := getEnvTrim("AI_OPENAI_MODEL"); m != "" {
 		return m
 	}
 	return "gpt-6-luna"
@@ -575,7 +583,7 @@ func ResolveOpenAIModel() string {
 
 // ResolveDeepSeekModel returns the configured DeepSeek model name.
 func ResolveDeepSeekModel() string {
-	if m := getEnvDual("AI_DEEPSEEK_MODEL", "AGY_DEEPSEEK_MODEL"); m != "" {
+	if m := getEnvTrim("AI_DEEPSEEK_MODEL"); m != "" {
 		return m
 	}
 	return "deepseek-flash"
@@ -583,7 +591,7 @@ func ResolveDeepSeekModel() string {
 
 // ResolveCacheEnabled reports whether the local SHA-256 response cache is enabled.
 func ResolveCacheEnabled() bool {
-	val := strings.ToLower(strings.TrimSpace(getEnvDual("AI_FILTER_CACHE", "AGY_FILTER_CACHE")))
+	val := strings.ToLower(strings.TrimSpace(getEnvTrim("AI_FILTER_CACHE")))
 	switch val {
 	case "0", "false", "off", "no":
 		return false
@@ -594,7 +602,7 @@ func ResolveCacheEnabled() bool {
 
 // ResolveCacheTTL returns the TTL for local response cache entries (0 disables).
 func ResolveCacheTTL() time.Duration {
-	if raw := getEnvDual("AI_FILTER_CACHE_TTL_S", "AGY_FILTER_CACHE_TTL_S"); raw != "" {
+	if raw := getEnvTrim("AI_FILTER_CACHE_TTL_S"); raw != "" {
 		if v, err := strconv.ParseFloat(raw, 64); err == nil {
 			if v <= 0 {
 				return 0
@@ -607,7 +615,7 @@ func ResolveCacheTTL() time.Duration {
 
 // ResolveTeeEnabled reports whether raw-log tee archiving is enabled.
 func ResolveTeeEnabled() bool {
-	val := strings.ToLower(strings.TrimSpace(getEnvDual("AI_FILTER_TEE", "AGY_FILTER_TEE")))
+	val := strings.ToLower(strings.TrimSpace(getEnvTrim("AI_FILTER_TEE")))
 	switch val {
 	case "0", "false", "off", "no":
 		return false
@@ -618,7 +626,7 @@ func ResolveTeeEnabled() bool {
 
 // ResolveTeeMaxFiles returns the ringbuffer limit for tee raw-log files (<= 0 disables).
 func ResolveTeeMaxFiles() int {
-	if raw := strings.TrimSpace(getEnvDual("AI_FILTER_TEE_MAX_FILES", "AGY_FILTER_TEE_MAX_FILES")); raw != "" {
+	if raw := strings.TrimSpace(getEnvTrim("AI_FILTER_TEE_MAX_FILES")); raw != "" {
 		if v, err := strconv.Atoi(raw); err == nil {
 			return v
 		}
