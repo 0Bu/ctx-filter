@@ -4,7 +4,7 @@ import (
 	"context"
 	"time"
 
-	"ai-filter/internal/data"
+	"ctx-filter/internal/data"
 )
 
 // DirectClient implements data.Client directly in-process for stats, cooldowns, and repair-lock.

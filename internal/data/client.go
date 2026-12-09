@@ -11,9 +11,9 @@ import (
 	"time"
 )
 
-const DefaultAIFilterBin = "~/.local/bin/ai-filter"
+const DefaultCtxBin = "~/.local/bin/ctx"
 
-// Client abstracts CLI queries and safe maintenance operations for ai-filter.
+// Client abstracts CLI queries and safe maintenance operations for ctx-filter.
 type Client interface {
 	FetchStats(ctx context.Context, includePassDirect bool, limit int) (Snapshot, error)
 	FetchBalance(ctx context.Context) (Balance, error)
@@ -23,17 +23,17 @@ type Client interface {
 	ClearRepairCache(ctx context.Context) (ClearCacheResult, error)
 }
 
-// ExecClient invokes ai-filter subprocesses.
+// ExecClient invokes ctx subprocesses.
 type ExecClient struct {
-	AIFilterBin string
+	CtxBin string
 }
 
-func NewExecClient(aiFilterBin string) *ExecClient {
-	if strings.TrimSpace(aiFilterBin) == "" {
-		aiFilterBin = DefaultAIFilterBin
+func NewExecClient(ctxBin string) *ExecClient {
+	if strings.TrimSpace(ctxBin) == "" {
+		ctxBin = DefaultCtxBin
 	}
 	return &ExecClient{
-		AIFilterBin: aiFilterBin,
+		CtxBin: ctxBin,
 	}
 }
 
@@ -46,7 +46,7 @@ func (c *ExecClient) FetchStats(ctx context.Context, includePassDirect bool, lim
 		args = append(args, "--all")
 	}
 	var snap Snapshot
-	if err := c.runJSON(ctx, 5*time.Second, c.AIFilterBin, args, &snap); err != nil {
+	if err := c.runJSON(ctx, 5*time.Second, c.CtxBin, args, &snap); err != nil {
 		return Snapshot{}, err
 	}
 	return snap, nil
@@ -54,7 +54,7 @@ func (c *ExecClient) FetchStats(ctx context.Context, includePassDirect bool, lim
 
 func (c *ExecClient) FetchBalance(ctx context.Context) (Balance, error) {
 	var resp BalanceOnlyResponse
-	err := c.runJSON(ctx, 8*time.Second, c.AIFilterBin, []string{"stats", "--json", "--balance-only"}, &resp)
+	err := c.runJSON(ctx, 8*time.Second, c.CtxBin, []string{"stats", "--json", "--balance-only"}, &resp)
 	if err != nil {
 		return Balance{}, err
 	}
@@ -63,7 +63,7 @@ func (c *ExecClient) FetchBalance(ctx context.Context) (Balance, error) {
 
 func (c *ExecClient) FetchRepairLock(ctx context.Context) (RepairLockStatus, error) {
 	var st RepairLockStatus
-	if err := c.runJSON(ctx, 5*time.Second, c.AIFilterBin, []string{"repair-lock", "status"}, &st); err != nil {
+	if err := c.runJSON(ctx, 5*time.Second, c.CtxBin, []string{"repair-lock", "status"}, &st); err != nil {
 		return RepairLockStatus{}, err
 	}
 	return st, nil
@@ -71,7 +71,7 @@ func (c *ExecClient) FetchRepairLock(ctx context.Context) (RepairLockStatus, err
 
 func (c *ExecClient) DrainSpool(ctx context.Context) (DrainResult, error) {
 	var res DrainResult
-	err := c.runJSONAllowExitJSON(ctx, 10*time.Second, c.AIFilterBin, []string{"stats", "--drain-spool", "--json"}, &res)
+	err := c.runJSONAllowExitJSON(ctx, 10*time.Second, c.CtxBin, []string{"stats", "--drain-spool", "--json"}, &res)
 	if err != nil {
 		return res, err
 	}
@@ -83,7 +83,7 @@ func (c *ExecClient) ClearCooldown(ctx context.Context, target string) (ClearCoo
 		target = "all"
 	}
 	var res ClearCooldownResult
-	err := c.runJSONAllowExitJSON(ctx, 5*time.Second, c.AIFilterBin, []string{"stats", "--clear-cooldown", target, "--json"}, &res)
+	err := c.runJSONAllowExitJSON(ctx, 5*time.Second, c.CtxBin, []string{"stats", "--clear-cooldown", target, "--json"}, &res)
 	if err != nil {
 		return res, err
 	}
@@ -92,7 +92,7 @@ func (c *ExecClient) ClearCooldown(ctx context.Context, target string) (ClearCoo
 
 func (c *ExecClient) ClearRepairCache(ctx context.Context) (ClearCacheResult, error) {
 	var res ClearCacheResult
-	if err := c.runJSON(ctx, 5*time.Second, c.AIFilterBin, []string{"repair-lock", "clear-cache"}, &res); err != nil {
+	if err := c.runJSON(ctx, 5*time.Second, c.CtxBin, []string{"repair-lock", "clear-cache"}, &res); err != nil {
 		return ClearCacheResult{}, err
 	}
 	return res, nil

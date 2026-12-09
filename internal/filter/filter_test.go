@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"ai-filter/internal/data"
+	"ctx-filter/internal/data"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -45,27 +45,27 @@ func setupIsolatedFilterEnv(t *testing.T) (cfgDir, stateDir, repairDir string) {
 		t.Fatal(err)
 	}
 	t.Setenv("HOME", homeDir)
-	t.Setenv("AI_FILTER_CONFIG_DIR", cfgDir)
-	t.Setenv("AI_FILTER_STATE_DIR", stateDir)
-	t.Setenv("AI_FILTER_SPOOL_DIR", "")
-	t.Setenv("AI_FILTER_REPAIR_DIR", repairDir)
-	t.Setenv("AI_FILTER_CREDS_PATH", credsFile)
-	t.Setenv("AI_FILTER_TRANSCRIPTS_DIR", filepath.Join(tmp, "transcripts"))
-	t.Setenv("AI_FILTER_BACKEND", "")
-	t.Setenv("AI_FILTER_FALLBACK", "")
-	t.Setenv("AI_FILTER_TIMEOUT_S", "")
-	t.Setenv("AI_FILTER_CMD_TIMEOUT_S", "")
-	t.Setenv("AI_FILTER_HEARTBEAT_S", "")
-	t.Setenv("AI_FILTER_QUOTA_COOLDOWN_S", "")
-	t.Setenv("AI_FILTER_CACHE", "")
-	t.Setenv("AI_FILTER_CACHE_TTL_S", "")
-	t.Setenv("AI_FILTER_TEE", "")
-	t.Setenv("AI_FILTER_TEE_MAX_FILES", "")
-	t.Setenv("AI_OPENAI_MODEL", "")
-	t.Setenv("AI_OPENAI_REASONING", "")
-	t.Setenv("AI_OPENAI_SERVICE_TIER", "")
-	t.Setenv("AI_OPENAI_FLEX_FALLBACK", "")
-	t.Setenv("AI_DEEPSEEK_MODEL", "")
+	t.Setenv("CTX_FILTER_CONFIG_DIR", cfgDir)
+	t.Setenv("CTX_FILTER_STATE_DIR", stateDir)
+	t.Setenv("CTX_FILTER_SPOOL_DIR", "")
+	t.Setenv("CTX_FILTER_REPAIR_DIR", repairDir)
+	t.Setenv("CTX_FILTER_CREDS_PATH", credsFile)
+	t.Setenv("CTX_FILTER_TRANSCRIPTS_DIR", filepath.Join(tmp, "transcripts"))
+	t.Setenv("CTX_FILTER_BACKEND", "")
+	t.Setenv("CTX_FILTER_FALLBACK", "")
+	t.Setenv("CTX_FILTER_TIMEOUT_S", "")
+	t.Setenv("CTX_FILTER_CMD_TIMEOUT_S", "")
+	t.Setenv("CTX_FILTER_HEARTBEAT_S", "")
+	t.Setenv("CTX_FILTER_QUOTA_COOLDOWN_S", "")
+	t.Setenv("CTX_FILTER_CACHE", "")
+	t.Setenv("CTX_FILTER_CACHE_TTL_S", "")
+	t.Setenv("CTX_FILTER_TEE", "")
+	t.Setenv("CTX_FILTER_TEE_MAX_FILES", "")
+	t.Setenv("CTX_OPENAI_MODEL", "")
+	t.Setenv("CTX_OPENAI_REASONING", "")
+	t.Setenv("CTX_OPENAI_SERVICE_TIER", "")
+	t.Setenv("CTX_OPENAI_FLEX_FALLBACK", "")
+	t.Setenv("CTX_DEEPSEEK_MODEL", "")
 	t.Setenv("OPENAI_API_KEY", "")
 	t.Setenv("DEEPSEEK_API_KEY", "")
 	t.Setenv("NO_COLOR", "1")
@@ -83,63 +83,63 @@ func setupIsolatedFilterEnv(t *testing.T) (cfgDir, stateDir, repairDir string) {
 func TestParseGlobalOptions(t *testing.T) {
 	setupIsolatedFilterEnv(t)
 
-	b, fb, rest, err := ParseGlobalOptions([]string{"/usr/local/bin/ai-filter", "run", "echo", "hi"})
+	b, fb, rest, err := ParseGlobalOptions([]string{"/usr/local/bin/ctx", "run", "echo", "hi"})
 	if err != nil || b != "openai" || !fb || len(rest) != 3 || rest[0] != "run" {
 		t.Fatalf("unexpected default parse: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
 	}
 
-	b, fb, rest, err = ParseGlobalOptions([]string{"/Users/user/.local/bin/ai-filter", "--backend=deepseek", "map", "."})
+	b, fb, rest, err = ParseGlobalOptions([]string{"/Users/user/.local/bin/ctx", "--backend=deepseek", "map", "."})
 	if err != nil || b != "deepseek" || !fb || len(rest) != 2 || rest[0] != "map" {
 		t.Fatalf("unexpected --backend=deepseek parse: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
 	}
 
-	b, fb, rest, err = ParseGlobalOptions([]string{"ai-filter", "--backend=openai", "diff"})
+	b, fb, rest, err = ParseGlobalOptions([]string{"ctx", "--backend=openai", "diff"})
 	if err != nil || b != "openai" || !fb || len(rest) != 1 || rest[0] != "diff" {
 		t.Fatalf("expected --backend to keep fallback enabled: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
 	}
 
-	b, fb, rest, err = ParseGlobalOptions([]string{"ai-filter", "--backend=openai", "--no-fallback", "diff"})
+	b, fb, rest, err = ParseGlobalOptions([]string{"ctx", "--backend=openai", "--no-fallback", "diff"})
 	if err != nil || b != "openai" || fb || len(rest) != 1 || rest[0] != "diff" {
 		t.Fatalf("unexpected --no-fallback parse: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
 	}
 
 	// Post-mode flag extraction for non-run modes keeps fallback unless --no-fallback is passed
-	b, fb, rest, err = ParseGlobalOptions([]string{"ai-filter", "ask", "-b", "openai", "frage"})
+	b, fb, rest, err = ParseGlobalOptions([]string{"ctx", "ask", "-b", "openai", "frage"})
 	if err != nil || b != "openai" || !fb || len(rest) != 2 || rest[1] != "frage" {
 		t.Fatalf("unexpected post-mode parse: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
 	}
 
-	b, fb, rest, err = ParseGlobalOptions([]string{"ai-filter", "ask", "-b", "openai", "--no-fallback", "frage"})
+	b, fb, rest, err = ParseGlobalOptions([]string{"ctx", "ask", "-b", "openai", "--no-fallback", "frage"})
 	if err != nil || b != "openai" || fb || len(rest) != 2 || rest[1] != "frage" {
 		t.Fatalf("unexpected post-mode --no-fallback parse: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
 	}
 
-	b, fb, rest, err = ParseGlobalOptions([]string{"ai-filter", "--backend=flex", "diff"})
+	b, fb, rest, err = ParseGlobalOptions([]string{"ctx", "--backend=flex", "diff"})
 	if err != nil || b != "flex" || !fb || len(rest) != 1 || rest[0] != "diff" {
 		t.Fatalf("expected --backend=flex parse: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
 	}
 
-	b, fb, rest, err = ParseGlobalOptions([]string{"ai-filter", "--backend=luna", "diff"})
+	b, fb, rest, err = ParseGlobalOptions([]string{"ctx", "--backend=luna", "diff"})
 	if err != nil || b != "luna" || !fb || len(rest) != 1 || rest[0] != "diff" {
 		t.Fatalf("expected --backend=luna parse: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
 	}
 
 	// `run` must NOT strip flags meant for the wrapped command
-	b, fb, rest, err = ParseGlobalOptions([]string{"ai-filter", "run", "mycmd", "--backend", "custom"})
+	b, fb, rest, err = ParseGlobalOptions([]string{"ctx", "run", "mycmd", "--backend", "custom"})
 	if err != nil || b != "openai" || !fb || len(rest) != 4 || rest[2] != "--backend" {
 		t.Fatalf("run flags hijacked: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
 	}
 
-	if _, _, _, err := ParseGlobalOptions([]string{"ai-filter", "-b", "anthropic", "ask"}); err == nil {
+	if _, _, _, err := ParseGlobalOptions([]string{"ctx", "-b", "anthropic", "ask"}); err == nil {
 		t.Fatal("expected error for invalid backend")
 	}
 
-	// AI_FILTER_BACKEND / AI_FILTER_FALLBACK env overrides work cleanly
-	t.Setenv("AI_FILTER_BACKEND", "deepseek")
-	t.Setenv("AI_FILTER_FALLBACK", "0")
-	b, fb, _, err = ParseGlobalOptions([]string{"ai-filter", "diff"})
+	// CTX_FILTER_BACKEND / CTX_FILTER_FALLBACK env overrides work cleanly
+	t.Setenv("CTX_FILTER_BACKEND", "deepseek")
+	t.Setenv("CTX_FILTER_FALLBACK", "0")
+	b, fb, _, err = ParseGlobalOptions([]string{"ctx", "diff"})
 	if err != nil || b != "deepseek" || fb {
-		t.Fatalf("expected AI_FILTER_* env override, got b=%q fb=%v err=%v", b, fb, err)
+		t.Fatalf("expected CTX_FILTER_* env override, got b=%q fb=%v err=%v", b, fb, err)
 	}
 }
 
@@ -166,7 +166,7 @@ func TestRedactSecretsAndGuards(t *testing.T) {
 	if !IsSensitivePath("/tmp/daikin_ota_signing_key.pem") || !IsSensitivePath(".env.local") || !IsSensitivePath("nvs_dump.bin") {
 		t.Fatal("expected sensitive paths to be flagged")
 	}
-	if IsSensitivePath("cmd/ai-filter/main.go") {
+	if IsSensitivePath("cmd/ctx/main.go") {
 		t.Fatal("normal Go source should not be flagged as sensitive")
 	}
 
@@ -406,15 +406,15 @@ func TestRunCLIModesAndTUIHandoff(t *testing.T) {
 
 	// --version
 	var out, errBuf bytes.Buffer
-	code := RunCLI([]string{"ai-filter", "--version"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
-	if code != 0 || strings.TrimSpace(out.String()) != "ai-filter "+Version {
+	code := RunCLI([]string{"ctx", "--version"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 0 || strings.TrimSpace(out.String()) != "ctx "+Version {
 		t.Fatalf("unexpected --version output: code=%d out=%q", code, out.String())
 	}
 
 	// run passthrough preserves non-zero exit code
 	out.Reset()
 	errBuf.Reset()
-	code = RunCLI([]string{"ai-filter", "run", "sh", "-c", "echo line1; exit 7"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "run", "sh", "-c", "echo line1; exit 7"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 7 || strings.TrimSpace(out.String()) != "line1" {
 		t.Fatalf("expected exit 7 passthrough, got code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
@@ -422,7 +422,7 @@ func TestRunCLIModesAndTUIHandoff(t *testing.T) {
 	// hook guard returns exit 2
 	out.Reset()
 	errBuf.Reset()
-	code = RunCLI([]string{"ai-filter", "run", "git", "push", "origin", "master"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "run", "git", "push", "origin", "master"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 2 {
 		t.Fatalf("expected exit 2 for hook-guarded command, got %d", code)
 	}
@@ -430,7 +430,7 @@ func TestRunCLIModesAndTUIHandoff(t *testing.T) {
 	// run with >120 lines and both keys missing -> FILTER_FAILED tail-80 fallback preserving exit code
 	out.Reset()
 	errBuf.Reset()
-	code = RunCLI([]string{"ai-filter", "run", "sh", "-c", "i=1; while [ $i -le 135 ]; do echo row_$i; i=$((i+1)); done; exit 3"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "run", "sh", "-c", "i=1; while [ $i -le 135 ]; do echo row_$i; i=$((i+1)); done; exit 3"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 3 || !strings.Contains(out.String(), "FILTER_FAILED") || !strings.Contains(out.String(), "row_135") {
 		t.Fatalf("expected FILTER_FAILED tail fallback with exit 3, got code=%d out=%q", code, out.String())
 	}
@@ -438,7 +438,7 @@ func TestRunCLIModesAndTUIHandoff(t *testing.T) {
 	// stats --json
 	out.Reset()
 	errBuf.Reset()
-	code = RunCLI([]string{"ai-filter", "stats", "--json", "--no-balance", "--all"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "stats", "--json", "--no-balance", "--all"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 0 {
 		t.Fatalf("stats --json failed: %d %s", code, errBuf.String())
 	}
@@ -451,7 +451,7 @@ func TestRunCLIModesAndTUIHandoff(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	tuiCalled := false
-	code = RunCLI([]string{"ai-filter", "watch"}, strings.NewReader(""), false, &out, false, &errBuf, func(cfg TUIConfig) int {
+	code = RunCLI([]string{"ctx", "watch"}, strings.NewReader(""), false, &out, false, &errBuf, func(cfg TUIConfig) int {
 		tuiCalled = true
 		return 0
 	})
@@ -461,11 +461,11 @@ func TestRunCLIModesAndTUIHandoff(t *testing.T) {
 
 	// TTY no-args launches Bubble Tea TUI callback with parsed config
 	var gotCfg TUIConfig
-	code = RunCLI([]string{"ai-filter", "--no-balance"}, strings.NewReader(""), true, &out, true, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "--no-balance"}, strings.NewReader(""), true, &out, true, &errBuf, nil)
 	if code != 0 {
 		t.Fatalf("unexpected code with nil launchTUI: %d", code)
 	}
-	code = RunCLI([]string{"ai-filter", "tui", "--all", "--no-balance", "--interval", "500ms", "--limit", "42"}, strings.NewReader(""), true, &out, true, &errBuf, func(cfg TUIConfig) int {
+	code = RunCLI([]string{"ctx", "tui", "--all", "--no-balance", "--interval", "500ms", "--limit", "42"}, strings.NewReader(""), true, &out, true, &errBuf, func(cfg TUIConfig) int {
 		gotCfg = cfg
 		return 0
 	})
@@ -513,7 +513,7 @@ func TestLogModeFilesAndPTYFailFast(t *testing.T) {
 	done := make(chan int, 1)
 	var out, errBuf bytes.Buffer
 	go func() {
-		done <- RunCLI([]string{"ai-filter", "log"}, blockingReader{}, true, &out, false, &errBuf, nil)
+		done <- RunCLI([]string{"ctx", "log"}, blockingReader{}, true, &out, false, &errBuf, nil)
 	}()
 	select {
 	case code := <-done:
@@ -527,7 +527,7 @@ func TestLogModeFilesAndPTYFailFast(t *testing.T) {
 	// 2. Small log file without -q passes through locally
 	out.Reset()
 	errBuf.Reset()
-	code := RunCLI([]string{"ai-filter", "log", logFile}, blockingReader{}, true, &out, false, &errBuf, nil)
+	code := RunCLI([]string{"ctx", "log", logFile}, blockingReader{}, true, &out, false, &errBuf, nil)
 	if code != 0 || !strings.Contains(out.String(), "error: boom at main.c:12") {
 		t.Fatalf("expected passthrough of logFile, got code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
@@ -535,7 +535,7 @@ func TestLogModeFilesAndPTYFailFast(t *testing.T) {
 	// 3. Missing file with -q returns exit 1 cleanly
 	out.Reset()
 	errBuf.Reset()
-	code = RunCLI([]string{"ai-filter", "log", "-q", "Fehler?", filepath.Join(tmp, "missing.log")}, blockingReader{}, true, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "log", "-q", "Fehler?", filepath.Join(tmp, "missing.log")}, blockingReader{}, true, &out, false, &errBuf, nil)
 	if code != 1 || !strings.Contains(errBuf.String(), "Datei nicht gefunden") {
 		t.Fatalf("expected exit 1 for missing log file, got code=%d stderr=%q", code, errBuf.String())
 	}
@@ -543,7 +543,7 @@ func TestLogModeFilesAndPTYFailFast(t *testing.T) {
 	// 4. Sensitive file is blocked
 	out.Reset()
 	errBuf.Reset()
-	code = RunCLI([]string{"ai-filter", "log", pemFile}, blockingReader{}, true, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "log", pemFile}, blockingReader{}, true, &out, false, &errBuf, nil)
 	if code != 1 || !strings.Contains(errBuf.String(), "blockiert") {
 		t.Fatalf("expected exit 1 for sensitive file, got code=%d stderr=%q", code, errBuf.String())
 	}
@@ -567,7 +567,7 @@ func TestLogModeFilesAndPTYFailFast(t *testing.T) {
 
 	out.Reset()
 	errBuf.Reset()
-	code = RunCLI([]string{"ai-filter", "log", "-q", "Welcher Fehler?", logFile}, blockingReader{}, true, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "log", "-q", "Welcher Fehler?", logFile}, blockingReader{}, true, &out, false, &errBuf, nil)
 	if code != 0 || !strings.Contains(out.String(), "main.c:12") || !strings.Contains(capturedPrompt, "Welcher Fehler?") {
 		t.Fatalf("expected log -q API response, got code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
@@ -576,7 +576,7 @@ func TestLogModeFilesAndPTYFailFast(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	capturedPrompt = ""
-	code = RunCLI([]string{"ai-filter", "log", "Warum fehlgeschlagen?"}, strings.NewReader("trace line 1\nfatal error here\n"), false, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "log", "Warum fehlgeschlagen?"}, strings.NewReader("trace line 1\nfatal error here\n"), false, &out, false, &errBuf, nil)
 	if code != 0 || !strings.Contains(capturedPrompt, "Warum fehlgeschlagen?") || !strings.Contains(capturedPrompt, "fatal error here") {
 		t.Fatalf("expected piped stdin log with positional question, got code=%d out=%q err=%q prompt=%q", code, out.String(), errBuf.String(), capturedPrompt)
 	}
@@ -584,12 +584,12 @@ func TestLogModeFilesAndPTYFailFast(t *testing.T) {
 
 func TestRunModeTimeoutAndProcessGroupKill(t *testing.T) {
 	setupIsolatedFilterEnv(t)
-	t.Setenv("AI_FILTER_CMD_TIMEOUT_S", "0.3")
-	t.Setenv("AI_FILTER_HEARTBEAT_S", "0")
+	t.Setenv("CTX_FILTER_CMD_TIMEOUT_S", "0.3")
+	t.Setenv("CTX_FILTER_HEARTBEAT_S", "0")
 
 	var out, errBuf bytes.Buffer
 	t0 := time.Now()
-	code := RunCLI([]string{"ai-filter", "run", "sh", "-c", "echo before_timeout; sleep 30 & wait"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code := RunCLI([]string{"ctx", "run", "sh", "-c", "echo before_timeout; sleep 30 & wait"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	elapsed := time.Since(t0)
 
 	if code != 124 {
@@ -608,18 +608,18 @@ func TestRunModeTimeoutAndProcessGroupKill(t *testing.T) {
 
 func TestRunModeProgressHeartbeat(t *testing.T) {
 	setupIsolatedFilterEnv(t)
-	t.Setenv("AI_FILTER_CMD_TIMEOUT_S", "10")
-	t.Setenv("AI_FILTER_HEARTBEAT_S", "0.2")
+	t.Setenv("CTX_FILTER_CMD_TIMEOUT_S", "10")
+	t.Setenv("CTX_FILTER_HEARTBEAT_S", "0.2")
 
 	var out, errBuf bytes.Buffer
-	code := RunCLI([]string{"ai-filter", "run", "sh", "-c", "echo hello; sleep 0.55; echo done"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code := RunCLI([]string{"ctx", "run", "sh", "-c", "echo hello; sleep 0.55; echo done"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 0 {
 		t.Fatalf("expected exit 0, got %d (err=%q)", code, errBuf.String())
 	}
 	if out.String() != "hello\ndone\n" {
 		t.Fatalf("expected clean stdout without heartbeat pollution, got %q", out.String())
 	}
-	if !strings.Contains(errBuf.String(), "[ai-filter] aktiv: Befehl läuft seit") {
+	if !strings.Contains(errBuf.String(), "[ctx] aktiv: Befehl läuft seit") {
 		t.Fatalf("expected progress heartbeat on stderr, got %q", errBuf.String())
 	}
 }
@@ -628,8 +628,8 @@ func TestPrimaryTimeoutTriggersFallback(t *testing.T) {
 	setupIsolatedFilterEnv(t)
 	t.Setenv("DEEPSEEK_API_KEY", "ds-test-key")
 	t.Setenv("OPENAI_API_KEY", "oa-test-key")
-	t.Setenv("AI_FILTER_TIMEOUT_S", "0.15")
-	t.Setenv("AI_FILTER_HEARTBEAT_S", "0")
+	t.Setenv("CTX_FILTER_TIMEOUT_S", "0.15")
+	t.Setenv("CTX_FILTER_HEARTBEAT_S", "0")
 	t.Setenv("DEEPSEEK_BASE_URL", "https://deepseek.test")
 	t.Setenv("OPENAI_BASE_URL", "https://openai.test")
 
@@ -694,8 +694,8 @@ func TestRecordStatsSilencesPermissionErrors(t *testing.T) {
 		_ = os.Chmod(roCfg, 0o700)
 		_ = os.Chmod(roSpool, 0o700)
 	})
-	t.Setenv("AI_FILTER_CONFIG_DIR", roCfg)
-	t.Setenv("AI_FILTER_SPOOL_DIR", roSpool)
+	t.Setenv("CTX_FILTER_CONFIG_DIR", roCfg)
+	t.Setenv("CTX_FILTER_SPOOL_DIR", roSpool)
 
 	var stderr bytes.Buffer
 	RecordLocalStats("map", 400, 120, 0.01, "map-local", "/tmp/ws", &stderr)
@@ -760,7 +760,7 @@ func TestOpenAIFlexServiceTierAndFallback(t *testing.T) {
 		seenServiceTiers = nil
 	}
 
-	// 0. Unset AI_OPENAI_SERVICE_TIER defaults to "default" ("FLAT")
+	// 0. Unset CTX_OPENAI_SERVICE_TIER defaults to "default" ("FLAT")
 	if tier := ResolveOpenAIServiceTier(); tier != "default" {
 		t.Fatalf("expected default service tier 'default', got %q", tier)
 	}
@@ -768,8 +768,8 @@ func TestOpenAIFlexServiceTierAndFallback(t *testing.T) {
 		t.Fatalf("expected default badge FLAT, got %q", lbl)
 	}
 
-	// 1. With AI_OPENAI_SERVICE_TIER=flex: sends service_tier="flex", echoes "flex" -> 50% cost, Tier="flex/none", badge="FLEX (50%)"
-	t.Setenv("AI_OPENAI_SERVICE_TIER", "flex")
+	// 1. With CTX_OPENAI_SERVICE_TIER=flex: sends service_tier="flex", echoes "flex" -> 50% cost, Tier="flex/none", badge="FLEX (50%)"
+	t.Setenv("CTX_OPENAI_SERVICE_TIER", "flex")
 	if lbl := OpenAIBadgeLabel(); lbl != "FLEX (50%)" {
 		t.Fatalf("expected badge FLEX (50%%), got %q", lbl)
 	}
@@ -882,23 +882,23 @@ func TestOpenAIFlexServiceTierAndFallback(t *testing.T) {
 	}
 	ClearQuotaCooldown("openai")
 
-	// 6. AI_OPENAI_FLEX_FALLBACK=0 prevents fallback on flex_unavailable
-	t.Setenv("AI_OPENAI_FLEX_FALLBACK", "0")
+	// 6. CTX_OPENAI_FLEX_FALLBACK=0 prevents fallback on flex_unavailable
+	t.Setenv("CTX_OPENAI_FLEX_FALLBACK", "0")
 	resetReqLog()
 	handler = func(r *http.Request, body map[string]any) (*http.Response, error) {
 		return makeJSONResponse(http.StatusTooManyRequests, `{"error":{"code":"flex_unavailable","message":"Resource unavailable"}}`), nil
 	}
 	if _, err = CallOpenAI(context.Background(), "hello", 0, "run"); err == nil {
-		t.Fatal("expected error when AI_OPENAI_FLEX_FALLBACK=0")
+		t.Fatal("expected error when CTX_OPENAI_FLEX_FALLBACK=0")
 	}
 	if calls.Load() != 1 {
 		t.Fatalf("expected 1 call when flex fallback disabled, got %d", calls.Load())
 	}
-	t.Setenv("AI_OPENAI_FLEX_FALLBACK", "")
+	t.Setenv("CTX_OPENAI_FLEX_FALLBACK", "")
 
-	// 7. AI_OPENAI_SERVICE_TIER=standard/default/off omits service_tier, 1.0x cost, Tier="std/none", badge="FLAT"
+	// 7. CTX_OPENAI_SERVICE_TIER=standard/default/off omits service_tier, 1.0x cost, Tier="std/none", badge="FLAT"
 	for _, tierVal := range []string{"standard", "default", "off"} {
-		t.Setenv("AI_OPENAI_SERVICE_TIER", tierVal)
+		t.Setenv("CTX_OPENAI_SERVICE_TIER", tierVal)
 		if lbl := OpenAIBadgeLabel(); lbl != "FLAT" {
 			t.Fatalf("tier=%q: expected badge FLAT, got %q", tierVal, lbl)
 		}
@@ -929,7 +929,7 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 	t.Setenv("DEEPSEEK_API_KEY", "ds-test-key")
 	t.Setenv("OPENAI_BASE_URL", "https://openai.test")
 	t.Setenv("DEEPSEEK_BASE_URL", "https://deepseek.test")
-	t.Setenv("AI_FILTER_HEARTBEAT_S", "0")
+	t.Setenv("CTX_FILTER_HEARTBEAT_S", "0")
 
 	assertCostClose := func(got, want float64) {
 		t.Helper()
@@ -978,7 +978,7 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 		}`), nil
 	}
 	var stderr bytes.Buffer
-	// 1a. Default (DefaultBackend="openai", unset AI_OPENAI_SERVICE_TIER, allowFallback=true) -> Luna Standard primary, 100% cost, 0 deepseek calls
+	// 1a. Default (DefaultBackend="openai", unset CTX_OPENAI_SERVICE_TIER, allowFallback=true) -> Luna Standard primary, 100% cost, 0 deepseek calls
 	resetLog()
 	res, reason := InvokeWithFallback(context.Background(), DefaultBackend, true, "hello", 0, "run", &stderr)
 	if res == nil || reason != "" {
@@ -1068,7 +1068,7 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 	assertCostClose(res.CostUSD, 0.132)
 
 	// 3. Flex timeout -> falls back to Luna Standard, 100% cost
-	t.Setenv("AI_FILTER_TIMEOUT_S", "0.15")
+	t.Setenv("CTX_FILTER_TIMEOUT_S", "0.15")
 	resetLog()
 	stderr.Reset()
 	oaHandler = func(r *http.Request, body map[string]any) (*http.Response, error) {
@@ -1090,7 +1090,7 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 		t.Fatalf("unexpected timeout fallback result: oa=%d ds=%d res=%+v", oaCalls.Load(), dsCalls.Load(), res)
 	}
 	assertCostClose(res.CostUSD, 0.132)
-	t.Setenv("AI_FILTER_TIMEOUT_S", "")
+	t.Setenv("CTX_FILTER_TIMEOUT_S", "")
 
 	// 4. Flex quota errors (429 insufficient_quota & 402) do NOT retry Luna Standard and record cooldown
 	for _, tc := range []struct {
@@ -1274,7 +1274,7 @@ func TestDiffModePassthroughAndResponseCache(t *testing.T) {
 	setupIsolatedFilterEnv(t)
 	t.Setenv("OPENAI_API_KEY", "oa-test-key")
 	t.Setenv("OPENAI_BASE_URL", "https://openai.test")
-	t.Setenv("AI_FILTER_HEARTBEAT_S", "0")
+	t.Setenv("CTX_FILTER_HEARTBEAT_S", "0")
 
 	if got := ResolveOpenAIEffort("read"); got != "none" {
 		t.Fatalf("expected read effort 'none', got %q", got)
@@ -1301,7 +1301,7 @@ func TestDiffModePassthroughAndResponseCache(t *testing.T) {
 	// 1. Small diff via RunCLI takes pass-direct with 0 HTTP calls
 	smallDiff := "diff --git a/a.go b/a.go\n--- a/a.go\n+++ b/a.go\n@@ -1 +1 @@\n-old\n+new\n"
 	var out, errBuf bytes.Buffer
-	code := RunCLI([]string{"ai-filter", "diff"}, strings.NewReader(smallDiff), false, &out, false, &errBuf, nil)
+	code := RunCLI([]string{"ctx", "diff"}, strings.NewReader(smallDiff), false, &out, false, &errBuf, nil)
 	if code != 0 || oaCalls.Load() != 0 || out.String() != smallDiff {
 		t.Fatalf("expected small diff passthrough with 0 HTTP calls, code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
 	}
@@ -1320,14 +1320,14 @@ func TestDiffModePassthroughAndResponseCache(t *testing.T) {
 
 	out.Reset()
 	errBuf.Reset()
-	code = RunCLI([]string{"ai-filter", "read", "-q", "Was macht big.go?", bigGo}, strings.NewReader(""), true, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "read", "-q", "Was macht big.go?", bigGo}, strings.NewReader(""), true, &out, false, &errBuf, nil)
 	if code != 0 || oaCalls.Load() != 1 || !strings.Contains(out.String(), "Antwort #1") {
 		t.Fatalf("expected 1st read to call API once, code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
 	}
 
 	out.Reset()
 	errBuf.Reset()
-	code = RunCLI([]string{"ai-filter", "read", "-q", "Was macht big.go?", bigGo}, strings.NewReader(""), true, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "read", "-q", "Was macht big.go?", bigGo}, strings.NewReader(""), true, &out, false, &errBuf, nil)
 	if code != 0 || oaCalls.Load() != 1 || !strings.Contains(out.String(), "Antwort #1") || !strings.Contains(out.String(), "cache-hit") {
 		t.Fatalf("expected 2nd identical read to hit cache (0 extra HTTP calls), code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
 	}
@@ -1347,18 +1347,18 @@ func TestDiffModePassthroughAndResponseCache(t *testing.T) {
 	// 3. Different -q question misses cache -> 2nd API call
 	out.Reset()
 	errBuf.Reset()
-	code = RunCLI([]string{"ai-filter", "read", "-q", "Wie viele Funktionen?", bigGo}, strings.NewReader(""), true, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "read", "-q", "Wie viele Funktionen?", bigGo}, strings.NewReader(""), true, &out, false, &errBuf, nil)
 	if code != 0 || oaCalls.Load() != 2 || !strings.Contains(out.String(), "Antwort #2") {
 		t.Fatalf("expected different -q to miss cache, code=%d oa=%d out=%q", code, oaCalls.Load(), out.String())
 	}
 
-	// 4. AI_FILTER_CACHE=0 bypasses cache -> 3rd API call
-	t.Setenv("AI_FILTER_CACHE", "0")
+	// 4. CTX_FILTER_CACHE=0 bypasses cache -> 3rd API call
+	t.Setenv("CTX_FILTER_CACHE", "0")
 	out.Reset()
 	errBuf.Reset()
-	code = RunCLI([]string{"ai-filter", "read", "-q", "Was macht big.go?", bigGo}, strings.NewReader(""), true, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "read", "-q", "Was macht big.go?", bigGo}, strings.NewReader(""), true, &out, false, &errBuf, nil)
 	if code != 0 || oaCalls.Load() != 3 || !strings.Contains(out.String(), "Antwort #3") {
-		t.Fatalf("expected AI_FILTER_CACHE=0 to bypass cache, code=%d oa=%d out=%q", code, oaCalls.Load(), out.String())
+		t.Fatalf("expected CTX_FILTER_CACHE=0 to bypass cache, code=%d oa=%d out=%q", code, oaCalls.Load(), out.String())
 	}
 }
 
@@ -1366,7 +1366,7 @@ func TestTeeRawLogArchivingRedactionAndRingbuffer(t *testing.T) {
 	_, stateDir, _ := setupIsolatedFilterEnv(t)
 	t.Setenv("OPENAI_API_KEY", "oa-test-key")
 	t.Setenv("OPENAI_BASE_URL", "https://openai.test")
-	t.Setenv("AI_FILTER_HEARTBEAT_S", "0")
+	t.Setenv("CTX_FILTER_HEARTBEAT_S", "0")
 
 	extractTeePath := func(outStr string) string {
 		for _, ln := range strings.Split(outStr, "\n") {
@@ -1380,7 +1380,7 @@ func TestTeeRawLogArchivingRedactionAndRingbuffer(t *testing.T) {
 	// 1. Failed `run` compressed via pass-strip archives redacted raw log & emits [Roh-Log: <path>]
 	var out, errBuf bytes.Buffer
 	script := `i=1; while [ $i -le 140 ]; do echo "[$i/140] Building C object file_${i}.c.obj"; i=$((i+1)); done; echo "\033[31msrc/main.c:42: error: fail with sk-testsecret12345678901234567890 and ghp_abcdefghijklmnopqrstuvwx\033[0m"; exit 2`
-	code := RunCLI([]string{"ai-filter", "run", "sh", "-c", script}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code := RunCLI([]string{"ctx", "run", "sh", "-c", script}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 2 {
 		t.Fatalf("expected exit 2, got %d (out=%q err=%q)", code, out.String(), errBuf.String())
 	}
@@ -1421,7 +1421,7 @@ func TestTeeRawLogArchivingRedactionAndRingbuffer(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	llmScript := `i=1; while [ $i -le 130 ]; do echo "unique diagnostic line number $i for llm"; i=$((i+1)); done; echo "fatal crash at line 99"; exit 3`
-	code = RunCLI([]string{"ai-filter", "run", "sh", "-c", llmScript}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "run", "sh", "-c", llmScript}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 3 {
 		t.Fatalf("expected exit 3, got %d", code)
 	}
@@ -1433,7 +1433,7 @@ func TestTeeRawLogArchivingRedactionAndRingbuffer(t *testing.T) {
 	beforeFiles, _ := os.ReadDir(filepath.Join(stateDir, "tee"))
 	out.Reset()
 	errBuf.Reset()
-	code = RunCLI([]string{"ai-filter", "run", "sh", "-c", "echo short fail; exit 4"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "run", "sh", "-c", "echo short fail; exit 4"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 4 || extractTeePath(out.String()) != "" {
 		t.Fatalf("expected short pass-direct run NOT to emit tee, code=%d out=%q", code, out.String())
 	}
@@ -1454,7 +1454,7 @@ func TestTeeRawLogArchivingRedactionAndRingbuffer(t *testing.T) {
 
 	out.Reset()
 	errBuf.Reset()
-	code = RunCLI([]string{"ai-filter", "log"}, strings.NewReader(bigLog.String()), false, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "log"}, strings.NewReader(bigLog.String()), false, &out, false, &errBuf, nil)
 	if code != 0 {
 		t.Fatalf("expected piped log exit 0, got %d (err=%q)", code, errBuf.String())
 	}
@@ -1469,13 +1469,13 @@ func TestTeeRawLogArchivingRedactionAndRingbuffer(t *testing.T) {
 	}
 	out.Reset()
 	errBuf.Reset()
-	code = RunCLI([]string{"ai-filter", "log", logFile}, strings.NewReader(""), true, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "log", logFile}, strings.NewReader(""), true, &out, false, &errBuf, nil)
 	if code != 0 || extractTeePath(out.String()) != "" {
 		t.Fatalf("expected file-based log NOT to create duplicate tee, code=%d out=%q", code, out.String())
 	}
 
-	// 5. Ringbuffer pruning with AI_FILTER_TEE_MAX_FILES=3
-	t.Setenv("AI_FILTER_TEE_MAX_FILES", "3")
+	// 5. Ringbuffer pruning with CTX_FILTER_TEE_MAX_FILES=3
+	t.Setenv("CTX_FILTER_TEE_MAX_FILES", "3")
 	for i := 0; i < 5; i++ {
 		if p := SaveTeeRawLog(fmt.Sprintf("ring_%d", i), []byte(fmt.Sprintf("log payload %d\n", i))); p == "" {
 			t.Fatalf("expected SaveTeeRawLog #%d to succeed", i)
@@ -1495,10 +1495,10 @@ func TestTeeRawLogArchivingRedactionAndRingbuffer(t *testing.T) {
 		t.Fatalf("expected ringbuffer pruned to 3 .log files, got %d", logCount)
 	}
 
-	// 6. AI_FILTER_TEE=0 disables archiving completely
-	t.Setenv("AI_FILTER_TEE", "0")
+	// 6. CTX_FILTER_TEE=0 disables archiving completely
+	t.Setenv("CTX_FILTER_TEE", "0")
 	if p := SaveTeeRawLog("disabled", []byte("should not save\n")); p != "" {
-		t.Fatalf("expected AI_FILTER_TEE=0 to disable archiving, got %q", p)
+		t.Fatalf("expected CTX_FILTER_TEE=0 to disable archiving, got %q", p)
 	}
 }
 
@@ -1506,7 +1506,7 @@ func TestCmdSlugAndStatsAudit(t *testing.T) {
 	_, stateDir, _ := setupIsolatedFilterEnv(t)
 	t.Setenv("OPENAI_API_KEY", "oa-test-key")
 	t.Setenv("OPENAI_BASE_URL", "https://openai.test")
-	t.Setenv("AI_FILTER_HEARTBEAT_S", "0")
+	t.Setenv("CTX_FILTER_HEARTBEAT_S", "0")
 
 	prevTransport := httpTransport
 	httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -1520,7 +1520,7 @@ func TestCmdSlugAndStatsAudit(t *testing.T) {
 
 	// 1. `run` records cmd_slug for pass-direct, pass-strip, and cloud LLM calls
 	var out, errBuf bytes.Buffer
-	code := RunCLI([]string{"ai-filter", "run", "echo", "hello-slug"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code := RunCLI([]string{"ctx", "run", "echo", "hello-slug"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 0 {
 		t.Fatalf("expected pass-direct run exit 0, got %d (err=%q)", code, errBuf.String())
 	}
@@ -1528,7 +1528,7 @@ func TestCmdSlugAndStatsAudit(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	stripScript := `i=1; while [ $i -le 130 ]; do echo "unique slug log line $i"; i=$((i+1)); done`
-	code = RunCLI([]string{"ai-filter", "run", "sh", "-c", stripScript}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "run", "sh", "-c", stripScript}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 0 {
 		t.Fatalf("expected pass-strip run exit 0, got %d (err=%q)", code, errBuf.String())
 	}
@@ -1543,7 +1543,7 @@ func TestCmdSlugAndStatsAudit(t *testing.T) {
 
 	out.Reset()
 	errBuf.Reset()
-	code = RunCLI([]string{"ai-filter", "run", "sh", "-c", llmScript}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "run", "sh", "-c", llmScript}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 0 {
 		t.Fatalf("expected llm run exit 0, got %d (err=%q)", code, errBuf.String())
 	}
@@ -1620,17 +1620,17 @@ func TestCmdSlugAndStatsAudit(t *testing.T) {
 	synthLocal := []RawEntry{
 		{
 			TS: ts5, Date: todayStr, CWD: "/tmp/ws-beta", Mode: "run", CmdSlug: "pytest",
-			Backend: "ai-filter (local-cache)", Tier: &cacheTier, ElapsedS: 0.01,
+			Backend: "ctx (local-cache)", Tier: &cacheTier, ElapsedS: 0.01,
 			RawTokens: 8000, FilteredTokens: 400, IsLocal: true, CostUSD: 0.0,
 		},
 		{
 			TS: ts5, Date: todayStr, CWD: "/tmp/ws-alpha", Mode: "run", CmdSlug: "go_test",
-			Backend: "ai-filter (local)", Tier: &stripTier, ElapsedS: 0.2,
+			Backend: "ctx (local)", Tier: &stripTier, ElapsedS: 0.2,
 			RawTokens: 5000, FilteredTokens: 300, IsLocal: true, CostUSD: 0.0,
 		},
 		{
 			TS: ts5, Date: todayStr, CWD: "/tmp/ws-alpha", Mode: "run", CmdSlug: "echo",
-			Backend: "ai-filter (local)", Tier: &directTier, ElapsedS: 0.05,
+			Backend: "ctx (local)", Tier: &directTier, ElapsedS: 0.05,
 			RawTokens: 100, FilteredTokens: 100, IsLocal: true, CostUSD: 0.0,
 		},
 	}
@@ -1654,7 +1654,7 @@ func TestCmdSlugAndStatsAudit(t *testing.T) {
 
 	out.Reset()
 	errBuf.Reset()
-	code = RunCLI([]string{"ai-filter", "stats", "--audit", "--days", "7", "--json"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "stats", "--audit", "--days", "7", "--json"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 0 {
 		t.Fatalf("expected stats --audit --json exit 0, got %d (err=%q)", code, errBuf.String())
 	}
@@ -1697,14 +1697,14 @@ func TestCmdSlugAndStatsAudit(t *testing.T) {
 	// 3. Text output and invalid --days handling
 	out.Reset()
 	errBuf.Reset()
-	code = RunCLI([]string{"ai-filter", "stats", "--audit", "--no-color"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
-	if code != 0 || !strings.Contains(out.String(), "run:idf-docker_sh") || !strings.Contains(out.String(), "ai-filter Audit") {
+	code = RunCLI([]string{"ctx", "stats", "--audit", "--no-color"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 0 || !strings.Contains(out.String(), "run:idf-docker_sh") || !strings.Contains(out.String(), "ctx-filter Audit") {
 		t.Fatalf("unexpected audit text output: code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 
 	out.Reset()
 	errBuf.Reset()
-	code = RunCLI([]string{"ai-filter", "stats", "--audit", "--days", "0"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "stats", "--audit", "--days", "0"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 2 {
 		t.Fatalf("expected exit 2 for --days 0, got %d", code)
 	}
@@ -1714,7 +1714,7 @@ func TestRepairLockSubcommand(t *testing.T) {
 	setupIsolatedFilterEnv(t)
 
 	var out, errBuf bytes.Buffer
-	code := RunCLI([]string{"ai-filter", "repair-lock", "status"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code := RunCLI([]string{"ctx", "repair-lock", "status"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 0 {
 		t.Fatalf("repair-lock status exit %d (err=%q)", code, errBuf.String())
 	}
@@ -1726,7 +1726,7 @@ func TestRepairLockSubcommand(t *testing.T) {
 	// Acquire lock
 	out.Reset()
 	errBuf.Reset()
-	code = RunCLI([]string{"ai-filter", "repair-lock", "acquire", "--owner", "sess-1", "--reason", "parse bug"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "repair-lock", "acquire", "--owner", "sess-1", "--reason", "parse bug"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 0 {
 		t.Fatalf("repair-lock acquire exit %d (err=%q)", code, errBuf.String())
 	}
@@ -1740,56 +1740,56 @@ func TestRepairLockSubcommand(t *testing.T) {
 
 	// Second acquire sees locked (exit 10)
 	out.Reset()
-	code = RunCLI([]string{"ai-filter", "repair-lock", "acquire", "--owner", "sess-2", "--reason", "other"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "repair-lock", "acquire", "--owner", "sess-2", "--reason", "other"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 10 {
 		t.Fatalf("expected exit 10 when locked, got %d (%s)", code, out.String())
 	}
 
 	// Heartbeat extends TTL
 	out.Reset()
-	code = RunCLI([]string{"ai-filter", "repair-lock", "heartbeat", "--token", acq.Token, "--ttl", "120"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "repair-lock", "heartbeat", "--token", acq.Token, "--ttl", "120"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 0 || !strings.Contains(out.String(), `"extended"`) {
 		t.Fatalf("heartbeat failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 
 	// Release unfixable triggers negative cache (exit 11 on next acquire)
 	out.Reset()
-	code = RunCLI([]string{"ai-filter", "repair-lock", "release", "--token", acq.Token, "--status", "unfixable", "--summary", "http_402"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "repair-lock", "release", "--token", acq.Token, "--status", "unfixable", "--summary", "http_402"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 0 || !strings.Contains(out.String(), `"released"`) {
 		t.Fatalf("release unfixable failed: code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 
 	out.Reset()
-	code = RunCLI([]string{"ai-filter", "repair-lock", "acquire", "--owner", "sess-2", "--reason", "retry"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "repair-lock", "acquire", "--owner", "sess-2", "--reason", "retry"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 11 || !strings.Contains(out.String(), `"cached_unfixable"`) {
 		t.Fatalf("expected exit 11 cached_unfixable, got code=%d out=%q", code, out.String())
 	}
 
 	// Status reflects unfixable_cache_active = true, then clear-cache resets it
 	out.Reset()
-	code = RunCLI([]string{"ai-filter", "repair-lock", "status"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "repair-lock", "status"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 0 || json.Unmarshal(out.Bytes(), &st) != nil || !st.UnfixableCacheActive {
 		t.Fatalf("expected unfixable_cache_active=true, got %+v", st)
 	}
 	out.Reset()
-	code = RunCLI([]string{"ai-filter", "repair-lock", "clear-cache"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "repair-lock", "clear-cache"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 0 || !strings.Contains(out.String(), `"cleared"`) {
 		t.Fatalf("clear-cache failed: code=%d out=%q", code, out.String())
 	}
 
 	// Re-acquire and release as fixed -> wait sees fixed (exit 0)
 	out.Reset()
-	code = RunCLI([]string{"ai-filter", "repair-lock", "acquire", "--owner", "sess-1", "--reason", "bug"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "repair-lock", "acquire", "--owner", "sess-1", "--reason", "bug"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 0 || json.Unmarshal(out.Bytes(), &acq) != nil {
 		t.Fatalf("re-acquire failed: code=%d out=%q", code, out.String())
 	}
 	out.Reset()
-	code = RunCLI([]string{"ai-filter", "repair-lock", "release", "--token", acq.Token, "--status", "fixed", "--summary", "patched"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "repair-lock", "release", "--token", acq.Token, "--status", "fixed", "--summary", "patched"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 0 {
 		t.Fatalf("release fixed failed: code=%d", code)
 	}
 	out.Reset()
-	code = RunCLI([]string{"ai-filter", "repair-lock", "wait", "--timeout", "1"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	code = RunCLI([]string{"ctx", "repair-lock", "wait", "--timeout", "1"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 0 || !strings.Contains(out.String(), `"fixed"`) {
 		t.Fatalf("wait expected fixed exit 0, got code=%d out=%q", code, out.String())
 	}
@@ -1832,54 +1832,55 @@ func TestAgentUsageAudit(t *testing.T) {
 		t.Fatal(err)
 	}
 	sess1Lines := []string{
-		// Good ai-filter run --backend flex
+		// Good ctx run --backend flex
 		makeLine(map[string]any{
 			"type": "PLANNER_RESPONSE",
 			"tool_calls": []map[string]any{
-				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/Users/user/.local/bin/ai-filter --backend flex run pytest -q")}},
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/Users/user/.local/bin/ctx --backend flex run pytest -q")}},
 			},
 		}),
 		// Emitted tee log #1
 		makeLine(map[string]any{
 			"type":    "GENERIC",
-			"content": "[Roh-Log: /Users/user/.local/state/ai-filter/tee/1-pytest_q.log]",
+			"content": "[Roh-Log: /Users/user/.local/state/ctx-filter/tee/1-pytest_q.log]",
 		}),
 		// Agent reads tee log #1 -> counts tee_opened_by_agent
 		makeLine(map[string]any{
 			"type": "PLANNER_RESPONSE",
 			"tool_calls": []map[string]any{
-				{"name": "read_file", "args": map[string]any{"Path": quoteArg("/Users/user/.local/state/ai-filter/tee/1-pytest_q.log")}},
+				{"name": "read_file", "args": map[string]any{"Path": quoteArg("/Users/user/.local/state/ctx-filter/tee/1-pytest_q.log")}},
 			},
 		}),
 		// Another run with tee log #2, NOT read -> then re-run quickly -> counts tee_ignored_reruns
 		makeLine(map[string]any{
 			"type": "PLANNER_RESPONSE",
 			"tool_calls": []map[string]any{
-				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/Users/user/.local/bin/ai-filter run ./scripts/run-mock-tests.sh")}},
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/Users/user/.local/bin/ctx run ./scripts/run-mock-tests.sh")}},
 			},
 		}),
 		makeLine(map[string]any{
 			"type":    "GENERIC",
-			"content": "[Roh-Log: /Users/user/.local/state/ai-filter/tee/2-run-mock-tests_sh.log]",
+			"content": "[Roh-Log: /Users/user/.local/state/ctx-filter/tee/2-run-mock-tests_sh.log]",
 		}),
 		makeLine(map[string]any{
 			"type": "PLANNER_RESPONSE",
 			"tool_calls": []map[string]any{
-				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/Users/user/.local/bin/ai-filter run ./scripts/run-mock-tests.sh")}},
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/Users/user/.local/bin/ctx run ./scripts/run-mock-tests.sh")}},
 			},
 		}),
-		// Legacy agy-filter + redundant --backend openai
+		// Legacy agy-filter + ai-filter + redundant --backend openai
 		makeLine(map[string]any{
 			"type": "PLANNER_RESPONSE",
 			"tool_calls": []map[string]any{
 				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/Users/user/.local/bin/agy-filter --backend openai diff")}},
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/Users/user/.local/bin/ai-filter stats --json")}},
 			},
 		}),
 		// Hook-guard violation (wrapping git push)
 		makeLine(map[string]any{
 			"type": "PLANNER_RESPONSE",
 			"tool_calls": []map[string]any{
-				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/Users/user/.local/bin/ai-filter run git push origin main")}},
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/Users/user/.local/bin/ctx run git push origin main")}},
 			},
 		}),
 		// Unwrapped heavy commands
@@ -1890,11 +1891,11 @@ func TestAgentUsageAudit(t *testing.T) {
 				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("pytest -q tests/")}},
 			},
 		}),
-		// Self-repo Go test in ai-filter MUST be excluded from unwrapped_heavy_commands
+		// Self-repo Go test in ctx-filter MUST be excluded from unwrapped_heavy_commands
 		makeLine(map[string]any{
 			"type": "PLANNER_RESPONSE",
 			"tool_calls": []map[string]any{
-				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("go test -C /Users/user/Projects/ai-filter -v ./...")}},
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("go test -C /Users/user/Projects/ctx-filter -v ./...")}},
 			},
 		}),
 		// Large read_file on .log (>200 lines), large code read_file (>300 lines), and excluded SKILL.md (>300 lines)
@@ -1932,14 +1933,14 @@ func TestAgentUsageAudit(t *testing.T) {
 	if au.SessionsScanned != 1 || au.SessionsUsingFilter != 1 {
 		t.Fatalf("expected 1 scanned & 1 using filter, got scanned=%d using=%d", au.SessionsScanned, au.SessionsUsingFilter)
 	}
-	if au.FilterInvocations != 4 || au.FlexInvocations != 1 || au.LegacyNameCalls != 1 || au.RedundantBackendFlags != 1 {
+	if au.FilterInvocations != 4 || au.FlexInvocations != 1 || au.LegacyNameCalls != 2 || au.RedundantBackendFlags != 1 {
 		t.Fatalf("unexpected filter counts: %+v", au)
 	}
 	if au.HookGuardViolations != 1 {
 		t.Fatalf("expected 1 hook guard violation, got %d", au.HookGuardViolations)
 	}
 	if au.UnwrappedHeavyCommands != 2 {
-		t.Fatalf("expected 2 unwrapped heavy commands (gh run view + pytest, excluding ai-filter self-test), got %d (%+v)", au.UnwrappedHeavyCommands, au.UnwrappedHeavyPatterns)
+		t.Fatalf("expected 2 unwrapped heavy commands (gh run view + pytest, excluding ctx-filter self-test), got %d (%+v)", au.UnwrappedHeavyCommands, au.UnwrappedHeavyPatterns)
 	}
 	if au.LargeReadFileCalls != 2 {
 		t.Fatalf("expected 2 large read_file calls (excluding SKILL.md), got %d (%+v)", au.LargeReadFileCalls, au.LargeReadCategories)

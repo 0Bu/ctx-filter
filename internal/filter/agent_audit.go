@@ -234,18 +234,18 @@ func detectFilterModeFromTokens(toks []string) (mode string, hasFlex bool, hasRe
 	return "tui", hasFlex, hasRedundantOpenAI, nil
 }
 
-func isSelfAiFilterCommand(cmd string) bool {
-	if strings.Contains(cmd, "Projects/ai-filter") {
+func isSelfCtxFilterCommand(cmd string) bool {
+	if strings.Contains(cmd, "Projects/ctx-filter") || strings.Contains(cmd, "Projects/ai-filter") {
 		return true
 	}
-	if strings.Contains(cmd, "./cmd/ai-filter") || strings.Contains(cmd, "./internal/filter") {
+	if strings.Contains(cmd, "./cmd/ctx") || strings.Contains(cmd, "./cmd/ai-filter") || strings.Contains(cmd, "./internal/filter") {
 		return true
 	}
 	return false
 }
 
 func detectUnwrappedHeavyPattern(seg string) string {
-	if seg == "" || isSelfAiFilterCommand(seg) {
+	if seg == "" || isSelfCtxFilterCommand(seg) {
 		return ""
 	}
 	if reHookGuarded.MatchString(seg) {
@@ -284,10 +284,10 @@ func classifyReadFileCategory(path string) (excluded bool, category string, isLo
 func buildCoachingSignals(a AgentUsageAudit) []string {
 	var sigs []string
 	if a.LegacyNameCalls > 0 {
-		sigs = append(sigs, fmt.Sprintf("%d Alt-Namen-Aufruf(e) (z. B. agy-filter/openai-filter) in 24h — überall nur noch ~/.local/bin/ai-filter verwenden.", a.LegacyNameCalls))
+		sigs = append(sigs, fmt.Sprintf("%d Alt-Namen-Aufruf(e) (z. B. ai-filter/agy-filter/openai-filter) in 24h — überall nur noch ~/.local/bin/ctx verwenden.", a.LegacyNameCalls))
 	}
 	if a.HookGuardViolations > 0 {
-		sigs = append(sigs, fmt.Sprintf("%d Hook-Guard-Verstöß(e) (ai-filter run um espsecure/gh pr/git push) — AGENTS.md Ausnahmepflicht betonen.", a.HookGuardViolations))
+		sigs = append(sigs, fmt.Sprintf("%d Hook-Guard-Verstöß(e) (ctx run um espsecure/gh pr/git push) — AGENTS.md Ausnahmepflicht betonen.", a.HookGuardViolations))
 	}
 	if a.UnwrappedHeavyCommands > 0 {
 		var top []string
@@ -297,13 +297,13 @@ func buildCoachingSignals(a AgentUsageAudit) []string {
 			}
 			top = append(top, fmt.Sprintf("%s (%d×)", p.Pattern, p.Count))
 		}
-		sigs = append(sigs, fmt.Sprintf("%d schwere Kommandos ohne ai-filter run (%s) — AGENTS.md Abschnitt 1 schärfer formulieren.", a.UnwrappedHeavyCommands, strings.Join(top, ", ")))
+		sigs = append(sigs, fmt.Sprintf("%d schwere Kommandos ohne ctx run (%s) — AGENTS.md Abschnitt 1 schärfer formulieren.", a.UnwrappedHeavyCommands, strings.Join(top, ", ")))
 	}
 	if a.TeeIgnoredReruns > 0 || (a.TeeEmitted >= 2 && a.TeeOpenedByAgent == 0) {
 		sigs = append(sigs, fmt.Sprintf("[Roh-Log: <pfad>] nur %d/%d× geöffnet (%d ignorierte Re-Runs) — AGENTS.md tee-Regel noch stärker hervorheben.", a.TeeOpenedByAgent, a.TeeEmitted, a.TeeIgnoredReruns))
 	}
 	if a.LargeReadFileCalls >= 3 {
-		sigs = append(sigs, fmt.Sprintf("%d große read_file-Aufrufe (>200/300 Zeilen) — ai-filter read / map aus AGENTS.md Abschnitt 2 stärker nutzen.", a.LargeReadFileCalls))
+		sigs = append(sigs, fmt.Sprintf("%d große read_file-Aufrufe (>200/300 Zeilen) — ctx read / map aus AGENTS.md Abschnitt 2 stärker nutzen.", a.LargeReadFileCalls))
 	}
 	if a.RedundantBackendFlags > 0 {
 		sigs = append(sigs, fmt.Sprintf("%d redundante --backend openai/luna Flags — Standard-Backend ist bereits gpt-6-luna.", a.RedundantBackendFlags))
@@ -431,7 +431,7 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 							continue
 						}
 						bin := filepath.Base(toks[0])
-						if bin == "ai-filter" || bin == "agy-filter" || bin == "agy-openai" || bin == "agy-deepseek" || bin == "openai-filter" {
+						if bin == "ctx" || bin == "ai-filter" || bin == "agy-filter" || bin == "agy-openai" || bin == "agy-deepseek" || bin == "openai-filter" {
 							m, _, _, _ := detectFilterModeFromTokens(toks)
 							if m == "log" || m == "ask" {
 								hasFilterPipe = true
@@ -446,7 +446,7 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 						}
 						bin := filepath.Base(toks[0])
 						switch bin {
-						case "ai-filter":
+						case "ctx":
 							wrappedSegment = true
 							sessionUsedFilter = true
 							out.FilterInvocations++
@@ -475,7 +475,7 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 									}
 								}
 							}
-						case "agy-filter", "agy-openai", "agy-deepseek", "openai-filter":
+						case "ai-filter", "agy-filter", "agy-openai", "agy-deepseek", "openai-filter":
 							wrappedSegment = true
 							sessionUsedFilter = true
 							out.LegacyNameCalls++
@@ -487,6 +487,9 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 							}
 							if hasRedundantOA {
 								out.RedundantBackendFlags++
+							}
+							if mode == "repair-lock" {
+								out.RepairLockCalls++
 							}
 							if mode == "run" {
 								if len(wrappedArgs) > 0 && IsHookGuardedCommand(wrappedArgs) {
@@ -587,7 +590,9 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 					}
 				}
 
-				if strings.Contains(rec.Content, "[ai-filter: FILTER_FAILED") ||
+				if strings.Contains(rec.Content, "[ctx: FILTER_FAILED") ||
+					strings.Contains(rec.Content, "[ctx] FILTER NICHT VERFÜGBAR") ||
+					strings.Contains(rec.Content, "[ai-filter: FILTER_FAILED") ||
 					strings.Contains(rec.Content, "[ai-filter] FILTER NICHT VERFÜGBAR") ||
 					strings.Contains(rec.Content, "[agy-filter] FILTER NICHT VERFÜGBAR") ||
 					strings.Contains(rec.Content, "Terminal-stdin (PTY) ohne Datei") {

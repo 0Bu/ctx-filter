@@ -15,7 +15,7 @@ import (
 	"syscall"
 	"time"
 
-	"ai-filter/internal/data"
+	"ctx-filter/internal/data"
 )
 
 type lockedCountBuffer struct {
@@ -95,12 +95,12 @@ func isValidBackend(b string) bool {
 // ParseGlobalOptions extracts global backend/fallback flags before and (for non-run modes) after the subcommand.
 func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
 	defaultBackend := DefaultBackend
-	envBackend := strings.ToLower(getEnvTrim("AI_FILTER_BACKEND"))
+	envBackend := strings.ToLower(getEnvTrim("CTX_FILTER_BACKEND"))
 	if isValidBackend(envBackend) {
 		defaultBackend = envBackend
 	}
 
-	allowFallback := getEnvTrim("AI_FILTER_FALLBACK") != "0"
+	allowFallback := getEnvTrim("CTX_FILTER_FALLBACK") != "0"
 
 	var args []string
 	if len(argv) > 1 {
@@ -342,7 +342,7 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 		if hasFlag(rest, "--audit") {
 		days, err := parseStatsDays(rest, 7)
 		if err != nil {
-			fmt.Fprintf(stderr, "[ai-filter] %v\n", err)
+			fmt.Fprintf(stderr, "[ctx] %v\n", err)
 			return 2
 		}
 		rep := BuildAuditReport(days)
@@ -365,7 +365,7 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 			if res.Error != nil {
 				errMsg = *res.Error
 			}
-			fmt.Fprintf(stderr, "[ai-filter] Spool-Drain unvollständig (%d offen): %s\n", res.SpoolPending, errMsg)
+			fmt.Fprintf(stderr, "[ctx] Spool-Drain unvollständig (%d offen): %s\n", res.SpoolPending, errMsg)
 		}
 		if res.OK {
 			return 0
@@ -378,7 +378,7 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 		if hasFlag(rest, "--audit") {
 		days, err := parseStatsDays(rest, 7)
 		if err != nil {
-			fmt.Fprintf(stderr, "[ai-filter] %v\n", err)
+			fmt.Fprintf(stderr, "[ctx] %v\n", err)
 			return 2
 		}
 		rep := BuildAuditReport(days)
@@ -397,7 +397,7 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 		} else if code == 0 {
 			fmt.Fprintf(stdout, "Quota-Cooldown für %s gelöscht.\n", cdTarget)
 		} else if res.Error != nil {
-			fmt.Fprintf(stderr, "[ai-filter] %s\n", *res.Error)
+			fmt.Fprintf(stderr, "[ctx] %s\n", *res.Error)
 		}
 		return code
 	}
@@ -418,7 +418,7 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 	if hasFlag(rest, "--audit") {
 		days, err := parseStatsDays(rest, 7)
 		if err != nil {
-			fmt.Fprintf(stderr, "[ai-filter] %v\n", err)
+			fmt.Fprintf(stderr, "[ctx] %v\n", err)
 			return 2
 		}
 		rep := BuildAuditReport(days)
@@ -434,7 +434,7 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 	if hasJSON {
 		limit, err := parseStatsLimit(rest, 500)
 		if err != nil {
-			fmt.Fprintf(stderr, "[ai-filter] %v\n", err)
+			fmt.Fprintf(stderr, "[ctx] %v\n", err)
 			return 1
 		}
 		if hasFlag(rest, "--balance-only") {
@@ -463,7 +463,7 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 	return 0
 }
 
-// RunCLI executes the full ai-filter CLI (including TUI/watch, stats, map, run, read, hygiene, log, diff, commit, ask).
+// RunCLI executes the full ctx CLI (including TUI/watch, stats, repair-lock, map, run, read, hygiene, log, diff, commit, ask).
 func RunCLI(
 	argv []string,
 	stdin io.Reader,
@@ -476,7 +476,7 @@ func RunCLI(
 	ctx := context.Background()
 	backend, allowFallback, args, err := ParseGlobalOptions(argv)
 	if err != nil {
-		fmt.Fprintf(stderr, "[ai-filter] %v\n", err)
+		fmt.Fprintf(stderr, "[ctx] %v\n", err)
 		return 1
 	}
 
@@ -491,7 +491,7 @@ func RunCLI(
 	} else {
 		switch args[0] {
 		case "-v", "--version", "version":
-			fmt.Fprintf(stdout, "ai-filter %s\n", Version)
+			fmt.Fprintf(stdout, "ctx %s\n", Version)
 			return 0
 		case "-h", "--help", "help":
 			fmt.Fprintln(stdout, UsageText)
@@ -513,12 +513,12 @@ func RunCLI(
 			return 0
 		}
 		if hasFlag(rest, "--version") {
-			fmt.Fprintf(stdout, "ai-filter %s\n", Version)
+			fmt.Fprintf(stdout, "ctx %s\n", Version)
 			return 0
 		}
 		cfg, forceColor, err := parseTUIConfig(rest)
 		if err != nil {
-			fmt.Fprintf(stderr, "[ai-filter] %v\n", err)
+			fmt.Fprintf(stderr, "[ctx] %v\n", err)
 			return 1
 		}
 		if stdoutIsTTY && launchTUI != nil {
@@ -575,14 +575,14 @@ func RunCLI(
 	switch mode {
 	case "run":
 		if len(rest) == 0 {
-			fmt.Fprintln(stderr, "Usage: ai-filter run <befehl...>")
+			fmt.Fprintln(stderr, "Usage: ctx run <befehl...>")
 			return 1
 		}
 		if IsHookGuardedCommand(rest) {
 			fmt.Fprintln(
 				stderr,
-				"[ai-filter] Sicherheits-/Hook-Regel: espsecure / gh pr merge|create / git push "+
-					"nicht über ai-filter wrappen, sondern direkt ausführen.",
+				"[ctx] Sicherheits-/Hook-Regel: espsecure / gh pr merge|create / git push "+
+					"nicht über ctx wrappen, sondern direkt ausführen.",
 			)
 			return 2
 		}
@@ -599,10 +599,10 @@ func RunCLI(
 		cmd.Stderr = &outBuf
 		if startErr := cmd.Start(); startErr != nil {
 			if errors.Is(startErr, exec.ErrNotFound) || errors.Is(startErr, os.ErrNotExist) {
-				fmt.Fprintf(stderr, "[ai-filter] Befehl nicht gefunden: %v\n", startErr)
+				fmt.Fprintf(stderr, "[ctx] Befehl nicht gefunden: %v\n", startErr)
 				return 127
 			}
-			fmt.Fprintf(stderr, "[ai-filter] Ausführungsfehler: %v\n", startErr)
+			fmt.Fprintf(stderr, "[ctx] Ausführungsfehler: %v\n", startErr)
 			return 1
 		}
 
@@ -636,7 +636,7 @@ func RunCLI(
 			case <-hbChan:
 				bw, lw := outBuf.Stats()
 				elapsedS := int(time.Since(tRun).Seconds())
-				fmt.Fprintf(stderr, "[ai-filter] aktiv: Befehl läuft seit %ds (%d Zeilen, %s erfasst)…\n", elapsedS, lw, formatShortBytes(bw))
+				fmt.Fprintf(stderr, "[ctx] aktiv: Befehl läuft seit %ds (%d Zeilen, %s erfasst)…\n", elapsedS, lw, formatShortBytes(bw))
 			case <-timeoutChan:
 				pid := cmd.Process.Pid
 				terminateProcessGroup(pid, done)
@@ -645,7 +645,7 @@ func RunCLI(
 					timeoutS = int(time.Since(tRun).Seconds())
 				}
 				if stderr != nil {
-					fmt.Fprintf(stderr, "[ai-filter] TIMEOUT nach %ds (AI_FILTER_CMD_TIMEOUT_S) — Prozessgruppe %d beendet.\n", timeoutS, pid)
+					fmt.Fprintf(stderr, "[ctx] TIMEOUT nach %ds (CTX_FILTER_CMD_TIMEOUT_S) — Prozessgruppe %d beendet.\n", timeoutS, pid)
 				}
 				tailBytes := outBuf.Bytes()
 				tailLines := splitLinesLikePython(DecodeUTF8Replace(tailBytes))
@@ -655,13 +655,13 @@ func RunCLI(
 				if len(tailLines) > 0 && strings.TrimSpace(strings.Join(tailLines, "")) != "" {
 					fmt.Fprintln(stdout, strings.Join(tailLines, "\n"))
 				}
-				fmt.Fprintf(stdout, "\n[ai-filter: COMMAND_TIMEOUT nach %ds — Prozessgruppe beendet | Exit-Code: 124]\n", timeoutS)
+				fmt.Fprintf(stdout, "\n[ctx: COMMAND_TIMEOUT nach %ds — Prozessgruppe beendet | Exit-Code: 124]\n", timeoutS)
 				return 124
 			case <-ctx.Done():
 				pid := cmd.Process.Pid
 				terminateProcessGroup(pid, done)
 				if stderr != nil {
-					fmt.Fprintf(stderr, "[ai-filter] ABGEBROCHEN (%v) — Prozessgruppe %d beendet.\n", ctx.Err(), pid)
+					fmt.Fprintf(stderr, "[ctx] ABGEBROCHEN (%v) — Prozessgruppe %d beendet.\n", ctx.Err(), pid)
 				}
 				return 130
 			}
@@ -672,10 +672,10 @@ func RunCLI(
 			if errors.As(runErr, &exitErr) {
 				exitCode = exitErr.ExitCode()
 			} else if errors.Is(runErr, exec.ErrNotFound) || errors.Is(runErr, os.ErrNotExist) {
-				fmt.Fprintf(stderr, "[ai-filter] Befehl nicht gefunden: %v\n", runErr)
+				fmt.Fprintf(stderr, "[ctx] Befehl nicht gefunden: %v\n", runErr)
 				return 127
 			} else {
-				fmt.Fprintf(stderr, "[ai-filter] Ausführungsfehler: %v\n", runErr)
+				fmt.Fprintf(stderr, "[ctx] Ausführungsfehler: %v\n", runErr)
 				return 1
 			}
 		}
@@ -742,7 +742,7 @@ func RunCLI(
 		var passthroughOK bool
 		rawBytes, taskPrompt, passthroughOK, err = BuildReadPayload(rest, MaxInputBytes)
 		if err != nil {
-			fmt.Fprintf(stderr, "[ai-filter] %v\n", err)
+			fmt.Fprintf(stderr, "[ctx] %v\n", err)
 			return 1
 		}
 		if len(bytes.TrimSpace(rawBytes)) == 0 {
@@ -794,7 +794,7 @@ func RunCLI(
 		var logCode int
 		rawBytes, customQuery, logCWD, logCode, err = BuildLogPayload(rest, stdinIsTTY, stdin)
 		if err != nil {
-			fmt.Fprintf(stderr, "[ai-filter] %v\n", err)
+			fmt.Fprintf(stderr, "[ctx] %v\n", err)
 			if logCode != 0 {
 				return logCode
 			}
@@ -815,7 +815,7 @@ func RunCLI(
 		}
 		probeLen := minInt(4096, len(rawBytes))
 		if bytes.IndexByte(rawBytes[:probeLen], 0) >= 0 {
-			fmt.Fprintln(stderr, "[ai-filter] Binärdaten im log-Modus nicht unterstützt.")
+			fmt.Fprintln(stderr, "[ctx] Binärdaten im log-Modus nicht unterstützt.")
 			return 1
 		}
 		if customQuery == "" && FitsPassthrough(rawBytes) {
@@ -957,7 +957,7 @@ func RunCLI(
 				}
 				cachedRes := CallResult{
 					Provider:       "local",
-					Backend:        "ai-filter (local-cache)",
+					Backend:        "ctx (local-cache)",
 					Tier:           "cache-hit",
 					CmdSlug:        runCmdSlug,
 					ElapsedS:       time.Since(tCache).Seconds(),
@@ -993,8 +993,8 @@ func RunCLI(
 			emitTeeHint()
 			fmt.Fprintf(
 				stdout,
-				"\n[ai-filter: FILTER_FAILED — %s | "+
-					"Repair-Lock prüfen (~/.local/bin/ai-filter repair-lock), per Repair-Subagent untersuchen/beheben; "+
+				"\n[ctx: FILTER_FAILED — %s | "+
+					"Repair-Lock prüfen (~/.local/bin/ctx repair-lock), per Repair-Subagent untersuchen/beheben; "+
 					"falls nicht behebbar, Arbeit anhalten und Nutzer berichten.]\n",
 				failureReason,
 			)

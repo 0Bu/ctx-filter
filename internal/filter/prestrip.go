@@ -372,11 +372,11 @@ func PrestripBuildLog(rawBytes []byte) []byte {
 	var header string
 	switch {
 	case foldedCount > 0 && removed > 0:
-		header = fmt.Sprintf("[ai-filter: %d Fortschritts-/Noise-Zeilen lokal entfernt, %d repetitive Zeilen gefaltet]", removed, foldedCount)
+		header = fmt.Sprintf("[ctx: %d Fortschritts-/Noise-Zeilen lokal entfernt, %d repetitive Zeilen gefaltet]", removed, foldedCount)
 	case foldedCount > 0:
-		header = fmt.Sprintf("[ai-filter: %d Fortschritts-/Noise-Zeilen lokal entfernt (%d repetitive Zeilen gefaltet)]", totalSaved, foldedCount)
+		header = fmt.Sprintf("[ctx: %d Fortschritts-/Noise-Zeilen lokal entfernt (%d repetitive Zeilen gefaltet)]", totalSaved, foldedCount)
 	default:
-		header = fmt.Sprintf("[ai-filter: %d Fortschritts-/Noise-Zeilen lokal entfernt]", removed)
+		header = fmt.Sprintf("[ctx: %d Fortschritts-/Noise-Zeilen lokal entfernt]", removed)
 	}
 	out := make([]string, 0, len(folded)+1)
 	out = append(out, header)
@@ -480,7 +480,7 @@ func PrestripDiff(rawBytes []byte, allowSingleFileSkip bool) ([]byte, bool) {
 				continue
 			}
 			if len(lines) > 20 && isGeneratedDiffPath(bPath) && (allowSingleFileSkip || fileChunkCount > 1) {
-				outParts = append(outParts, fmt.Sprintf("%s[ai-filter: generierte/Lockfile-Datei lokal übersprungen (%d Zeilen): %s]\n", lines[0], len(lines), bPath))
+				outParts = append(outParts, fmt.Sprintf("%s[ctx: generierte/Lockfile-Datei lokal übersprungen (%d Zeilen): %s]\n", lines[0], len(lines), bPath))
 				continue
 			}
 			if len(lines) > DiffSingleFileCapLines && (fileChunkCount > 1 || len(lines) > 600) {
@@ -490,7 +490,7 @@ func PrestripDiff(rawBytes []byte, allowSingleFileSkip bool) ([]byte, bool) {
 					for _, ln := range lines[:DiffSingleFileHeadLines] {
 						b.WriteString(ln)
 					}
-					fmt.Fprintf(&b, "[ai-filter: %d Diff-Zeilen in %s lokal gekürzt (%d Zeilen gesamt)]\n", omitted, bPath, len(lines))
+					fmt.Fprintf(&b, "[ctx: %d Diff-Zeilen in %s lokal gekürzt (%d Zeilen gesamt)]\n", omitted, bPath, len(lines))
 					for _, ln := range lines[len(lines)-DiffSingleFileTailLines:] {
 						b.WriteString(ln)
 					}
@@ -549,7 +549,7 @@ func BuildReadPayload(rest []string, maxBytes int) ([]byte, string, bool, error)
 	}
 
 	if len(candidates) == 0 {
-		return nil, "", false, fmt.Errorf(`Usage: ai-filter read [-q "Frage"] <datei1> [datei2...]`)
+		return nil, "", false, fmt.Errorf(`Usage: ctx read [-q "Frage"] <datei1> [datei2...]`)
 	}
 
 	perFileLimit := maxInt(16_000, maxBytes/len(candidates))
@@ -680,14 +680,14 @@ func BuildLogPayload(rest []string, stdinIsTTY bool, stdin io.Reader) (rawBytes 
 			if foundFile {
 				customQuery = strings.TrimSpace(strings.Join(queryTokens, " "))
 			} else if stdinIsTTY {
-				return nil, "", "", 2, fmt.Errorf(`Keine Log-Datei angegeben und stdin ist ein Terminal (PTY). Nutzung: ai-filter log [-q "Frage"] <datei...> oder per Pipe: cmd | ai-filter log [-q "Frage"]`)
+				return nil, "", "", 2, fmt.Errorf(`Keine Log-Datei angegeben und stdin ist ein Terminal (PTY). Nutzung: ctx log [-q "Frage"] <datei...> oder per Pipe: cmd | ctx log [-q "Frage"]`)
 			} else {
 				customQuery = strings.TrimSpace(strings.Join(pos, " "))
 			}
 		}
 	} else {
 		if stdinIsTTY {
-			return nil, "", "", 2, fmt.Errorf(`Keine Log-Datei angegeben und stdin ist ein Terminal (PTY). Nutzung: ai-filter log [-q "Frage"] <datei...> oder per Pipe: cmd | ai-filter log [-q "Frage"]`)
+			return nil, "", "", 2, fmt.Errorf(`Keine Log-Datei angegeben und stdin ist ein Terminal (PTY). Nutzung: ctx log [-q "Frage"] <datei...> oder per Pipe: cmd | ctx log [-q "Frage"]`)
 		}
 		if stdin != nil {
 			rawBytes, err = io.ReadAll(stdin)
@@ -730,7 +730,7 @@ func BuildLogPayload(rest []string, stdinIsTTY bool, stdin io.Reader) (rawBytes 
 	}
 
 	if stdinIsTTY {
-		return nil, "", "", 2, fmt.Errorf(`Keine Log-Datei angegeben und stdin ist ein Terminal (PTY). Nutzung: ai-filter log [-q "Frage"] <datei...> oder per Pipe: cmd | ai-filter log [-q "Frage"]`)
+		return nil, "", "", 2, fmt.Errorf(`Keine Log-Datei angegeben und stdin ist ein Terminal (PTY). Nutzung: ctx log [-q "Frage"] <datei...> oder per Pipe: cmd | ctx log [-q "Frage"]`)
 	}
 	if stdin != nil {
 		rawBytes, err = io.ReadAll(stdin)
@@ -856,7 +856,7 @@ func RunMapMode(rest []string, stdout, stderr io.Writer) int {
 		if arg == "--max-lines" && i+1 < len(rest) {
 			v, err := strconv.Atoi(rest[i+1])
 			if err != nil {
-				fmt.Fprintln(stderr, "[ai-filter] Ungültiger Wert für --max-lines")
+				fmt.Fprintln(stderr, "[ctx] Ungültiger Wert für --max-lines")
 				return 1
 			}
 			maxLines = maxInt(20, v)
@@ -874,7 +874,7 @@ func RunMapMode(rest []string, stdout, stderr io.Writer) int {
 	for _, t := range targets {
 		info, err := os.Stat(t)
 		if err != nil {
-			fmt.Fprintf(stderr, "[ai-filter] Pfad nicht gefunden: %s\n", t)
+			fmt.Fprintf(stderr, "[ctx] Pfad nicht gefunden: %s\n", t)
 			return 1
 		}
 		if !info.IsDir() {

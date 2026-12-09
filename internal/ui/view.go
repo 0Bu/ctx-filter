@@ -8,12 +8,12 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
-	"ai-filter/internal/data"
+	"ctx-filter/internal/data"
 )
 
 func (m Model) View() string {
 	if m.width <= 0 || m.height <= 0 {
-		return "Lade ai-filter…"
+		return "Lade ctx-filter…"
 	}
 	if m.width < 60 || m.height < 16 {
 		msg := m.styles.Warning.Render(
@@ -97,7 +97,7 @@ func (m Model) renderHeader() string {
 	}
 
 	left1 := strings.Join([]string{
-		m.styles.Title.Render("ai-filter"),
+		m.styles.Title.Render("ctx-filter"),
 		liveBadge,
 		defBadge,
 		dsTariff,
@@ -936,7 +936,7 @@ func (m Model) renderFooter() string {
 		line2 = m.styles.ToastErr.Render("● Repair-Lock-Fehler: " + m.lockErr)
 	} else {
 		line2 = m.styles.Muted.Render(
-			fmt.Sprintf("Limit: %d · Interval: %s · Quelle: ai-filter stats --json", m.cfg.Limit, m.cfg.Interval),
+			fmt.Sprintf("Limit: %d · Interval: %s · Quelle: ctx stats --json", m.cfg.Limit, m.cfg.Interval),
 		)
 	}
 	line2 = ansi.Truncate(line2, m.width, "…")
@@ -968,7 +968,7 @@ func (m Model) renderModalScreen() string {
 			m.styles.Warning.Render("Quota-Cooldown löschen?"),
 			"",
 			fmt.Sprintf("Aktive Cooldowns: %s", strings.Join(active, ", ")),
-			"Aktion: ai-filter stats --clear-cooldown all --json",
+			"Aktion: ctx stats --clear-cooldown all --json",
 			"",
 			m.hint("y/Enter", "Bestätigen") + "   " + m.hint("n/Esc", "Abbrechen"),
 		}, "\n")
@@ -981,7 +981,7 @@ func (m Model) renderModalScreen() string {
 			m.styles.Warning.Render("Repair-Lock unfixable-Cache leeren?"),
 			"",
 			fmt.Sprintf("Aktueller Cache-Status: %s", statusStr),
-			"Aktion: ai-filter repair-lock clear-cache",
+			"Aktion: ctx repair-lock clear-cache",
 			"(Aktive Repair-Locks bleiben unberührt.)",
 			"",
 			m.hint("y/Enter", "Bestätigen") + "   " + m.hint("n/Esc", "Abbrechen"),
@@ -1128,9 +1128,9 @@ func (m Model) renderHelpModal(innerW, bodyCap int) string {
 	}
 	end := minInt(total, start+bodyCap)
 
-	titleLeft := m.styles.Title.Render("ai-filter Hilfe — Statistik & Tastenkürzel")
+	titleLeft := m.styles.Title.Render("ctx-filter Hilfe — Statistik & Tastenkürzel")
 	if innerW < 52 {
-		titleLeft = m.styles.Title.Render("ai-filter Hilfe")
+		titleLeft = m.styles.Title.Render("ctx-filter Hilfe")
 	}
 	var titleLine string
 	if total > bodyCap {

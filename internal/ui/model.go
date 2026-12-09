@@ -9,7 +9,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"ai-filter/internal/data"
+	"ctx-filter/internal/data"
 )
 
 type Tab int

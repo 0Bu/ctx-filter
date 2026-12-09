@@ -12,7 +12,7 @@ import (
 	"syscall"
 	"time"
 
-	"ai-filter/internal/data"
+	"ctx-filter/internal/data"
 )
 
 // QuotaCooldown represents an active provider quota cooldown stored on disk.

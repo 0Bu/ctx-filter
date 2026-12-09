@@ -1,4 +1,4 @@
-module ai-filter
+module ctx-filter
 
 go 1.24.2
 
