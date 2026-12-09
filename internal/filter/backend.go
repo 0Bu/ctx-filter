@@ -301,7 +301,8 @@ func FetchDeepSeekBalance(ctx context.Context, timeout time.Duration) *data.Bala
 }
 
 type chatCompletionResponse struct {
-	Choices []struct {
+	ServiceTier string `json:"service_tier"`
+	Choices     []struct {
 		Message *struct {
 			Content string `json:"content"`
 		} `json:"message"`
@@ -374,8 +375,54 @@ func doChatCompletion(ctx context.Context, url, key string, payload []byte) (cha
 	return parsed, nil
 }
 
+func shouldFallbackFromFlex(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isQ, _ := IsQuotaExhaustedError(err); isQ {
+		return false
+	}
+	var httpErr *BackendHTTPError
+	if !errors.As(err, &httpErr) {
+		return false
+	}
+	switch httpErr.StatusCode {
+	case http.StatusTooManyRequests, http.StatusServiceUnavailable, http.StatusGatewayTimeout:
+		return true
+	case http.StatusBadRequest:
+		low := strings.ToLower(httpErr.ErrBody)
+		return strings.Contains(low, "service_tier") || strings.Contains(low, "flex")
+	default:
+		return false
+	}
+}
+
+func formatOpenAITier(serviceTier, effort string) string {
+	var prefix string
+	switch strings.ToLower(strings.TrimSpace(serviceTier)) {
+	case "flex":
+		prefix = "flex"
+	case "auto":
+		prefix = "auto"
+	case "priority":
+		prefix = "prio"
+	case "", "default", "scale":
+		prefix = "std"
+	default:
+		prefix = strings.ToLower(strings.TrimSpace(serviceTier))
+	}
+	if effort == "" {
+		return prefix
+	}
+	return prefix + "/" + effort
+}
+
 // CallOpenAI invokes the OpenAI chat completions endpoint.
 func CallOpenAI(ctx context.Context, userContent string, systemOverheadTokens int, mode string) (CallResult, error) {
+	return callOpenAIWithTier(ctx, userContent, systemOverheadTokens, mode, ResolveOpenAIServiceTier(), ResolveOpenAIFlexFallback())
+}
+
+func callOpenAIWithTier(ctx context.Context, userContent string, systemOverheadTokens int, mode, requestedTier string, allowFlexFallback bool) (CallResult, error) {
 	key := GetAPIKey("OPENAI_API_KEY")
 	if key == "" {
 		return CallResult{}, errors.New("Kein OPENAI_API_KEY gefunden (Env-Var OPENAI_API_KEY prüfen)")
@@ -390,6 +437,9 @@ func CallOpenAI(ctx context.Context, userContent string, systemOverheadTokens in
 		baseURL = "https://api.openai.com/v1"
 	}
 	effort := ResolveOpenAIEffort(mode)
+	if requestedTier == "" {
+		requestedTier = ResolveOpenAIServiceTier()
+	}
 	sanitized := RedactSecrets(userContent)
 
 	body := map[string]any{
@@ -405,18 +455,34 @@ func CallOpenAI(ctx context.Context, userContent string, systemOverheadTokens in
 	if effort == "none" {
 		body["temperature"] = 0.1
 	}
+	if requestedTier != "default" {
+		body["service_tier"] = requestedTier
+	}
 
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return CallResult{}, err
 	}
 
+	effectiveTier := requestedTier
 	t0 := time.Now()
 	parsed, err := doChatCompletion(ctx, baseURL+"/chat/completions", key, payload)
+	if err != nil && requestedTier == "flex" && allowFlexFallback && ctx.Err() == nil && shouldFallbackFromFlex(err) {
+		delete(body, "service_tier")
+		if stdPayload, mErr := json.Marshal(body); mErr == nil {
+			effectiveTier = "default"
+			parsed, err = doChatCompletion(ctx, baseURL+"/chat/completions", key, stdPayload)
+		}
+	}
 	if err != nil {
 		return CallResult{}, err
 	}
 	elapsed := time.Since(t0).Seconds()
+
+	actualTier := effectiveTier
+	if respTier := strings.ToLower(strings.TrimSpace(parsed.ServiceTier)); respTier != "" {
+		actualTier = respTier
+	}
 
 	content, err := extractChoiceContent(parsed)
 	if err != nil {
@@ -450,7 +516,11 @@ func CallOpenAI(ctx context.Context, userContent string, systemOverheadTokens in
 	if filteredTokens <= 0 {
 		filteredTokens = maxInt(1, len(content)/4)
 	}
-	costUSD := (float64(cacheMiss)*OpenAIInputPerM +
+	rateMult := 1.0
+	if actualTier == "flex" {
+		rateMult = OpenAIFlexMultiplier
+	}
+	costUSD := rateMult * (float64(cacheMiss)*OpenAIInputPerM +
 		float64(cacheHit)*OpenAICachedPerM +
 		float64(completionTokens)*OpenAIOutPerM) / 1_000_000.0
 
@@ -458,7 +528,7 @@ func CallOpenAI(ctx context.Context, userContent string, systemOverheadTokens in
 		Provider:         "openai",
 		Content:          content,
 		Backend:          model,
-		Tier:             "effort=" + effort,
+		Tier:             formatOpenAITier(actualTier, effort),
 		ElapsedS:         elapsed,
 		RawTokens:        rawTokens,
 		FilteredTokens:   filteredTokens,
@@ -573,16 +643,109 @@ func CallDeepSeek(ctx context.Context, userContent string, systemOverheadTokens 
 	}, nil
 }
 
-// CallBackend dispatches to OpenAI or DeepSeek.
+// CallBackend dispatches to OpenAI (default/flex/luna) or DeepSeek.
 func CallBackend(ctx context.Context, backend, userContent string, overhead int, mode string) (CallResult, error) {
 	switch backend {
 	case "openai":
 		return CallOpenAI(ctx, userContent, overhead, mode)
+	case "flex", "openai-flex":
+		return callOpenAIWithTier(ctx, userContent, overhead, mode, "flex", ResolveOpenAIFlexFallback())
+	case "luna", "openai-std":
+		return callOpenAIWithTier(ctx, userContent, overhead, mode, "default", false)
 	case "deepseek":
 		return CallDeepSeek(ctx, userContent, overhead)
 	default:
 		return CallResult{}, fmt.Errorf("Unbekanntes Backend: %s", backend)
 	}
+}
+
+type backendAttempt struct {
+	provider    string
+	serviceTier string
+	label       string
+}
+
+func openAIAttempt(tier string) backendAttempt {
+	t := strings.ToLower(strings.TrimSpace(tier))
+	var label string
+	switch t {
+	case "flex":
+		label = "openai (flex)"
+	case "", "default", "standard", "flat", "off", "none":
+		t = "default"
+		label = "openai (std)"
+	case "auto":
+		label = "openai (auto)"
+	case "priority":
+		label = "openai (prio)"
+	default:
+		label = "openai (" + t + ")"
+	}
+	return backendAttempt{
+		provider:    "openai",
+		serviceTier: t,
+		label:       label,
+	}
+}
+
+func buildAttempts(backend string, allowFallback bool) []backendAttempt {
+	reqTier := ResolveOpenAIServiceTier()
+	flexFB := ResolveOpenAIFlexFallback()
+	ds := backendAttempt{provider: "deepseek", label: "deepseek"}
+
+	switch backend {
+	case "flex", "openai-flex":
+		if allowFallback && flexFB {
+			return []backendAttempt{openAIAttempt("flex"), openAIAttempt("default")}
+		}
+		return []backendAttempt{openAIAttempt("flex")}
+	case "luna", "openai-std":
+		if allowFallback {
+			return []backendAttempt{openAIAttempt("default"), ds}
+		}
+		return []backendAttempt{openAIAttempt("default")}
+	case "openai":
+		if !allowFallback {
+			return []backendAttempt{openAIAttempt(reqTier)}
+		}
+		if reqTier == "flex" {
+			if flexFB {
+				return []backendAttempt{openAIAttempt("flex"), openAIAttempt("default")}
+			}
+			return []backendAttempt{openAIAttempt("flex")}
+		}
+		return []backendAttempt{openAIAttempt(reqTier), ds}
+	case "deepseek":
+		if !allowFallback {
+			return []backendAttempt{ds}
+		}
+		if reqTier == "flex" && flexFB {
+			return []backendAttempt{ds, openAIAttempt("flex"), openAIAttempt("default")}
+		}
+		return []backendAttempt{ds, openAIAttempt(reqTier)}
+	default:
+		return []backendAttempt{openAIAttempt(reqTier)}
+	}
+}
+
+func shouldSkipSameProviderFallback(err error) bool {
+	if err == nil {
+		return false
+	}
+	if isQ, _ := IsQuotaExhaustedError(err); isQ {
+		return true
+	}
+	var httpErr *BackendHTTPError
+	if errors.As(err, &httpErr) {
+		switch httpErr.StatusCode {
+		case http.StatusUnauthorized, http.StatusForbidden:
+			return true
+		case http.StatusBadRequest:
+			low := strings.ToLower(httpErr.ErrBody)
+			return !(strings.Contains(low, "service_tier") || strings.Contains(low, "flex"))
+		}
+	}
+	return false
 }
 
 func describeBackendErr(provider string, err error) string {
@@ -618,16 +781,23 @@ func backendHasKey(provider string) bool {
 	}
 }
 
-func callBackendWithHeartbeat(
+func callAttemptWithHeartbeat(
 	ctx context.Context,
-	backend, userContent string,
+	att backendAttempt,
+	userContent string,
 	overhead int,
 	mode string,
 	hbInterval time.Duration,
 	stderr io.Writer,
 ) (CallResult, error) {
+	invoke := func() (CallResult, error) {
+		if att.provider == "openai" {
+			return callOpenAIWithTier(ctx, userContent, overhead, mode, att.serviceTier, false)
+		}
+		return CallDeepSeek(ctx, userContent, overhead)
+	}
 	if hbInterval <= 0 || stderr == nil {
-		return CallBackend(ctx, backend, userContent, overhead, mode)
+		return invoke()
 	}
 	t0 := time.Now()
 	stopHB := make(chan struct{})
@@ -642,17 +812,17 @@ func callBackendWithHeartbeat(
 			case <-stopHB:
 				return
 			case <-ticker.C:
-				fmt.Fprintf(stderr, "[ai-filter] aktiv: warte auf %s-Antwort (%ds)…\n", backend, int(time.Since(t0).Seconds()))
+				fmt.Fprintf(stderr, "[ai-filter] aktiv: warte auf %s-Antwort (%ds)…\n", att.label, int(time.Since(t0).Seconds()))
 			}
 		}
 	}()
-	res, err := CallBackend(ctx, backend, userContent, overhead, mode)
+	res, err := invoke()
 	close(stopHB)
 	wg.Wait()
 	return res, err
 }
 
-// InvokeWithFallback tries primary 1x and optional fallback 1x, respecting quota cooldowns.
+// InvokeWithFallback tries configured attempts (e.g. openai flex -> openai std), respecting quota cooldowns.
 func InvokeWithFallback(
 	ctx context.Context,
 	backend string,
@@ -662,71 +832,102 @@ func InvokeWithFallback(
 	mode string,
 	stderr io.Writer,
 ) (*CallResult, string) {
-	permanentErr := map[string]string{}
-	lastErr := map[string]string{}
+	attempts := buildAttempts(backend, allowFallback)
 
-	var candidates []string
-	if !allowFallback {
-		candidates = []string{backend}
-	} else {
-		altBackend := "openai"
-		if backend == "openai" {
-			altBackend = "deepseek"
+	uniqueProviders := make([]string, 0, 2)
+	seenProv := map[string]bool{}
+	for _, att := range attempts {
+		if !seenProv[att.provider] {
+			seenProv[att.provider] = true
+			uniqueProviders = append(uniqueProviders, att.provider)
 		}
-		primaryCD := GetQuotaCooldown(backend)
-		altCD := GetQuotaCooldown(altBackend)
-		if primaryCD != nil && altCD != nil {
-			pRem := FormatCooldownRemaining(primaryCD.RemainingS)
-			aRem := FormatCooldownRemaining(altCD.RemainingS)
-			reason := fmt.Sprintf(
+	}
+
+	permanentErr := map[string]string{}
+	cooldowns := map[string]*QuotaCooldown{}
+	cooledCount := 0
+	for _, p := range uniqueProviders {
+		cd := GetQuotaCooldown(p)
+		cooldowns[p] = cd
+		if cd != nil {
+			cooledCount++
+			rem := FormatCooldownRemaining(cd.RemainingS)
+			permanentErr[p] = fmt.Sprintf("%s im Quota-Cooldown (noch %s)", p, rem)
+		}
+	}
+
+	if cooledCount == len(uniqueProviders) {
+		var reason string
+		if len(uniqueProviders) == 2 {
+			p0, p1 := uniqueProviders[0], uniqueProviders[1]
+			reason = fmt.Sprintf(
 				"Beide Backends im Quota-/Budget-Cooldown (%s: noch %s, %s: noch %s)",
-				backend, pRem, altBackend, aRem,
+				p0, FormatCooldownRemaining(cooldowns[p0].RemainingS),
+				p1, FormatCooldownRemaining(cooldowns[p1].RemainingS),
 			)
-			emitTotalFilterFailure(stderr, reason)
-			return nil, reason
+		} else if len(uniqueProviders) == 1 {
+			p0 := uniqueProviders[0]
+			reason = fmt.Sprintf(
+				"Backend im Quota-/Budget-Cooldown (%s: noch %s)",
+				p0, FormatCooldownRemaining(cooldowns[p0].RemainingS),
+			)
+		} else {
+			reason = "Kein Backend konfiguriert"
 		}
-		candidates = []string{backend, altBackend}
-		for _, pair := range []struct {
-			name string
-			cd   *QuotaCooldown
-		}{{backend, primaryCD}, {altBackend, altCD}} {
-			if pair.cd != nil {
-				rem := FormatCooldownRemaining(pair.cd.RemainingS)
-				msg := fmt.Sprintf("%s im Quota-Cooldown (noch %s)", pair.name, rem)
-				permanentErr[pair.name] = msg
-				lastErr[pair.name] = msg
-			}
-		}
+		emitTotalFilterFailure(stderr, reason)
+		return nil, reason
 	}
 
 	hbInterval := ResolveHeartbeatInterval()
 	approxPayloadLen := len(SystemPrompt) + len(userContent)
+	skipSameProvider := map[string]bool{}
+	reportedProviders := map[string]bool{}
+	errMsgs := make([]string, 0, len(attempts))
 
-	for idx, b := range candidates {
-		if _, skip := permanentErr[b]; skip {
+	findNextEligible := func(afterIdx int) *backendAttempt {
+		for j := afterIdx + 1; j < len(attempts); j++ {
+			cand := attempts[j]
+			if _, cooled := permanentErr[cand.provider]; cooled {
+				continue
+			}
+			if skipSameProvider[cand.provider] {
+				continue
+			}
+			return &attempts[j]
+		}
+		return nil
+	}
+
+	for idx, att := range attempts {
+		if msg, cooled := permanentErr[att.provider]; cooled {
+			if !reportedProviders[att.provider] {
+				reportedProviders[att.provider] = true
+				if len(errMsgs) == 0 {
+					errMsgs = append(errMsgs, msg)
+				} else {
+					errMsgs = append(errMsgs, "Fallback "+msg)
+				}
+			}
+			continue
+		}
+		if skipSameProvider[att.provider] {
 			continue
 		}
 
-		nextEligible := ""
-		for _, later := range candidates[idx+1:] {
-			if _, skip := permanentErr[later]; !skip {
-				nextEligible = later
-				break
-			}
-		}
-		hasReadyFallback := nextEligible != "" && backendHasKey(nextEligible)
+		nextEligible := findNextEligible(idx)
+		hasReadyFallback := nextEligible != nil && backendHasKey(nextEligible.provider)
 
 		attemptCtx := ctx
 		var cancelAttempt context.CancelFunc
 		if hasReadyFallback && !HasExplicitAPITimeoutEnv() {
 			attemptCtx, cancelAttempt = context.WithTimeout(ctx, ResolvePrimaryWithFallbackTimeout(approxPayloadLen))
 		}
-		res, err := callBackendWithHeartbeat(attemptCtx, b, userContent, overhead, mode, hbInterval, stderr)
+		res, err := callAttemptWithHeartbeat(attemptCtx, att, userContent, overhead, mode, hbInterval, stderr)
 		if cancelAttempt != nil {
 			cancelAttempt()
 		}
 		if err == nil {
-			ClearQuotaCooldown(b)
+			ClearQuotaCooldown(att.provider)
 			ClearUnfixableRepairCache()
 			return &res, ""
 		}
@@ -735,36 +936,47 @@ func InvokeWithFallback(
 		errTag := fmt.Sprintf("%T: %v", err, err)
 		var kindNote string
 		if isQ {
-			RecordQuotaCooldown(b, qReason)
+			RecordQuotaCooldown(att.provider, qReason)
+			permanentErr[att.provider] = describeBackendErr(att.label, err)
 			kindNote = fmt.Sprintf("Quota/Budget erschöpft (%s)", errTag)
 		} else {
 			kindNote = fmt.Sprintf("Fehler (%s)", errTag)
+			if !backendHasKey(att.provider) || shouldSkipSameProviderFallback(err) {
+				skipSameProvider[att.provider] = true
+			}
 		}
-		lastErr[b] = describeBackendErr(b, err)
 
-		nextNote := "fehlgeschlagen (kein Retry)"
-		if nextEligible != "" {
-			nextNote = "Fallback auf " + nextEligible
-		}
-		fmt.Fprintf(stderr, "[ai-filter] %s %s → %s\n", b, kindNote, nextNote)
-	}
-
-	parts := make([]string, 0, len(candidates))
-	for idx, b := range candidates {
-		msg := lastErr[b]
-		if msg == "" {
-			msg = permanentErr[b]
-		}
-		if msg == "" {
-			msg = b + " nicht verfügbar"
-		}
-		if idx == 0 {
-			parts = append(parts, msg)
+		reportedProviders[att.provider] = true
+		desc := describeBackendErr(att.label, err)
+		if len(errMsgs) == 0 {
+			errMsgs = append(errMsgs, desc)
 		} else {
-			parts = append(parts, "Fallback "+msg)
+			errMsgs = append(errMsgs, "Fallback "+desc)
+		}
+
+		nextEligible = findNextEligible(idx)
+		nextNote := "fehlgeschlagen (kein Retry)"
+		if nextEligible != nil {
+			nextNote = "Fallback auf " + nextEligible.label
+		}
+		fmt.Fprintf(stderr, "[ai-filter] %s %s → %s\n", att.label, kindNote, nextNote)
+	}
+
+	for _, p := range uniqueProviders {
+		if msg, cooled := permanentErr[p]; cooled && !reportedProviders[p] {
+			reportedProviders[p] = true
+			if len(errMsgs) == 0 {
+				errMsgs = append(errMsgs, msg)
+			} else {
+				errMsgs = append(errMsgs, "Fallback "+msg)
+			}
 		}
 	}
-	reason := strings.Join(parts, "; ")
+
+	reason := strings.Join(errMsgs, "; ")
+	if reason == "" {
+		reason = backend + " nicht verfügbar"
+	}
 	if !allowFallback {
 		reason += " [kein Fallback aktiv]"
 	}

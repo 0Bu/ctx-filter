@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"io"
+	"math"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -69,6 +70,10 @@ func setupIsolatedFilterEnv(t *testing.T) (cfgDir, stateDir, repairDir string) {
 	t.Setenv("AGY_OPENAI_MODEL", "")
 	t.Setenv("AI_OPENAI_REASONING", "")
 	t.Setenv("AGY_OPENAI_REASONING", "")
+	t.Setenv("AI_OPENAI_SERVICE_TIER", "")
+	t.Setenv("AGY_OPENAI_SERVICE_TIER", "")
+	t.Setenv("AI_OPENAI_FLEX_FALLBACK", "")
+	t.Setenv("AGY_OPENAI_FLEX_FALLBACK", "")
 	t.Setenv("AI_DEEPSEEK_MODEL", "")
 	t.Setenv("AGY_DEEPSEEK_MODEL", "")
 	t.Setenv("OPENAI_API_KEY", "")
@@ -89,7 +94,7 @@ func TestParseGlobalOptions(t *testing.T) {
 	setupIsolatedFilterEnv(t)
 
 	b, fb, rest, err := ParseGlobalOptions([]string{"/usr/local/bin/ai-filter", "run", "echo", "hi"})
-	if err != nil || b != "deepseek" || !fb || len(rest) != 3 || rest[0] != "run" {
+	if err != nil || b != "openai" || !fb || len(rest) != 3 || rest[0] != "run" {
 		t.Fatalf("unexpected default parse: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
 	}
 
@@ -124,9 +129,19 @@ func TestParseGlobalOptions(t *testing.T) {
 		t.Fatalf("unexpected post-mode --no-fallback parse: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
 	}
 
+	b, fb, rest, err = ParseGlobalOptions([]string{"ai-filter", "--backend=flex", "diff"})
+	if err != nil || b != "flex" || !fb || len(rest) != 1 || rest[0] != "diff" {
+		t.Fatalf("expected --backend=flex parse: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
+	}
+
+	b, fb, rest, err = ParseGlobalOptions([]string{"ai-filter", "--backend=luna", "diff"})
+	if err != nil || b != "luna" || !fb || len(rest) != 1 || rest[0] != "diff" {
+		t.Fatalf("expected --backend=luna parse: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
+	}
+
 	// `run` must NOT strip flags meant for the wrapped command
 	b, fb, rest, err = ParseGlobalOptions([]string{"ai-filter", "run", "mycmd", "--backend", "custom"})
-	if err != nil || b != "deepseek" || !fb || len(rest) != 4 || rest[2] != "--backend" {
+	if err != nil || b != "openai" || !fb || len(rest) != 4 || rest[2] != "--backend" {
 		t.Fatalf("run flags hijacked: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
 	}
 
@@ -135,12 +150,12 @@ func TestParseGlobalOptions(t *testing.T) {
 	}
 
 	// AI_FILTER_* takes precedence over AGY_FILTER_*
-	t.Setenv("AGY_FILTER_BACKEND", "deepseek")
-	t.Setenv("AI_FILTER_BACKEND", "openai")
+	t.Setenv("AGY_FILTER_BACKEND", "openai")
+	t.Setenv("AI_FILTER_BACKEND", "deepseek")
 	t.Setenv("AGY_FILTER_FALLBACK", "1")
 	t.Setenv("AI_FILTER_FALLBACK", "0")
 	b, fb, _, err = ParseGlobalOptions([]string{"ai-filter", "diff"})
-	if err != nil || b != "openai" || fb {
+	if err != nil || b != "deepseek" || fb {
 		t.Fatalf("expected AI_FILTER_* precedence over AGY_FILTER_*, got b=%q fb=%v err=%v", b, fb, err)
 	}
 }
@@ -551,6 +566,8 @@ func TestLogModeFilesAndPTYFailFast(t *testing.T) {
 	}
 
 	// 5. File + -q calls backend cleanly
+	t.Setenv("OPENAI_API_KEY", "oa-test-key")
+	t.Setenv("OPENAI_BASE_URL", "https://openai.test")
 	t.Setenv("DEEPSEEK_API_KEY", "ds-test-key")
 	t.Setenv("DEEPSEEK_BASE_URL", "https://deepseek.test")
 	prevTransport := httpTransport
@@ -721,5 +738,403 @@ func TestStripANSIPreservesCRLFAndTrailingCR(t *testing.T) {
 	stripped := string(PrestripBuildLog(raw))
 	if !strings.Contains(stripped, "audit X failed with exit 1") || !strings.Contains(stripped, "Local release checks failed") {
 		t.Fatalf("expected PrestripBuildLog on CRLF input to preserve signal lines, got:\n%s", stripped)
+	}
+}
+
+func TestOpenAIFlexServiceTierAndFallback(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	t.Setenv("OPENAI_API_KEY", "oa-test-key")
+	t.Setenv("OPENAI_BASE_URL", "https://openai.test")
+
+	assertCostClose := func(got, want float64) {
+		t.Helper()
+		if math.Abs(got-want) > 1e-12 {
+			t.Fatalf("cost mismatch: got=%.12f want=%.12f", got, want)
+		}
+	}
+
+	var calls atomic.Int32
+	var seenServiceTiers []any
+	var handler func(r *http.Request, body map[string]any) (*http.Response, error)
+
+	prevTransport := httpTransport
+	httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		raw, _ := io.ReadAll(r.Body)
+		var body map[string]any
+		_ = json.Unmarshal(raw, &body)
+		if v, ok := body["service_tier"]; ok {
+			seenServiceTiers = append(seenServiceTiers, v)
+		} else {
+			seenServiceTiers = append(seenServiceTiers, nil)
+		}
+		return handler(r, body)
+	})
+	t.Cleanup(func() { httpTransport = prevTransport })
+
+	resetReqLog := func() {
+		calls.Store(0)
+		seenServiceTiers = nil
+	}
+
+	// 1. Default: sends service_tier="flex", echoes "flex" -> 50% cost, Tier="flex/none", badge="FLEX (50%)"
+	if lbl := OpenAIBadgeLabel(); lbl != "FLEX (50%)" {
+		t.Fatalf("expected badge FLEX (50%%), got %q", lbl)
+	}
+	resetReqLog()
+	handler = func(r *http.Request, body map[string]any) (*http.Response, error) {
+		return makeJSONResponse(http.StatusOK, `{
+			"service_tier":"flex",
+			"choices":[{"message":{"content":"Flex OK"}}],
+			"usage":{"prompt_tokens":1000000,"completion_tokens":100000,"prompt_tokens_details":{"cached_tokens":200000}}
+		}`), nil
+	}
+	res, err := CallOpenAI(context.Background(), "hello", 0, "run")
+	if err != nil {
+		t.Fatalf("CallOpenAI flex failed: %v", err)
+	}
+	if calls.Load() != 1 || len(seenServiceTiers) != 1 || seenServiceTiers[0] != "flex" {
+		t.Fatalf("expected 1 call with service_tier=flex, got calls=%d tiers=%v", calls.Load(), seenServiceTiers)
+	}
+	if res.Tier != "flex/none" {
+		t.Fatalf("expected Tier=flex/none, got %q", res.Tier)
+	}
+	// 800k miss * 0.10 + 200k hit * 0.01 + 100k out * 0.50 = 0.08 + 0.002 + 0.05 = 0.132; * 0.5 = 0.066
+	assertCostClose(res.CostUSD, 0.066)
+
+	// 2. Requested flex, response echoes service_tier="default" -> 1.0x cost, Tier="std/none"
+	resetReqLog()
+	handler = func(r *http.Request, body map[string]any) (*http.Response, error) {
+		return makeJSONResponse(http.StatusOK, `{
+			"service_tier":"default",
+			"choices":[{"message":{"content":"Default echoed"}}],
+			"usage":{"prompt_tokens":1000000,"completion_tokens":100000,"prompt_tokens_details":{"cached_tokens":200000}}
+		}`), nil
+	}
+	res, err = CallOpenAI(context.Background(), "hello", 0, "run")
+	if err != nil {
+		t.Fatalf("CallOpenAI default-echo failed: %v", err)
+	}
+	if res.Tier != "std/none" {
+		t.Fatalf("expected Tier=std/none, got %q", res.Tier)
+	}
+	assertCostClose(res.CostUSD, 0.132)
+
+	// 3. Flex capacity 429 (flex_unavailable) retries once without service_tier -> 1.0x cost, Tier="std/low"
+	resetReqLog()
+	handler = func(r *http.Request, body map[string]any) (*http.Response, error) {
+		if _, has := body["service_tier"]; has {
+			return makeJSONResponse(http.StatusTooManyRequests, `{"error":{"code":"flex_unavailable","message":"Resource unavailable"}}`), nil
+		}
+		return makeJSONResponse(http.StatusOK, `{
+			"service_tier":"default",
+			"choices":[{"message":{"content":"Standard fallback OK"}}],
+			"usage":{"prompt_tokens":1000000,"completion_tokens":100000,"prompt_tokens_details":{"cached_tokens":200000}}
+		}`), nil
+	}
+	res, err = CallOpenAI(context.Background(), "hello", 0, "read")
+	if err != nil {
+		t.Fatalf("expected flex capacity fallback to succeed, got %v", err)
+	}
+	if calls.Load() != 2 || len(seenServiceTiers) != 2 || seenServiceTiers[0] != "flex" || seenServiceTiers[1] != nil {
+		t.Fatalf("expected 2 calls [flex, nil], got calls=%d tiers=%v", calls.Load(), seenServiceTiers)
+	}
+	if res.Tier != "std/low" {
+		t.Fatalf("expected Tier=std/low, got %q", res.Tier)
+	}
+	assertCostClose(res.CostUSD, 0.132)
+
+	// 4. HTTP 400 mentioning service_tier retries once without service_tier
+	resetReqLog()
+	handler = func(r *http.Request, body map[string]any) (*http.Response, error) {
+		if _, has := body["service_tier"]; has {
+			return makeJSONResponse(http.StatusBadRequest, `{"error":{"message":"Unsupported parameter: service_tier"}}`), nil
+		}
+		return makeJSONResponse(http.StatusOK, `{
+			"choices":[{"message":{"content":"400 fallback OK"}}],
+			"usage":{"prompt_tokens":1000,"completion_tokens":100}
+		}`), nil
+	}
+	res, err = CallOpenAI(context.Background(), "hello", 0, "run")
+	if err != nil || calls.Load() != 2 || res.Tier != "std/none" {
+		t.Fatalf("expected HTTP 400 service_tier fallback, err=%v calls=%d res=%+v", err, calls.Load(), res)
+	}
+
+	// 5. Quota errors (429 insufficient_quota and 402) do NOT retry standard & record cooldown via InvokeWithFallback
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"429_quota", http.StatusTooManyRequests, `{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}`},
+		{"402_payment", http.StatusPaymentRequired, `{"error":{"message":"Insufficient balance"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ClearQuotaCooldown("openai")
+			resetReqLog()
+			handler = func(r *http.Request, body map[string]any) (*http.Response, error) {
+				return makeJSONResponse(tc.status, tc.body), nil
+			}
+			var stderr bytes.Buffer
+			got, reason := InvokeWithFallback(context.Background(), "openai", false, "hello", 0, "run", &stderr)
+			if got != nil || reason == "" {
+				t.Fatalf("expected failure for %s, got res=%v reason=%q", tc.name, got, reason)
+			}
+			if calls.Load() != 1 {
+				t.Fatalf("expected 1 HTTP call (no flex->std retry on quota), got %d", calls.Load())
+			}
+			if GetQuotaCooldown("openai") == nil {
+				t.Fatalf("expected openai quota cooldown recorded for %s", tc.name)
+			}
+		})
+	}
+	ClearQuotaCooldown("openai")
+
+	// 6. AI_OPENAI_FLEX_FALLBACK=0 prevents fallback on flex_unavailable
+	t.Setenv("AI_OPENAI_FLEX_FALLBACK", "0")
+	resetReqLog()
+	handler = func(r *http.Request, body map[string]any) (*http.Response, error) {
+		return makeJSONResponse(http.StatusTooManyRequests, `{"error":{"code":"flex_unavailable","message":"Resource unavailable"}}`), nil
+	}
+	if _, err = CallOpenAI(context.Background(), "hello", 0, "run"); err == nil {
+		t.Fatal("expected error when AI_OPENAI_FLEX_FALLBACK=0")
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("expected 1 call when flex fallback disabled, got %d", calls.Load())
+	}
+	t.Setenv("AI_OPENAI_FLEX_FALLBACK", "")
+
+	// 7. AI_OPENAI_SERVICE_TIER=standard/default/off omits service_tier, 1.0x cost, Tier="std/none", badge="FLAT"
+	for _, tierVal := range []string{"standard", "default", "off"} {
+		t.Setenv("AI_OPENAI_SERVICE_TIER", tierVal)
+		if lbl := OpenAIBadgeLabel(); lbl != "FLAT" {
+			t.Fatalf("tier=%q: expected badge FLAT, got %q", tierVal, lbl)
+		}
+		resetReqLog()
+		handler = func(r *http.Request, body map[string]any) (*http.Response, error) {
+			return makeJSONResponse(http.StatusOK, `{
+				"choices":[{"message":{"content":"Standard OK"}}],
+				"usage":{"prompt_tokens":1000000,"completion_tokens":100000,"prompt_tokens_details":{"cached_tokens":200000}}
+			}`), nil
+		}
+		res, err = CallOpenAI(context.Background(), "hello", 0, "run")
+		if err != nil {
+			t.Fatalf("tier=%q: CallOpenAI failed: %v", tierVal, err)
+		}
+		if calls.Load() != 1 || len(seenServiceTiers) != 1 || seenServiceTiers[0] != nil {
+			t.Fatalf("tier=%q: expected service_tier omitted, got calls=%d tiers=%v", tierVal, calls.Load(), seenServiceTiers)
+		}
+		if res.Tier != "std/none" {
+			t.Fatalf("tier=%q: expected Tier=std/none, got %q", tierVal, res.Tier)
+		}
+		assertCostClose(res.CostUSD, 0.132)
+	}
+}
+
+func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	t.Setenv("OPENAI_API_KEY", "oa-test-key")
+	t.Setenv("DEEPSEEK_API_KEY", "ds-test-key")
+	t.Setenv("OPENAI_BASE_URL", "https://openai.test")
+	t.Setenv("DEEPSEEK_BASE_URL", "https://deepseek.test")
+	t.Setenv("AI_FILTER_HEARTBEAT_S", "0")
+
+	assertCostClose := func(got, want float64) {
+		t.Helper()
+		if math.Abs(got-want) > 1e-12 {
+			t.Fatalf("cost mismatch: got=%.12f want=%.12f", got, want)
+		}
+	}
+
+	var oaCalls, dsCalls atomic.Int32
+	var seenServiceTiers []any
+	var oaHandler func(r *http.Request, body map[string]any) (*http.Response, error)
+
+	prevTransport := httpTransport
+	httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		if r.URL.Host == "deepseek.test" {
+			dsCalls.Add(1)
+			return makeJSONResponse(http.StatusInternalServerError, `{"error":{"message":"should not call deepseek"}}`), nil
+		}
+		if r.URL.Host == "openai.test" {
+			oaCalls.Add(1)
+			raw, _ := io.ReadAll(r.Body)
+			var body map[string]any
+			_ = json.Unmarshal(raw, &body)
+			if v, ok := body["service_tier"]; ok {
+				seenServiceTiers = append(seenServiceTiers, v)
+			} else {
+				seenServiceTiers = append(seenServiceTiers, nil)
+			}
+			return oaHandler(r, body)
+		}
+		return makeJSONResponse(http.StatusNotFound, `{}`), nil
+	})
+	t.Cleanup(func() { httpTransport = prevTransport })
+
+	resetLog := func() {
+		oaCalls.Store(0)
+		dsCalls.Store(0)
+		seenServiceTiers = nil
+	}
+
+	// 1. Default (DefaultBackend="openai", allowFallback=true) -> Flex primary, 50% cost, 0 deepseek calls
+	resetLog()
+	oaHandler = func(r *http.Request, body map[string]any) (*http.Response, error) {
+		return makeJSONResponse(http.StatusOK, `{
+			"service_tier":"flex",
+			"choices":[{"message":{"content":"Flex Primary OK"}}],
+			"usage":{"prompt_tokens":1000000,"completion_tokens":100000,"prompt_tokens_details":{"cached_tokens":200000}}
+		}`), nil
+	}
+	var stderr bytes.Buffer
+	res, reason := InvokeWithFallback(context.Background(), DefaultBackend, true, "hello", 0, "run", &stderr)
+	if res == nil || reason != "" {
+		t.Fatalf("expected default flex primary to succeed, got res=%v reason=%q stderr=%s", res, reason, stderr.String())
+	}
+	if oaCalls.Load() != 1 || dsCalls.Load() != 0 || len(seenServiceTiers) != 1 || seenServiceTiers[0] != "flex" {
+		t.Fatalf("unexpected calls/tiers: oa=%d ds=%d tiers=%v", oaCalls.Load(), dsCalls.Load(), seenServiceTiers)
+	}
+	if res.Tier != "flex/none" {
+		t.Fatalf("expected Tier=flex/none, got %q", res.Tier)
+	}
+	assertCostClose(res.CostUSD, 0.066)
+
+	// 2. Flex HTTP 429 (flex_unavailable) -> falls back to Luna Standard (service_tier omitted), 100% cost
+	resetLog()
+	stderr.Reset()
+	oaHandler = func(r *http.Request, body map[string]any) (*http.Response, error) {
+		if _, has := body["service_tier"]; has {
+			return makeJSONResponse(http.StatusTooManyRequests, `{"error":{"code":"flex_unavailable","message":"Resource unavailable"}}`), nil
+		}
+		return makeJSONResponse(http.StatusOK, `{
+			"service_tier":"default",
+			"choices":[{"message":{"content":"Luna Fallback OK"}}],
+			"usage":{"prompt_tokens":1000000,"completion_tokens":100000,"prompt_tokens_details":{"cached_tokens":200000}}
+		}`), nil
+	}
+	res, reason = InvokeWithFallback(context.Background(), DefaultBackend, true, "hello", 0, "run", &stderr)
+	if res == nil || reason != "" {
+		t.Fatalf("expected flex 429 fallback to succeed, got res=%v reason=%q stderr=%s", res, reason, stderr.String())
+	}
+	if oaCalls.Load() != 2 || dsCalls.Load() != 0 || len(seenServiceTiers) != 2 || seenServiceTiers[0] != "flex" || seenServiceTiers[1] != nil {
+		t.Fatalf("expected 2 oa calls [flex, nil], 0 ds calls, got oa=%d ds=%d tiers=%v", oaCalls.Load(), dsCalls.Load(), seenServiceTiers)
+	}
+	if !strings.Contains(stderr.String(), "Fallback auf openai (std)") {
+		t.Fatalf("expected stderr to mention 'Fallback auf openai (std)', got %q", stderr.String())
+	}
+	if res.Tier != "std/none" {
+		t.Fatalf("expected Tier=std/none, got %q", res.Tier)
+	}
+	assertCostClose(res.CostUSD, 0.132)
+
+	// 3. Flex timeout -> falls back to Luna Standard, 100% cost
+	t.Setenv("AI_FILTER_TIMEOUT_S", "0.15")
+	resetLog()
+	stderr.Reset()
+	oaHandler = func(r *http.Request, body map[string]any) (*http.Response, error) {
+		if _, has := body["service_tier"]; has {
+			<-r.Context().Done()
+			return nil, r.Context().Err()
+		}
+		return makeJSONResponse(http.StatusOK, `{
+			"service_tier":"default",
+			"choices":[{"message":{"content":"Luna Timeout Fallback OK"}}],
+			"usage":{"prompt_tokens":1000000,"completion_tokens":100000,"prompt_tokens_details":{"cached_tokens":200000}}
+		}`), nil
+	}
+	res, reason = InvokeWithFallback(context.Background(), DefaultBackend, true, "hello", 0, "run", &stderr)
+	if res == nil || reason != "" {
+		t.Fatalf("expected flex timeout fallback to succeed, got res=%v reason=%q stderr=%s", res, reason, stderr.String())
+	}
+	if oaCalls.Load() != 2 || dsCalls.Load() != 0 || res.Tier != "std/none" {
+		t.Fatalf("unexpected timeout fallback result: oa=%d ds=%d res=%+v", oaCalls.Load(), dsCalls.Load(), res)
+	}
+	assertCostClose(res.CostUSD, 0.132)
+	t.Setenv("AI_FILTER_TIMEOUT_S", "")
+
+	// 4. Flex quota errors (429 insufficient_quota & 402) do NOT retry Luna Standard and record cooldown
+	for _, tc := range []struct {
+		name   string
+		status int
+		body   string
+	}{
+		{"429_quota", http.StatusTooManyRequests, `{"error":{"code":"insufficient_quota","message":"You exceeded your current quota"}}`},
+		{"402_payment", http.StatusPaymentRequired, `{"error":{"message":"Insufficient balance"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ClearQuotaCooldown("openai")
+			resetLog()
+			stderr.Reset()
+			oaHandler = func(r *http.Request, body map[string]any) (*http.Response, error) {
+				return makeJSONResponse(tc.status, tc.body), nil
+			}
+			got, rsn := InvokeWithFallback(context.Background(), DefaultBackend, true, "hello", 0, "run", &stderr)
+			if got != nil || rsn == "" {
+				t.Fatalf("%s: expected failure, got res=%v reason=%q", tc.name, got, rsn)
+			}
+			if oaCalls.Load() != 1 || dsCalls.Load() != 0 {
+				t.Fatalf("%s: expected 1 oa call & 0 ds calls, got oa=%d ds=%d", tc.name, oaCalls.Load(), dsCalls.Load())
+			}
+			if GetQuotaCooldown("openai") == nil {
+				t.Fatalf("%s: expected openai cooldown recorded", tc.name)
+			}
+			// Subsequent call aborts with 0 HTTP calls
+			beforeOA := oaCalls.Load()
+			got2, rsn2 := InvokeWithFallback(context.Background(), DefaultBackend, true, "hello", 0, "run", &stderr)
+			if got2 != nil || !strings.Contains(rsn2, "Quota-/Budget-Cooldown") || oaCalls.Load() != beforeOA {
+				t.Fatalf("%s: expected cooldown abort with 0 HTTP calls, got res=%v reason=%q oa=%d", tc.name, got2, rsn2, oaCalls.Load())
+			}
+		})
+	}
+	ClearQuotaCooldown("openai")
+
+	// 5. Flex HTTP 401 does NOT retry Luna Standard
+	resetLog()
+	stderr.Reset()
+	oaHandler = func(r *http.Request, body map[string]any) (*http.Response, error) {
+		return makeJSONResponse(http.StatusUnauthorized, `{"error":{"message":"Invalid API key"}}`), nil
+	}
+	res, reason = InvokeWithFallback(context.Background(), DefaultBackend, true, "hello", 0, "run", &stderr)
+	if res != nil || reason == "" || oaCalls.Load() != 1 || dsCalls.Load() != 0 {
+		t.Fatalf("expected 401 to fail in 1 oa call without std/ds retry, res=%v reason=%q oa=%d ds=%d", res, reason, oaCalls.Load(), dsCalls.Load())
+	}
+
+	// 6. allowFallback=false (--no-fallback) prevents Flex->Luna Standard fallback
+	resetLog()
+	stderr.Reset()
+	oaHandler = func(r *http.Request, body map[string]any) (*http.Response, error) {
+		return makeJSONResponse(http.StatusTooManyRequests, `{"error":{"code":"flex_unavailable","message":"Resource unavailable"}}`), nil
+	}
+	res, reason = InvokeWithFallback(context.Background(), DefaultBackend, false, "hello", 0, "run", &stderr)
+	if res != nil || reason == "" || oaCalls.Load() != 1 || dsCalls.Load() != 0 {
+		t.Fatalf("expected --no-fallback to skip std retry, res=%v reason=%q oa=%d ds=%d", res, reason, oaCalls.Load(), dsCalls.Load())
+	}
+
+	// 7. backend="luna" with allowFallback=false omits service_tier, returns Tier="std/none", 100% cost
+	resetLog()
+	stderr.Reset()
+	oaHandler = func(r *http.Request, body map[string]any) (*http.Response, error) {
+		return makeJSONResponse(http.StatusOK, `{
+			"choices":[{"message":{"content":"Luna Direct OK"}}],
+			"usage":{"prompt_tokens":1000000,"completion_tokens":100000,"prompt_tokens_details":{"cached_tokens":200000}}
+		}`), nil
+	}
+	res, reason = InvokeWithFallback(context.Background(), "luna", false, "hello", 0, "run", &stderr)
+	if res == nil || reason != "" {
+		t.Fatalf("expected luna direct to succeed, got res=%v reason=%q", res, reason)
+	}
+	if oaCalls.Load() != 1 || dsCalls.Load() != 0 || len(seenServiceTiers) != 1 || seenServiceTiers[0] != nil {
+		t.Fatalf("expected 1 oa call with service_tier omitted, got oa=%d ds=%d tiers=%v", oaCalls.Load(), dsCalls.Load(), seenServiceTiers)
+	}
+	if res.Tier != "std/none" {
+		t.Fatalf("expected Tier=std/none, got %q", res.Tier)
+	}
+	assertCostClose(res.CostUSD, 0.132)
+
+	// 8. BuildStatsSnapshot defaults to DefaultBackend="openai" and Badges.OpenAI="FLEX (50%)"
+	snap := BuildStatsSnapshot(context.Background(), false, true, 10)
+	if snap.DefaultBackend != "openai" || snap.Badges.OpenAI != "FLEX (50%)" {
+		t.Fatalf("unexpected snapshot defaults: DefaultBackend=%q Badges.OpenAI=%q", snap.DefaultBackend, snap.Badges.OpenAI)
 	}
 }
