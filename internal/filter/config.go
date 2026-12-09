@@ -17,7 +17,7 @@ import (
 )
 
 const (
-	Version        = "2.4.0"
+	Version        = "2.5.0"
 	DefaultBackend = "openai"
 
 	DefaultQuotaCooldownS  = 1800.0
@@ -59,8 +59,8 @@ Regeln:
 - Nenne bei Diffs nur die semantischen Änderungen pro Datei und offensichtliche Risiken.
 - Antworte technisch präzise auf Deutsch (Code/Fehlermeldungen im Original belassen).`
 
-	UsageText = `Usage: ai-filter [--version] [--backend openai|flex|luna|deepseek] [--no-fallback] [tui|watch [--all] [--interval D] [--limit N] [--no-balance] | stats [--json [--balance-only] [--limit N]] [--all] [--no-balance] [--no-color|--color] [--drain-spool] [--clear-cooldown [openai|deepseek|all]] [--reset [deepseek|openai|local|all]] | map [<pfad>...] [--max-lines N] | run <cmd...> | read [-q "Frage"] <datei...> | hygiene | log [-q "Frage"] [<datei...>] | diff | commit | ask]
-Standard-Backend: openai (gpt-6-luna Standard / Luna) mit automatischem Fallback auf deepseek (deepseek-flash); --backend flex bzw. AI_OPENAI_SERVICE_TIER=flex aktiviert den 50 % Flex-Tarif (Fallback: Luna Standard).`
+	UsageText = `Usage: ai-filter [--version] [--backend openai|flex|luna|deepseek] [--no-fallback] [tui|watch [--all] [--interval D] [--limit N] [--no-balance] | stats [--audit [--days N]] [--json [--balance-only] [--limit N]] [--all] [--no-balance] [--no-color|--color] [--drain-spool] [--clear-cooldown [openai|deepseek|all]] [--reset [deepseek|openai|local|all]] | map [<pfad>...] [--max-lines N] | run <cmd...> | read [-q "Frage"] <datei...> | hygiene | log [-q "Frage"] [<datei...>] | diff | commit | ask]` + "\n" +
+		`Standard-Backend: openai (gpt-6-luna Standard / Luna) mit automatischem Fallback auf deepseek (deepseek-flash); --backend flex bzw. AI_OPENAI_SERVICE_TIER=flex aktiviert den 50 % Flex-Tarif (Fallback: Luna Standard).`
 )
 
 var (

@@ -40,6 +40,7 @@ type RawEntry struct {
 	IsLocal             bool     `json:"is_local,omitempty"`
 	RawIncludesPrestrip bool     `json:"raw_includes_prestrip,omitempty"`
 	SpoolID             string   `json:"spool_id,omitempty"`
+	CmdSlug             string   `json:"cmd_slug,omitempty"`
 
 	// Internal runtime metadata (not serialized to stats.jsonl)
 	provider  string
@@ -607,6 +608,7 @@ func RecordStats(mode string, res CallResult, prestripSavedTokens int, cwdOverri
 		CostUSD:             roundTo(res.CostUSD, 6),
 		PrestripSavedTokens: int64(maxInt(0, prestripSavedTokens)),
 		IsLocal:             res.Provider == "local",
+		CmdSlug:             res.CmdSlug,
 	}
 
 	if appendPrimaryStats(res.Provider, entry) {
@@ -631,6 +633,11 @@ func isPermissionError(err error) bool {
 
 // RecordLocalStats writes a 0-API local stat entry (map, pass-direct, pass-strip).
 func RecordLocalStats(mode string, rawBytesLen, outBytesLen int, elapsedS float64, tier, cwdOverride string, stderr io.Writer) {
+	RecordLocalStatsWithSlug(mode, rawBytesLen, outBytesLen, elapsedS, tier, cwdOverride, "", stderr)
+}
+
+// RecordLocalStatsWithSlug writes a 0-API local stat entry with an optional command slug.
+func RecordLocalStatsWithSlug(mode string, rawBytesLen, outBytesLen int, elapsedS float64, tier, cwdOverride, cmdSlug string, stderr io.Writer) {
 	var rawTok, filtTok int
 	if tier == "pass-direct" {
 		tok := 0
@@ -650,6 +657,7 @@ func RecordLocalStats(mode string, rawBytesLen, outBytesLen int, elapsedS float6
 		Provider:         "local",
 		Backend:          "ai-filter (local)",
 		Tier:             tier,
+		CmdSlug:          cmdSlug,
 		ElapsedS:         elapsedS,
 		RawTokens:        rawTok,
 		FilteredTokens:   filtTok,

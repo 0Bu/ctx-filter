@@ -114,6 +114,7 @@ type CallResult struct {
 	Content          string
 	Backend          string
 	Tier             string
+	CmdSlug          string
 	ElapsedS         float64
 	RawTokens        int
 	FilteredTokens   int

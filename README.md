@@ -21,6 +21,7 @@ go build -o ~/.local/bin/ai-filter ./cmd/ai-filter
 - `AI_FILTER_CACHE` (Standard: `1`, `0` = aus) und `AI_FILTER_CACHE_TTL_S` (Standard: `1200` Sekunden = 20 Min.): Lokaler SHA-256-Antwort-Cache für idempotente Vorfilter-Anfragen (`run`, `read`, `diff`, `hygiene`, `log`, `commit`).
 - `AI_FILTER_TEE` (Standard: `1`, `0` = aus) und `AI_FILTER_TEE_MAX_FILES` (Standard: `20`): Archiviert bei fehlgeschlagenen `run`-Aufrufen (`exitCode != 0`) oder großen gekürzten Outputs (≥ 16 KB) das bereinigte und Secret-redacted Roh-Log im Ringbuffer (`~/.local/state/agy-filter/tee/`) und gibt `[Roh-Log: <pfad>]` aus.
 - **Lokale Vorfilterung (`prestrip` & `passthrough`):** Entfernt Build-/Docker-/APT-/esptool-Noise, bestandene Testzeilen, repetitive Log-Muster sowie generierte Diff-Hunks (`go.sum`, `.pb.go`, `.snap`, Lockfiles) und reicht kompakte Outputs (inkl. `diff`) direkt ohne API-Call durch.
+- **Audit & `cmd_slug`-Tracking (`stats --audit`):** `run`-Aufrufe protokollieren den harmlosen Befehls-Slug (`cmd_slug`) in `stats.jsonl`; `ai-filter stats --audit [--days 7] [--json]` liefert eine Read-only-Auswertung über 24h- & Mehrtages-Trends, Top-Kostentreiber, Anomalien (>60k Tokens nach Prestrip, <20 % Ersparnis, >20 s, Duplikat-Verdacht) sowie `tee`-Logs.
 
 ## TUI-Bedienung (`ai-filter` / `ai-filter tui` / `ai-filter watch`)
 - `1` / `2` / `3` oder `Tab` / `Shift+Tab`: Views wechseln (*Übersicht*, *Aufrufe*, *Workspaces & Health*)

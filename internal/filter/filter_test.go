@@ -1527,3 +1527,211 @@ func TestTeeRawLogArchivingRedactionAndRingbuffer(t *testing.T) {
 		t.Fatalf("expected AI_FILTER_TEE=0 to disable archiving, got %q", p)
 	}
 }
+
+func TestCmdSlugAndStatsAudit(t *testing.T) {
+	_, stateDir, _ := setupIsolatedFilterEnv(t)
+	t.Setenv("OPENAI_API_KEY", "oa-test-key")
+	t.Setenv("OPENAI_BASE_URL", "https://openai.test")
+	t.Setenv("AI_FILTER_HEARTBEAT_S", "0")
+
+	prevTransport := httpTransport
+	httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return makeJSONResponse(http.StatusOK, `{
+			"service_tier":"default",
+			"choices":[{"message":{"content":"LLM Zusammenfassung"}}],
+			"usage":{"prompt_tokens":400,"completion_tokens":20}
+		}`), nil
+	})
+	t.Cleanup(func() { httpTransport = prevTransport })
+
+	// 1. `run` records cmd_slug for pass-direct, pass-strip, and cloud LLM calls
+	var out, errBuf bytes.Buffer
+	code := RunCLI([]string{"ai-filter", "run", "echo", "hello-slug"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 0 {
+		t.Fatalf("expected pass-direct run exit 0, got %d (err=%q)", code, errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	stripScript := `i=1; while [ $i -le 130 ]; do echo "unique slug log line $i"; i=$((i+1)); done`
+	code = RunCLI([]string{"ai-filter", "run", "sh", "-c", stripScript}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 0 {
+		t.Fatalf("expected pass-strip run exit 0, got %d (err=%q)", code, errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	llmScript := `i=1; while [ $i -le 130 ]; do echo "error: subsystem_${i} failed check_$(($i % 17)) at offset_${i}"; i=$((i+1)); done`
+	localEntries := LoadStatsFile(StatsPathFor("local"), "local")
+	if len(localEntries) < 2 || localEntries[0].CmdSlug != "echo_hello-slug" || localEntries[1].CmdSlug != "sh_-c" {
+		t.Fatalf("expected cmd_slug=echo_hello-slug & sh_-c in local stats, got %+v", localEntries)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = RunCLI([]string{"ai-filter", "run", "sh", "-c", llmScript}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 0 {
+		t.Fatalf("expected llm run exit 0, got %d (err=%q)", code, errBuf.String())
+	}
+	oaEntries := LoadStatsFile(StatsPathFor("openai"), "openai")
+	if len(oaEntries) == 0 || oaEntries[len(oaEntries)-1].CmdSlug != "sh_-c" {
+		t.Fatalf("expected cmd_slug=sh_-c in openai stats, got %+v", oaEntries)
+	}
+
+	// 2. Populate synthetic multi-day entries + tee file for BuildAuditReport / CLI --audit
+	nowLocal := time.Now()
+	nowUTC := nowLocal.UTC()
+	todayStr := nowLocal.Format("2006-01-02")
+	prevDayLocal := nowLocal.AddDate(0, 0, -2)
+	prevDayStr := prevDayLocal.Format("2006-01-02")
+	ts1 := nowUTC.Add(-2 * time.Hour).Format(time.RFC3339)
+	ts2 := nowUTC.Add(-90 * time.Minute).Format(time.RFC3339)
+	ts3 := nowUTC.Add(-45 * time.Minute).Format(time.RFC3339)
+	ts4 := nowUTC.Add(-35 * time.Minute).Format(time.RFC3339)
+	ts5 := nowUTC.Add(-20 * time.Minute).Format(time.RFC3339)
+	tsPrev := prevDayLocal.UTC().Format(time.RFC3339)
+
+	cacheTier := "cache-hit"
+	stripTier := "pass-strip"
+	directTier := "pass-direct"
+	stdTier := "standard"
+
+	if err := os.MkdirAll(filepath.Dir(StatsPathFor("openai")), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(StatsPathFor("local")), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	synthCloud := []RawEntry{
+		{
+			TS: tsPrev, Date: prevDayStr, CWD: "/tmp/ws-alpha", Mode: "run", CmdSlug: "idf-docker_sh",
+			Backend: "gpt-6-luna", Tier: &stdTier, ElapsedS: 3.0, RawTokens: 5000, FilteredTokens: 500,
+			PromptTokens: 4200, CompletionTokens: 100, CostUSD: 0.0020, PrestripSavedTokens: 1000,
+		},
+		{
+			TS: ts1, Date: todayStr, CWD: "/tmp/ws-alpha", Mode: "run", CmdSlug: "idf-docker_sh",
+			Backend: "gpt-6-luna", Tier: &stdTier, ElapsedS: 24.5, RawTokens: 90000, FilteredTokens: 1200,
+			PromptTokens: 70000, CompletionTokens: 300, CostUSD: 0.0150, PrestripSavedTokens: 20000,
+		},
+		{
+			TS: ts2, Date: todayStr, CWD: "/tmp/ws-alpha", Mode: "diff",
+			Backend: "gpt-6-luna", Tier: &stdTier, ElapsedS: 2.0, RawTokens: 1000, FilteredTokens: 1200,
+			PromptTokens: 1100, CompletionTokens: 200, CostUSD: 0.0010,
+		},
+		{
+			TS: ts3, Date: todayStr, CWD: "/tmp/ws-beta", Mode: "run", CmdSlug: "pytest",
+			Backend: "gpt-6-luna", Tier: &stdTier, ElapsedS: 4.0, RawTokens: 10000, FilteredTokens: 400,
+			PromptTokens: 8000, CompletionTokens: 100, CostUSD: 0.0030,
+		},
+		{
+			TS: ts4, Date: todayStr, CWD: "/tmp/ws-beta", Mode: "run", CmdSlug: "pytest",
+			Backend: "gpt-6-luna", Tier: &stdTier, ElapsedS: 4.2, RawTokens: 10050, FilteredTokens: 410,
+			PromptTokens: 8050, CompletionTokens: 100, CostUSD: 0.0030,
+		},
+	}
+	var oaLines strings.Builder
+	for _, e := range synthCloud {
+		b, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		oaLines.Write(b)
+		oaLines.WriteByte('\n')
+	}
+	if err := os.WriteFile(StatsPathFor("openai"), []byte(oaLines.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	synthLocal := []RawEntry{
+		{
+			TS: ts5, Date: todayStr, CWD: "/tmp/ws-beta", Mode: "run", CmdSlug: "pytest",
+			Backend: "ai-filter (local-cache)", Tier: &cacheTier, ElapsedS: 0.01,
+			RawTokens: 8000, FilteredTokens: 400, IsLocal: true, CostUSD: 0.0,
+		},
+		{
+			TS: ts5, Date: todayStr, CWD: "/tmp/ws-alpha", Mode: "run", CmdSlug: "go_test",
+			Backend: "ai-filter (local)", Tier: &stripTier, ElapsedS: 0.2,
+			RawTokens: 5000, FilteredTokens: 300, IsLocal: true, CostUSD: 0.0,
+		},
+		{
+			TS: ts5, Date: todayStr, CWD: "/tmp/ws-alpha", Mode: "run", CmdSlug: "echo",
+			Backend: "ai-filter (local)", Tier: &directTier, ElapsedS: 0.05,
+			RawTokens: 100, FilteredTokens: 100, IsLocal: true, CostUSD: 0.0,
+		},
+	}
+	var locLines strings.Builder
+	for _, e := range synthLocal {
+		b, err := json.Marshal(e)
+		if err != nil {
+			t.Fatal(err)
+		}
+		locLines.Write(b)
+		locLines.WriteByte('\n')
+	}
+	if err := os.WriteFile(StatsPathFor("local"), []byte(locLines.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	teePath := SaveTeeRawLog("idf-docker_sh", []byte("synthetic failing build log\nerror: boom\n"))
+	if teePath == "" || !strings.HasPrefix(teePath, filepath.Join(stateDir, "tee")) {
+		t.Fatalf("expected SaveTeeRawLog in %s/tee, got %q", stateDir, teePath)
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = RunCLI([]string{"ai-filter", "stats", "--audit", "--days", "7", "--json"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 0 {
+		t.Fatalf("expected stats --audit --json exit 0, got %d (err=%q)", code, errBuf.String())
+	}
+
+	var rep AuditReport
+	if err := json.Unmarshal(out.Bytes(), &rep); err != nil {
+		t.Fatalf("invalid audit json: %v\nraw=%s", err, out.String())
+	}
+	if !rep.StatsReadable || len(rep.UnreadablePaths) != 0 {
+		t.Fatalf("expected stats_readable=true, got readable=%v unreadable=%v", rep.StatsReadable, rep.UnreadablePaths)
+	}
+	if rep.WindowTotal.Calls != 8 || rep.Last24h.Calls != 7 {
+		t.Fatalf("unexpected call counts: window=%d last24h=%d", rep.WindowTotal.Calls, rep.Last24h.Calls)
+	}
+	if rep.Last24h.CacheHits != 1 || rep.Last24h.PassStrip != 1 || rep.Last24h.PassDirectCalls != 1 {
+		t.Fatalf("unexpected local breakdown in last24h: %+v", rep.Last24h)
+	}
+	if len(rep.Daily) != 2 {
+		t.Fatalf("expected 2 daily buckets, got %d (%+v)", len(rep.Daily), rep.Daily)
+	}
+	if len(rep.TopByCost) == 0 || rep.TopByCost[0].Key != "run:idf-docker_sh" {
+		t.Fatalf("expected run:idf-docker_sh as top cost driver, got %+v", rep.TopByCost)
+	}
+	if len(rep.Anomalies24h.LargePayloads) != 1 || rep.Anomalies24h.LargePayloads[0].PostPrestripTokens != 70000 {
+		t.Fatalf("expected 1 large payload (70k), got %+v", rep.Anomalies24h.LargePayloads)
+	}
+	if len(rep.Anomalies24h.SlowCalls) != 1 || rep.Anomalies24h.SlowCalls[0].ElapsedS != 24.5 {
+		t.Fatalf("expected 1 slow call (24.5s), got %+v", rep.Anomalies24h.SlowCalls)
+	}
+	if len(rep.Anomalies24h.LowSavings) != 1 || rep.Anomalies24h.LowSavings[0].Mode != "diff" {
+		t.Fatalf("expected 1 low/negative savings diff outlier, got %+v", rep.Anomalies24h.LowSavings)
+	}
+	if rep.Anomalies24h.DuplicateSuspects != 1 {
+		t.Fatalf("expected 1 duplicate suspect, got %d", rep.Anomalies24h.DuplicateSuspects)
+	}
+	if len(rep.TeeFiles) == 0 || rep.TeeFiles[0].Path != teePath {
+		t.Fatalf("expected tee file %q in report, got %+v", teePath, rep.TeeFiles)
+	}
+
+	// 3. Text output and invalid --days handling
+	out.Reset()
+	errBuf.Reset()
+	code = RunCLI([]string{"ai-filter", "stats", "--audit", "--no-color"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 0 || !strings.Contains(out.String(), "run:idf-docker_sh") || !strings.Contains(out.String(), "ai-filter Audit") {
+		t.Fatalf("unexpected audit text output: code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = RunCLI([]string{"ai-filter", "stats", "--audit", "--days", "0"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 2 {
+		t.Fatalf("expected exit 2 for --days 0, got %d", code)
+	}
+}

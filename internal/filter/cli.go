@@ -221,6 +221,30 @@ func parseStatsLimit(rest []string, def int) (int, error) {
 	return def, nil
 }
 
+func parseStatsDays(rest []string, def int) (int, error) {
+	for i := 0; i < len(rest); i++ {
+		tok := rest[i]
+		if tok == "--days" {
+			if i+1 >= len(rest) {
+				return 0, errors.New("Option --days erwartet eine Ganzzahl (1..365)")
+			}
+			v, err := strconv.Atoi(rest[i+1])
+			if err != nil || v < 1 || v > 365 {
+				return 0, errors.New("Option --days muss zwischen 1 und 365 liegen")
+			}
+			return v, nil
+		}
+		if strings.HasPrefix(tok, "--days=") {
+			v, err := strconv.Atoi(strings.SplitN(tok, "=", 2)[1])
+			if err != nil || v < 1 || v > 365 {
+				return 0, errors.New("Option --days muss zwischen 1 und 365 liegen")
+			}
+			return v, nil
+		}
+	}
+	return def, nil
+}
+
 func parseClearCooldownTarget(rest []string) (string, bool) {
 	for idx, tok := range rest {
 		if tok == "--clear-cooldown" {
@@ -339,7 +363,23 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 
 	if hasFlag(rest, "--drain-spool") {
 		res := DrainSpoolReport()
+		if hasFlag(rest, "--audit") {
+		days, err := parseStatsDays(rest, 7)
+		if err != nil {
+			fmt.Fprintf(stderr, "[ai-filter] %v\n", err)
+			return 2
+		}
+		rep := BuildAuditReport(days)
 		if hasJSON {
+			b, _ := json.Marshal(rep)
+			fmt.Fprintln(stdout, string(b))
+		} else {
+			fmt.Fprintln(stdout, FormatAuditText(rep, ResolveColor(forceColor, stdoutIsTTY)))
+		}
+		return 0
+	}
+
+	if hasJSON {
 			b, _ := json.Marshal(res)
 			fmt.Fprintln(stdout, string(b))
 		} else if res.OK {
@@ -359,7 +399,23 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 
 	if cdTarget, ok := parseClearCooldownTarget(rest); ok {
 		res, code := ClearCooldownReport(cdTarget)
+		if hasFlag(rest, "--audit") {
+		days, err := parseStatsDays(rest, 7)
+		if err != nil {
+			fmt.Fprintf(stderr, "[ai-filter] %v\n", err)
+			return 2
+		}
+		rep := BuildAuditReport(days)
 		if hasJSON {
+			b, _ := json.Marshal(rep)
+			fmt.Fprintln(stdout, string(b))
+		} else {
+			fmt.Fprintln(stdout, FormatAuditText(rep, ResolveColor(forceColor, stdoutIsTTY)))
+		}
+		return 0
+	}
+
+	if hasJSON {
 			b, _ := json.Marshal(res)
 			fmt.Fprintln(stdout, string(b))
 		} else if code == 0 {
@@ -381,6 +437,22 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 			}
 		}
 		return ResetStats(target, stdout, stderr)
+	}
+
+	if hasFlag(rest, "--audit") {
+		days, err := parseStatsDays(rest, 7)
+		if err != nil {
+			fmt.Fprintf(stderr, "[ai-filter] %v\n", err)
+			return 2
+		}
+		rep := BuildAuditReport(days)
+		if hasJSON {
+			b, _ := json.Marshal(rep)
+			fmt.Fprintln(stdout, string(b))
+		} else {
+			fmt.Fprintln(stdout, FormatAuditText(rep, ResolveColor(forceColor, stdoutIsTTY)))
+		}
+		return 0
 	}
 
 	if hasJSON {
@@ -504,6 +576,7 @@ func RunCLI(
 	var rawBytes []byte
 	var teeRawBytes []byte
 	var teeSlug string
+	var runCmdSlug string
 	teeEligible := false
 	prestripSavedTokens := 0
 	hasRawInput := true
@@ -639,15 +712,16 @@ func RunCLI(
 			}
 			return exitCode
 		}
+		runSlug := BuildTeeSlug(rest)
+		runCmdSlug = runSlug
 		if FitsPassthrough(rawBytes) {
-			RecordLocalStats("run", len(rawBytes), len(rawBytes), time.Since(tRun).Seconds(), "pass-direct", inferredCWD, stderr)
+			RecordLocalStatsWithSlug("run", len(rawBytes), len(rawBytes), time.Since(tRun).Seconds(), "pass-direct", inferredCWD, runSlug, stderr)
 			_, _ = stdout.Write(rawBytes)
 			return exitCode
 		}
 
 		origRawBytes := rawBytes
 		origLen := len(rawBytes)
-		runSlug := BuildTeeSlug(rest)
 		rawBytes = PrestripBuildLog(rawBytes)
 		if origLen > len(rawBytes) {
 			prestripSavedTokens = (origLen - len(rawBytes)) / 4
@@ -659,7 +733,7 @@ func RunCLI(
 				tierName = "pass-strip"
 				inLen = origLen
 			}
-			RecordLocalStats("run", inLen, len(rawBytes), time.Since(tRun).Seconds(), tierName, inferredCWD, stderr)
+			RecordLocalStatsWithSlug("run", inLen, len(rawBytes), time.Since(tRun).Seconds(), tierName, inferredCWD, runSlug, stderr)
 			_, _ = stdout.Write(rawBytes)
 			if tierName == "pass-strip" && (exitCode != 0 || origLen >= TeeMinArchiveBytes) {
 				if teePath := SaveTeeRawLog(runSlug, origRawBytes); teePath != "" {
@@ -905,6 +979,7 @@ func RunCLI(
 					Provider:       "local",
 					Backend:        "ai-filter (local-cache)",
 					Tier:           "cache-hit",
+					CmdSlug:        runCmdSlug,
 					ElapsedS:       time.Since(tCache).Seconds(),
 					RawTokens:      rawTok,
 					FilteredTokens: filtTok,
@@ -959,6 +1034,7 @@ func RunCLI(
 		})
 	}
 
+	result.CmdSlug = runCmdSlug
 	RecordStats(mode, *result, prestripSavedTokens, inferredCWD, stderr)
 	fmt.Fprintln(stdout, result.Content)
 	fmt.Fprintln(stdout)
