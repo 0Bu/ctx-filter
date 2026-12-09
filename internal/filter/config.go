@@ -17,15 +17,18 @@ import (
 )
 
 const (
-	Version = "2.1.1"
+	Version        = "2.3.0"
+	DefaultBackend = "openai"
 
 	DefaultQuotaCooldownS = 1800.0
 
 	FrontierInputPricePerM = 3.00
 
-	OpenAIInputPerM  = 0.10
-	OpenAICachedPerM = 0.01
-	OpenAIOutPerM    = 0.50
+	OpenAIInputPerM          = 0.10
+	OpenAICachedPerM         = 0.01
+	OpenAIOutPerM            = 0.50
+	OpenAIFlexMultiplier     = 0.5
+	DefaultOpenAIServiceTier = "flex"
 
 	DeepSeekMissPerM = 0.30
 	DeepSeekHitPerM  = 0.006
@@ -51,8 +54,8 @@ Regeln:
 - Nenne bei Diffs nur die semantischen Änderungen pro Datei und offensichtliche Risiken.
 - Antworte technisch präzise auf Deutsch (Code/Fehlermeldungen im Original belassen).`
 
-	UsageText = `Usage: ai-filter [--version] [--backend deepseek|openai] [--no-fallback] [tui|watch [--all] [--interval D] [--limit N] [--no-balance] | stats [--json [--balance-only] [--limit N]] [--all] [--no-balance] [--no-color|--color] [--drain-spool] [--clear-cooldown [openai|deepseek|all]] [--reset [deepseek|openai|local|all]] | map [<pfad>...] [--max-lines N] | run <cmd...> | read [-q "Frage"] <datei...> | hygiene | log [-q "Frage"] [<datei...>] | diff | commit | ask]
-Standard-Backend: deepseek (deepseek-flash) mit automatischem Fallback auf openai (gpt-6-luna); --backend wählt das primäre Backend, Fallback bleibt aktiv sofern nicht --no-fallback gesetzt ist.`
+	UsageText = `Usage: ai-filter [--version] [--backend openai|flex|luna|deepseek] [--no-fallback] [tui|watch [--all] [--interval D] [--limit N] [--no-balance] | stats [--json [--balance-only] [--limit N]] [--all] [--no-balance] [--no-color|--color] [--drain-spool] [--clear-cooldown [openai|deepseek|all]] [--reset [deepseek|openai|local|all]] | map [<pfad>...] [--max-lines N] | run <cmd...> | read [-q "Frage"] <datei...> | hygiene | log [-q "Frage"] [<datei...>] | diff | commit | ask]
+Standard-Backend: openai (gpt-6-luna, Flex-Tarif) mit automatischem Fallback auf gpt-6-luna Standard (Luna); --backend wählt das primäre Backend, Fallback bleibt aktiv sofern nicht --no-fallback gesetzt ist.`
 )
 
 var (
@@ -483,6 +486,50 @@ func ResolveOpenAIEffort(mode string) string {
 		return eff
 	}
 	return "low"
+}
+
+// ResolveOpenAIServiceTier resolves the OpenAI service_tier setting ("flex", "default", "auto", "priority").
+func ResolveOpenAIServiceTier() string {
+	raw := strings.ToLower(getEnvDual("AI_OPENAI_SERVICE_TIER", "AGY_OPENAI_SERVICE_TIER"))
+	switch raw {
+	case "", "flex":
+		return "flex"
+	case "default", "standard", "flat", "off", "none":
+		return "default"
+	case "auto":
+		return "auto"
+	case "priority":
+		return "priority"
+	default:
+		return DefaultOpenAIServiceTier
+	}
+}
+
+// ResolveOpenAIFlexFallback reports whether automatic fallback from flex to default tier is enabled.
+func ResolveOpenAIFlexFallback() bool {
+	val := strings.ToLower(strings.TrimSpace(getEnvDual("AI_OPENAI_FLEX_FALLBACK", "AGY_OPENAI_FLEX_FALLBACK")))
+	switch val {
+	case "0", "false", "off", "no":
+		return false
+	default:
+		return true
+	}
+}
+
+// OpenAIBadgeLabel returns the display badge label for the active OpenAI service tier.
+func OpenAIBadgeLabel() string {
+	switch ResolveOpenAIServiceTier() {
+	case "flex":
+		return "FLEX (50%)"
+	case "default":
+		return "FLAT"
+	case "auto":
+		return "AUTO"
+	case "priority":
+		return "PRIORITY"
+	default:
+		return "FLEX (50%)"
+	}
 }
 
 // SafeErrorStr sanitizes an error message by redacting known secrets and truncating to 240 runes.

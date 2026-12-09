@@ -57,11 +57,17 @@ func (m Model) renderHeader() string {
 
 	defBackend := m.snap.DefaultBackend
 	if defBackend == "" {
-		defBackend = "deepseek"
+		defBackend = "openai"
 	}
 	defLabel := "Def: " + defBackend
+	if defBackend == "openai" && strings.HasPrefix(m.snap.Badges.OpenAI, "FLEX") {
+		defLabel = "Def: openai-flex"
+	}
 	if innerW < 88 {
 		defLabel = defBackend
+		if defBackend == "openai" && strings.HasPrefix(m.snap.Badges.OpenAI, "FLEX") {
+			defLabel = "oa-flex"
+		}
 	}
 	defBadge := m.styles.BadgeAccent.Render(defLabel)
 
@@ -630,7 +636,11 @@ func (m Model) renderCallRow(c data.CallEntry, innerW int, selected bool) string
 				tierStyle = m.styles.Success
 			}
 		} else if c.Provider == "openai" {
-			tierStyle = m.styles.Cyan
+			if strings.HasPrefix(c.Tier, "flex") {
+				tierStyle = m.styles.Success
+			} else {
+				tierStyle = m.styles.Cyan
+			}
 		}
 		line += fmt.Sprintf(" │ %s", tierStyle.Render(PadRight(c.Tier, 11)))
 	}
@@ -1085,7 +1095,7 @@ func (m Model) buildHelpLines(innerW int) []string {
 		{"pass-strip", "Nach ANSI-/Lockfile-Stripping kurz genug (0 API-Tokens)."},
 		{"pass-direct", "Bereits kurz (≤120 Z. & ≤6 KB), 1:1 ausgegeben ([p] ein/aus)."},
 		{"Prestrip vor API", "Schon vor dem Cloud-Aufruf lokal entfernte Tokens."},
-		{"Tier", "Peak/Off-Peak (DeepSeek), effort=none|low (OpenAI) od. lokal."},
+		{"Tier", "Peak/Off-Peak (DeepSeek), flex/std+effort (OpenAI) od. lokal."},
 		{"Sp (SP)", "Aufruf liegt noch im Sandbox-Spool (noch nicht gedrainet)."},
 	})
 

@@ -85,6 +85,15 @@ type TUIConfig struct {
 	RepairLockBin  string
 }
 
+func isValidBackend(b string) bool {
+	switch b {
+	case "openai", "flex", "openai-flex", "luna", "openai-std", "deepseek":
+		return true
+	default:
+		return false
+	}
+}
+
 // ParseGlobalOptions extracts global backend/fallback flags before and (for non-run modes) after the subcommand.
 func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
 	prog := "ai-filter"
@@ -99,10 +108,10 @@ func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
 		defaultBackend = "openai"
 	} else {
 		envBackend := strings.ToLower(getEnvDual("AI_FILTER_BACKEND", "AGY_FILTER_BACKEND"))
-		if envBackend == "openai" || envBackend == "deepseek" {
+		if isValidBackend(envBackend) {
 			defaultBackend = envBackend
 		} else {
-			defaultBackend = "deepseek"
+			defaultBackend = DefaultBackend
 		}
 	}
 
@@ -117,7 +126,7 @@ func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
 		arg := args[i]
 		if arg == "-b" || arg == "--backend" {
 			if i+1 >= len(args) {
-				return "", false, nil, errors.New("Option --backend erwartet 'openai' oder 'deepseek'")
+				return "", false, nil, errors.New("Option --backend erwartet 'openai', 'flex', 'luna' oder 'deepseek'")
 			}
 			defaultBackend = strings.TrimSpace(strings.ToLower(args[i+1]))
 			i += 2
@@ -146,7 +155,7 @@ func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
 				tok := rest[j]
 				if tok == "-b" || tok == "--backend" {
 					if j+1 >= len(rest) {
-						return "", false, nil, errors.New("Option --backend erwartet 'openai' oder 'deepseek'")
+						return "", false, nil, errors.New("Option --backend erwartet 'openai', 'flex', 'luna' oder 'deepseek'")
 					}
 					defaultBackend = strings.TrimSpace(strings.ToLower(rest[j+1]))
 					j += 2
@@ -169,8 +178,8 @@ func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
 		}
 	}
 
-	if defaultBackend != "openai" && defaultBackend != "deepseek" {
-		return "", false, nil, fmt.Errorf("Ungültiges Backend '%s' (erlaubt: openai, deepseek)", defaultBackend)
+	if !isValidBackend(defaultBackend) {
+		return "", false, nil, fmt.Errorf("Ungültiges Backend '%s' (erlaubt: openai, flex, luna, deepseek)", defaultBackend)
 	}
 	return defaultBackend, allowFallback, rest, nil
 }

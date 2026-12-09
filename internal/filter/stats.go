@@ -667,9 +667,12 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 	today := nowLocal.Format("2006-01-02")
 
 	envBackend := strings.ToLower(getEnvDual("AI_FILTER_BACKEND", "AGY_FILTER_BACKEND"))
-	defaultBackend := "deepseek"
-	if envBackend == "openai" || envBackend == "deepseek" {
-		defaultBackend = envBackend
+	defaultBackend := DefaultBackend
+	switch envBackend {
+	case "deepseek":
+		defaultBackend = "deepseek"
+	case "openai", "flex", "openai-flex", "luna", "openai-std":
+		defaultBackend = "openai"
 	}
 	fallbackEnabled := getEnvDual("AI_FILTER_FALLBACK", "AGY_FILTER_FALLBACK") != "0"
 	peakNow := IsDeepSeekPeak(nowUTC)
@@ -871,7 +874,7 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 		DefaultBackend:    defaultBackend,
 		FallbackEnabled:   fallbackEnabled,
 		Badges: data.Badges{
-			OpenAI:        "FLAT",
+			OpenAI:        OpenAIBadgeLabel(),
 			DeepSeekPeak:  peakNow,
 			DeepSeekLabel: dsLabel,
 			Local:         "0-API",
@@ -1195,7 +1198,7 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 	if peakNow {
 		dsBadge = c("DeepSeek: PEAK", "1", "33")
 	}
-	oaBadge := c("OpenAI: FLAT", "1", "96")
+	oaBadge := c("OpenAI: "+OpenAIBadgeLabel(), "1", "96")
 	locBadge := c("Lokal: 0-API", "1", "90")
 
 	section := func(title string) {
@@ -1480,6 +1483,8 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 			} else {
 				tierCol = c(tierCol, "32")
 			}
+		} else if prov == "openai" && strings.HasPrefix(tier, "flex") {
+			tierCol = c(tierCol, "32")
 		} else if tier != "-" {
 			tierCol = c(tierCol, "36")
 		}
