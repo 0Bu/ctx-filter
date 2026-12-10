@@ -499,10 +499,7 @@ func callOpenAIWithTier(ctx context.Context, userContent string, systemOverheadT
 	}
 
 	model := ResolveOpenAIModel()
-	baseURL := strings.TrimRight(os.Getenv("OPENAI_BASE_URL"), "/")
-	if baseURL == "" {
-		baseURL = "https://api.openai.com/v1"
-	}
+	baseURL := ResolveOpenAIBaseURL()
 	effort := ResolveOpenAIEffort(mode)
 	if requestedTier == "" {
 		requestedTier = ResolveOpenAIServiceTier()

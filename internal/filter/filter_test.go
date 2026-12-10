@@ -1505,17 +1505,17 @@ func TestTeeRawLogArchivingRedactionAndRingbuffer(t *testing.T) {
 		t.Fatalf("expected [Roh-Log: ...] after LLM run, got:\n%s", out.String())
 	}
 
-	// 3. Short pass-direct `run` (even with exit != 0) does NOT create a tee file
+	// 3. A short failed run archives the log and preserves stdout.
 	beforeFiles, _ := os.ReadDir(filepath.Join(stateDir, "tee"))
 	out.Reset()
 	errBuf.Reset()
 	code = RunCLI([]string{"ctx", "run", "sh", "-c", "echo short fail; exit 4"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
-	if code != 4 || extractTeePath(out.String()) != "" {
-		t.Fatalf("expected short pass-direct run NOT to emit tee, code=%d out=%q", code, out.String())
+	if code != 4 || out.String() != "short fail\n" || extractTeePath(errBuf.String()) == "" {
+		t.Fatalf("expected short failed run to archive on stderr, code=%d out=%q stderr=%q", code, out.String(), errBuf.String())
 	}
 	afterFiles, _ := os.ReadDir(filepath.Join(stateDir, "tee"))
-	if len(afterFiles) != len(beforeFiles) {
-		t.Fatalf("expected no tee file created on pass-direct, before=%d after=%d", len(beforeFiles), len(afterFiles))
+	if len(afterFiles) != len(beforeFiles)+1 {
+		t.Fatalf("expected one tee file created on failure, before=%d after=%d", len(beforeFiles), len(afterFiles))
 	}
 
 	// 4. Large piped `log` (>= 16 KB) creates log_stdin tee file; file-based `log <file>` does NOT

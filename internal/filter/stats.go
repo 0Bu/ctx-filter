@@ -251,14 +251,12 @@ func appendPrimaryStats(provider string, entry RawEntry) bool {
 	}
 	defer f.Close()
 
-	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
-	defer func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }()
-
-	if _, err := f.Write(line); err != nil {
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		return false
 	}
-	_ = f.Sync()
-	return true
+	defer func() { _ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN) }()
+
+	return appendStatsBatch(f, string(line)) == nil
 }
 
 func appendSpoolStats(provider string, entry RawEntry) (bool, error) {
@@ -296,7 +294,7 @@ func appendSpoolStats(provider string, entry RawEntry) (bool, error) {
 				return
 			}
 			defer sf.Close()
-			if _, err := sf.Write(rawLine); err != nil {
+			if err := appendStatsBatch(sf, string(rawLine)); err != nil {
 				lastErr = err
 				return
 			}
@@ -309,10 +307,10 @@ func appendSpoolStats(provider string, entry RawEntry) (bool, error) {
 	return false, lastErr
 }
 
-func drainProviderInLockedDir(spoolDir, provider string) {
+func drainProviderInLockedDir(spoolDir, provider string) error {
 	dirEntries, err := os.ReadDir(spoolDir)
 	if err != nil {
-		return
+		return err
 	}
 	activeName := provider + ".jsonl"
 	orphanPrefix := provider + ".draining."
@@ -328,20 +326,22 @@ func drainProviderInLockedDir(spoolDir, provider string) {
 	}
 	sort.Strings(orphans)
 	if !hasActive && len(orphans) == 0 {
-		return
+		return nil
 	}
 
 	primaryPath := StatsPathFor(provider)
 	if err := os.MkdirAll(filepath.Dir(primaryPath), 0o755); err != nil {
-		return
+		return err
 	}
 	primF, err := os.OpenFile(primaryPath, os.O_CREATE|os.O_RDWR, 0o644)
 	if err != nil {
-		return
+		return err
 	}
 	defer primF.Close()
 
-	_ = syscall.Flock(int(primF.Fd()), syscall.LOCK_EX)
+	if err := syscall.Flock(int(primF.Fd()), syscall.LOCK_EX); err != nil {
+		return err
+	}
 	defer func() { _ = syscall.Flock(int(primF.Fd()), syscall.LOCK_UN) }()
 
 	batchFiles := append([]string(nil), orphans...)
@@ -351,14 +351,17 @@ func drainProviderInLockedDir(spoolDir, provider string) {
 		if err := os.Rename(activePath, claimPath); err == nil {
 			batchFiles = append(batchFiles, claimPath)
 		} else if !os.IsNotExist(err) {
-			return
+			return err
 		}
 	}
 	if len(batchFiles) == 0 {
-		return
+		return nil
 	}
 
-	existingBytes, _ := io.ReadAll(primF)
+	existingBytes, err := io.ReadAll(primF)
+	if err != nil {
+		return err
+	}
 	existingText := DecodeUTF8Replace(existingBytes)
 	needsLeadingNL := len(existingText) > 0 && !strings.HasSuffix(existingText, "\n")
 
@@ -378,7 +381,7 @@ func drainProviderInLockedDir(spoolDir, provider string) {
 	for _, bf := range batchFiles {
 		raw, err := os.ReadFile(bf)
 		if err != nil {
-			continue
+			return err
 		}
 		for _, ln := range splitLinesLikePython(DecodeUTF8Replace(raw)) {
 			sLn := strings.TrimSpace(ln)
@@ -386,8 +389,8 @@ func drainProviderInLockedDir(spoolDir, provider string) {
 				continue
 			}
 			var entry RawEntry
-			if json.Unmarshal([]byte(sLn), &entry) != nil {
-				continue
+			if err := json.Unmarshal([]byte(sLn), &entry); err != nil {
+				return fmt.Errorf("ungültiger Spool-Eintrag in %s: %w", bf, err)
 			}
 			if entry.SpoolID != "" {
 				if seenIDs[entry.SpoolID] {
@@ -397,7 +400,7 @@ func drainProviderInLockedDir(spoolDir, provider string) {
 			}
 			norm, err := json.Marshal(entry)
 			if err != nil {
-				continue
+				return err
 			}
 			toWrite.Write(norm)
 			toWrite.WriteByte('\n')
@@ -405,28 +408,56 @@ func drainProviderInLockedDir(spoolDir, provider string) {
 	}
 
 	if toWrite.Len() > 0 {
-		if _, err := primF.Seek(0, io.SeekEnd); err == nil {
-			if needsLeadingNL {
-				_, _ = primF.WriteString("\n")
-			}
-			_, _ = primF.WriteString(toWrite.String())
-			_ = primF.Sync()
+		payload := toWrite.String()
+		if needsLeadingNL {
+			payload = "\n" + payload
 		}
+		if err := appendStatsBatch(primF, payload); err != nil {
+			return err
+		}
+	} else if err := primF.Sync(); err != nil {
+		return err
 	}
 
+	var removalErrors error
 	for _, bf := range batchFiles {
-		_ = os.Remove(bf)
+		if err := os.Remove(bf); err != nil && !errors.Is(err, os.ErrNotExist) {
+			removalErrors = errors.Join(removalErrors, err)
+		}
 	}
+	return removalErrors
+}
+
+func appendStatsBatch(file *os.File, payload string) error {
+	offset, err := file.Seek(0, io.SeekEnd)
+	if err != nil {
+		return err
+	}
+	if _, err = file.WriteString(payload); err == nil {
+		err = file.Sync()
+	}
+	if err != nil {
+		// Keep the spool batch and undo any partial append before the next retry.
+		if rollbackErr := file.Truncate(offset); rollbackErr != nil {
+			return errors.Join(err, rollbackErr)
+		}
+		return errors.Join(err, file.Sync())
+	}
+	return nil
 }
 
 // DrainSpool merges any sandbox spool entries back into the primary stats JSONL files.
-func DrainSpool() {
+func DrainSpool() error {
+	var drainErrors error
 	for _, cand := range CandidateSpoolDirs() {
 		if !isOwnedSafeDir(cand.Dir, cand.IsTmp) {
 			continue
 		}
 		dirEntries, err := os.ReadDir(cand.Dir)
 		if err != nil {
+			if !errors.Is(err, os.ErrNotExist) {
+				drainErrors = errors.Join(drainErrors, err)
+			}
 			continue
 		}
 		hasWork := false
@@ -443,19 +474,24 @@ func DrainSpool() {
 
 		lockF, err := os.OpenFile(filepath.Join(cand.Dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
 		if err != nil {
+			drainErrors = errors.Join(drainErrors, err)
 			continue
 		}
 		func() {
 			defer lockF.Close()
 			if err := syscall.Flock(int(lockF.Fd()), syscall.LOCK_EX); err != nil {
+				drainErrors = errors.Join(drainErrors, err)
 				return
 			}
 			defer func() { _ = syscall.Flock(int(lockF.Fd()), syscall.LOCK_UN) }()
 			for _, prov := range AllReadableStatsProviders {
-				drainProviderInLockedDir(cand.Dir, prov)
+				if err := drainProviderInLockedDir(cand.Dir, prov); err != nil {
+					drainErrors = errors.Join(drainErrors, fmt.Errorf("%s: %w", prov, err))
+				}
 			}
 		}()
 	}
+	return drainErrors
 }
 
 // LoadStatsFile parses one JSONL file into RawEntry slices.
@@ -528,7 +564,7 @@ func loadUndrainedSpoolEntries() []RawEntry {
 // LoadAllStatsWithMeta loads primary and undrained spool entries, deduplicating by spool_id.
 func LoadAllStatsWithMeta(drain bool) ([]RawEntry, data.SpoolInfo) {
 	if drain {
-		DrainSpool()
+		_ = DrainSpool()
 	}
 	var primary []RawEntry
 	for _, prov := range AllReadableStatsProviders {
@@ -568,8 +604,14 @@ func LoadAllStatsWithMeta(drain bool) ([]RawEntry, data.SpoolInfo) {
 		}
 	}
 
+	timestamps := make(map[string]time.Time)
+	for _, entry := range merged {
+		if _, ok := timestamps[entry.TS]; !ok {
+			timestamps[entry.TS], _ = time.Parse(time.RFC3339, entry.TS)
+		}
+	}
 	sort.SliceStable(merged, func(i, j int) bool {
-		return merged[i].TS < merged[j].TS
+		return timestamps[merged[i].TS].Before(timestamps[merged[j].TS])
 	})
 	return merged, data.SpoolInfo{Pending: pending, ByProvider: byProv}
 }
@@ -621,7 +663,7 @@ func RecordStats(mode string, res CallResult, prestripSavedTokens int, cwdOverri
 	}
 
 	if appendPrimaryStats(res.Provider, entry) {
-		DrainSpool()
+		_ = DrainSpool()
 		return
 	}
 	ok, err := appendSpoolStats(res.Provider, entry)
@@ -972,14 +1014,16 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 func DrainSpoolReport() data.DrainResult {
 	_, beforeMeta := LoadAllStatsWithMeta(false)
 	before := beforeMeta.Pending
-	DrainSpool()
+	err := DrainSpool()
 	_, afterMeta := LoadAllStatsWithMeta(false)
 	after := afterMeta.Pending
 	drained := maxInt(0, before-after)
-	ok := after == 0
+	ok := after == 0 && err == nil
 	var errPtr *string
-	if !ok {
-		errPtr = strPtr("Primäres Statistik-Verzeichnis nicht schreibbar")
+	if err != nil {
+		errPtr = strPtr(err.Error())
+	} else if !ok {
+		errPtr = strPtr("Spool-Drain unvollständig")
 	}
 	return data.DrainResult{
 		OK:           ok,

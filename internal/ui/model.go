@@ -392,7 +392,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	case tickBalanceMsg:
 		cmds = append(cmds, tickBalanceCmd(5*time.Minute))
-		if !m.balanceInFlight {
+		if !m.paused && !m.balanceInFlight {
 			m.balanceInFlight = true
 			cmds = append(cmds, fetchBalanceCmd(m.client))
 		}

@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	Version        = "3.3.2"
+	Version        = "3.3.3"
 	DefaultBackend = "openai"
 
 	DefaultQuotaCooldownS  = 1800.0
@@ -44,6 +44,7 @@ const (
 	RunPassthroughMaxLines = 120
 	RunPassthroughMaxBytes = 6000
 	MaxInputBytes          = 450_000
+	MaxCaptureBytes        = 2 * 1024 * 1024
 
 	DefaultAPITimeoutS                      = 90.0
 	LargePayloadAPITimeoutS                 = 120.0
@@ -605,6 +606,14 @@ func ResolveOpenAIModel() string {
 		return m
 	}
 	return "gpt-6-luna"
+}
+
+// ResolveOpenAIBaseURL returns the configured OpenAI-compatible API endpoint.
+func ResolveOpenAIBaseURL() string {
+	if baseURL := strings.TrimRight(getEnvTrim("OPENAI_BASE_URL"), "/"); baseURL != "" {
+		return baseURL
+	}
+	return "https://api.openai.com/v1"
 }
 
 // ResolveOpenRouterBaseURL returns the OpenRouter API base URL without trailing slash.
