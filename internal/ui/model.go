@@ -10,7 +10,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/internal/data"
 )
 
 type Tab int

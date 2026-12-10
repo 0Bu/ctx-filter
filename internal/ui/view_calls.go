@@ -7,7 +7,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
-	"ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/internal/data"
 )
 
 func (m Model) renderCallsTab() string {

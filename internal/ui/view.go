@@ -9,7 +9,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
-	"ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/internal/data"
 )
 
 func (m Model) View() string {
@@ -236,9 +236,12 @@ func (m Model) renderQuietHealthBadges(verbose bool) string {
 }
 
 type tabBarInfo struct {
-	left        string
-	right       string
-	tabs        [4]struct{ tab Tab; startX, endX int }
+	left  string
+	right string
+	tabs  [4]struct {
+		tab          Tab
+		startX, endX int
+	}
 	mouseStartX int
 	mouseEndX   int
 	passStartX  int

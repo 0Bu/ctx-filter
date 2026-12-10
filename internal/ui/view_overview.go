@@ -6,7 +6,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 
-	"ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/internal/data"
 )
 
 func (m Model) overviewTotalsSection() data.TotalsSection {

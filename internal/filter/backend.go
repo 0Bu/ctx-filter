@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/internal/data"
 )
 
 var (
@@ -238,10 +238,10 @@ func FetchDeepSeekBalanceDetailed(ctx context.Context, timeout time.Duration) da
 
 	var parsed struct {
 		BalanceInfos []struct {
-			Currency          string `json:"currency"`
-			TotalBalance      any    `json:"total_balance"`
-			ToppedUpBalance   any    `json:"topped_up_balance"`
-			GrantedBalance    any    `json:"granted_balance"`
+			Currency        string `json:"currency"`
+			TotalBalance    any    `json:"total_balance"`
+			ToppedUpBalance any    `json:"topped_up_balance"`
+			GrantedBalance  any    `json:"granted_balance"`
 		} `json:"balance_infos"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil {
@@ -765,7 +765,7 @@ func emitTotalFilterFailure(stderr io.Writer, reason string) {
 	fmt.Fprintf(
 		stderr,
 		"[ctx] FILTER NICHT VERFÜGBAR (API Fehler): %s — "+
-			"Repair-Lock prüfen (~/.local/bin/ctx repair-lock), per Repair-Subagent untersuchen/beheben; "+
+			"Repair-Lock prüfen (ctx repair-lock), per Repair-Subagent untersuchen/beheben; "+
 			"falls nicht behebbar, Arbeit anhalten und Nutzer berichten.\n",
 		reason,
 	)

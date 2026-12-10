@@ -43,13 +43,13 @@ const (
 	RunPassthroughMaxBytes = 6000
 	MaxInputBytes          = 450_000
 
-	DefaultAPITimeoutS                     = 90.0
-	LargePayloadAPITimeoutS                = 120.0
-	DefaultPrimaryWithFallbackTimeoutS     = 60.0
+	DefaultAPITimeoutS                      = 90.0
+	LargePayloadAPITimeoutS                 = 120.0
+	DefaultPrimaryWithFallbackTimeoutS      = 60.0
 	LargePayloadPrimaryWithFallbackTimeoutS = 90.0
-	LargePayloadThresholdBytes             = 65_536
-	DefaultRunTimeoutS                     = 900.0
-	DefaultHeartbeatIntervalS              = 20.0
+	LargePayloadThresholdBytes              = 65_536
+	DefaultRunTimeoutS                      = 900.0
+	DefaultHeartbeatIntervalS               = 20.0
 
 	SystemPrompt = `Du bist ein präziser, technischer Vorfilter-Assistent für KI-Coding-Agenten.
 Deine Aufgabe ist es, große Logs, Compiler-Ausgaben, Git-Diffs und Entwürfe maximal kompakt zu verdichten, um Kontext-Tokens zu sparen.

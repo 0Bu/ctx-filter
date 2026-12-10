@@ -5,13 +5,25 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 )
 
-const DefaultCtxBin = "~/.local/bin/ctx"
+const DefaultCtxBin = "ctx"
+
+func resolveDefaultCtxBin() string {
+	if home, err := os.UserHomeDir(); err == nil && strings.TrimSpace(home) != "" {
+		candidate := filepath.Join(home, ".local", "bin", "ctx")
+		if info, err := os.Stat(candidate); err == nil && !info.IsDir() {
+			return candidate
+		}
+	}
+	return DefaultCtxBin
+}
 
 // Client abstracts CLI queries and safe maintenance operations for ctx-filter.
 type Client interface {
@@ -31,7 +43,7 @@ type ExecClient struct {
 
 func NewExecClient(ctxBin string) *ExecClient {
 	if strings.TrimSpace(ctxBin) == "" {
-		ctxBin = DefaultCtxBin
+		ctxBin = resolveDefaultCtxBin()
 	}
 	return &ExecClient{
 		CtxBin: ctxBin,

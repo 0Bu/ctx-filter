@@ -1,11 +1,28 @@
-# Binaries
-/ai-filter
+# Binaries / build outputs
+/ctx
+/ctx-filter
+/dist/
 *.bin
 *.exe
 *.test
 *.out
+vendor/
 
 # OS / Editor
 .DS_Store
 .vscode/
 .idea/
+*.swp
+
+# Local agent configuration
+/.agents/
+/AGENTS.md
+
+# Secrets and certificates
+*.pem
+*.key
+*.p12
+*.pfx
+.env
+.env.*
+!.env.example

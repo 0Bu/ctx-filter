@@ -7,8 +7,8 @@ import (
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/mattn/go-isatty"
 
-	"ctx-filter/internal/filter"
-	"ctx-filter/internal/ui"
+	"github.com/0Bu/ctx-filter/internal/filter"
+	"github.com/0Bu/ctx-filter/internal/ui"
 )
 
 func isTerminal(f *os.File) bool {

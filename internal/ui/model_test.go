@@ -10,7 +10,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
-	"ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/internal/data"
 )
 
 type mockClient struct {
@@ -631,7 +631,7 @@ func TestResponsiveResizeRendering(t *testing.T) {
 	bigCall := data.CallEntry{
 		TS: "2026-11-25T16:00:00+01:00", Provider: "openai", Backend: "gpt-6-luna",
 		Mode: "run", CmdSlug: "very_long_command_slug_name_example", Workspace: "some-very-long-workspace-repo-name",
-		CWD: "/Users/user/Projects/very/deep/nested/workspace/directory/structure/here",
+		CWD:       "/home/user/projects/very/deep/nested/workspace/directory/structure/here",
 		RawTokens: 1234567, FilteredTokens: 12345, SavedTokens: 1222222, SavedPct: 99.0,
 		PrestripSavedTokens: 456789, PromptTokens: 777778, CompletionTokens: 12345, ElapsedS: 12.3, Tier: "std/low", CostUSD: 0.1234,
 	}
@@ -888,7 +888,7 @@ func TestTableFullWidthExpansion(t *testing.T) {
 		{
 			TS: "2026-12-10T01:24:15+01:00", TSShort: "12-10 01:24:15",
 			Provider: "openai", Backend: "gpt-6-luna", Mode: "run", CmdSlug: "run-contract-tests_sh",
-			Workspace: "daikin-altherma-esp32", RawTokens: 2540, FilteredTokens: 151,
+			Workspace: "example-firmware-repo", RawTokens: 2540, FilteredTokens: 151,
 			SavedTokens: 2390, SavedPct: 94.1, ElapsedS: 1.7, Tier: "std/none", CostUSD: 0.0003,
 		},
 		{
@@ -910,7 +910,7 @@ func TestTableFullWidthExpansion(t *testing.T) {
 
 	needles := []string{
 		"run:run-contract-tests_sh",
-		"daikin-altherma-esp32",
+		"example-firmware-repo",
 		"issue185_implementation",
 		"map (0-API)",
 		"pass-direct",
