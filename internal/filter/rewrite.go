@@ -252,6 +252,20 @@ func extractCommandFromArgs(args map[string]any) (key, cmd string) {
 	return "", ""
 }
 
+func extractCwdFromArgs(args map[string]any) string {
+	if args == nil {
+		return ""
+	}
+	for _, k := range []string{"Cwd", "cwd"} {
+		if raw, ok := args[k]; ok {
+			if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
+				return strings.TrimSpace(s)
+			}
+		}
+	}
+	return ""
+}
+
 // RunHookCLI implements `ctx hook <pre-tool|antigravity|claude>` reading PreToolUse JSON on stdin.
 // Always fails open (`{"decision":"allow"}` / `{}`) so invalid or non-shell payloads never block a tool call.
 func RunHookCLI(rest []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -297,9 +311,9 @@ func RunHookCLI(rest []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	var payload struct {
-		CWD            string   `json:"cwd"`
-		WorkspacePaths []string `json:"workspacePaths"`
-		ToolName       string   `json:"tool_name"`
+		CWD            string         `json:"cwd"`
+		WorkspacePaths []string       `json:"workspacePaths"`
+		ToolName       string         `json:"tool_name"`
 		ToolInput      map[string]any `json:"tool_input"`
 		ToolCall       struct {
 			Name string         `json:"name"`
@@ -325,16 +339,20 @@ func RunHookCLI(rest []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return writeAllow()
 	}
 
-	cwd := strings.TrimSpace(payload.CWD)
-	if cwd == "" && len(payload.WorkspacePaths) > 0 {
-		cwd = strings.TrimSpace(payload.WorkspacePaths[0])
-	}
+	argCwd := extractCwdFromArgs(args)
+	cwd := argCwd
 	if cwd == "" {
-		cwd = SafeGetcwd()
-	}
-	for _, ws := range payload.WorkspacePaths {
-		if isSelfWorkspaceCWD(ws) {
-			return writeAllow()
+		cwd = strings.TrimSpace(payload.CWD)
+		if cwd == "" && len(payload.WorkspacePaths) > 0 {
+			cwd = strings.TrimSpace(payload.WorkspacePaths[0])
+		}
+		if cwd == "" {
+			cwd = SafeGetcwd()
+		}
+		for _, ws := range payload.WorkspacePaths {
+			if isSelfWorkspaceCWD(ws) {
+				return writeAllow()
+			}
 		}
 	}
 
