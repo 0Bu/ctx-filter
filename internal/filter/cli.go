@@ -472,23 +472,27 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 		return 0
 	}
 
-	if hasJSON || hasFlag(rest, "--balance-only") {
+	if hasFlag(rest, "--balance-only") {
+		if !withBalance {
+			fmt.Fprintln(stderr, "[ctx] --balance-only und --no-balance sind nicht kombinierbar.")
+			return 2
+		}
+		now := time.Now()
+		resp := data.BalanceOnlyResponse{
+			GeneratedAt:    now.UTC().Format("2006-01-02T15:04:05Z"),
+			GeneratedLocal: now.Format("15:04:05"),
+			Balance:        FetchOpenRouterBalanceDetailed(ctx, 4*time.Second),
+		}
+		b, _ := json.Marshal(resp)
+		fmt.Fprintln(stdout, string(b))
+		return 0
+	}
+
+	if hasJSON {
 		limit, err := parseStatsLimit(rest, 500)
 		if err != nil {
 			fmt.Fprintf(stderr, "[ctx] %v\n", err)
 			return 1
-		}
-		if hasFlag(rest, "--balance-only") {
-			nowUTC := time.Now().UTC()
-			nowLocal := time.Now()
-			resp := data.BalanceOnlyResponse{
-				GeneratedAt:    nowUTC.Format("2006-01-02T15:04:05Z"),
-				GeneratedLocal: nowLocal.Format("15:04:05"),
-				Balance:        FetchOpenRouterBalanceDetailed(ctx, 4*time.Second),
-			}
-			b, _ := json.Marshal(resp)
-			fmt.Fprintln(stdout, string(b))
-			return 0
 		}
 		snap := BuildStatsSnapshot(ctx, withBalance, includePassDirect, limit)
 		b, _ := json.Marshal(snap)
@@ -855,7 +859,7 @@ func RunCLI(
 		}
 		origLen := len(rawBytes)
 		var onlyGenerated bool
-		rawBytes, _, onlyGenerated = prestripDiff(rawBytes, true)
+		rawBytes, _, onlyGenerated = prestripDiff(rawBytes, true, false)
 		if origLen > len(rawBytes) {
 			prestripSavedTokens = (origLen - len(rawBytes)) / 4
 		}
@@ -866,6 +870,11 @@ func RunCLI(
 				RecordLocalStats("hygiene", origLen, len(msg), time.Since(tHyg).Seconds(), "pass-strip", inferredCWD, stderr)
 			}
 			return 0
+		}
+		rawBytes = []byte(DecodeUTF8Replace(rawBytes))
+		if len(rawBytes) > MaxInputBytes {
+			fmt.Fprintf(stderr, "[ctx] Hygiene-Diff überschreitet das Prüflimit (%d Bytes). Bitte den Diff nach Dateien aufteilen.\n", MaxInputBytes)
+			return 1
 		}
 
 	case "log":
@@ -1021,18 +1030,6 @@ func RunCLI(
 	var cacheKey string
 	if ResolveCacheEnabled() && IsCacheableMode(mode) {
 		if cacheTTL := ResolveCacheTTL(); cacheTTL > 0 {
-			providerKey := "openai"
-			modelKey, routingTag, effortKey := ResolveOpenAIModel(), ResolveOpenAIBaseURL(), ResolveOpenAIEffort(mode)
-			switch backend {
-			case "openrouter", "or":
-				eff, _ := ResolveOpenRouterReasoning(mode)
-				providerKey = "openrouter"
-				modelKey, routingTag, effortKey = ResolveOpenRouterModel(), ResolveOpenRouterBaseURL()+"\x00"+OpenRouterRoutingCacheTag(), eff
-			}
-			if allowFallback {
-				routingTag += "\x00fallback\x00" + ResolveOpenAIBaseURL() + "\x00" + ResolveOpenAIModel() +
-					"\x00" + ResolveOpenRouterBaseURL() + "\x00" + ResolveOpenRouterModel() + "\x00" + OpenRouterRoutingCacheTag()
-			}
 			cacheInput := RedactSecrets(userContent)
 			switch {
 			case mode == "run" && exitCode == 0:
@@ -1043,7 +1040,7 @@ func RunCLI(
 			case mode == "log":
 				cacheInput = NormalizeCacheKeyVolatile(cacheInput, true)
 			}
-			cacheKey = ComputeResponseCacheKey(mode, providerKey, routingTag, modelKey, effortKey, cacheInput)
+			cacheKey = responseCacheKeyForRoute(mode, backend, allowFallback, cacheInput)
 			tCache := time.Now()
 			if hit, ok := LookupResponseCache(cacheKey, cacheTTL); ok {
 				filtTok := hit.FilteredTokens

@@ -245,7 +245,7 @@ func appendPrimaryStats(provider string, entry RawEntry) bool {
 		return false
 	}
 	line := append(raw, '\n')
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
 	if err != nil {
 		return false
 	}
@@ -288,7 +288,7 @@ func appendSpoolStats(provider string, entry RawEntry) (bool, error) {
 			defer func() { _ = syscall.Flock(int(lockF.Fd()), syscall.LOCK_UN) }()
 
 			spoolFile := filepath.Join(cand.Dir, provider+".jsonl")
-			sf, err := os.OpenFile(spoolFile, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+			sf, err := os.OpenFile(spoolFile, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
 			if err != nil {
 				lastErr = err
 				return
@@ -363,7 +363,6 @@ func drainProviderInLockedDir(spoolDir, provider string) error {
 		return err
 	}
 	existingText := DecodeUTF8Replace(existingBytes)
-	needsLeadingNL := len(existingText) > 0 && !strings.HasSuffix(existingText, "\n")
 
 	seenIDs := make(map[string]bool)
 	for _, ln := range splitLinesLikePython(existingText) {
@@ -378,60 +377,85 @@ func drainProviderInLockedDir(spoolDir, provider string) error {
 	}
 
 	var toWrite strings.Builder
-	for _, bf := range batchFiles {
-		raw, err := os.ReadFile(bf)
+	var readyFiles []string
+	var batchErrors error
+	for _, path := range batchFiles {
+		records, err := readSpoolBatch(path)
 		if err != nil {
-			return err
+			batchErrors = errors.Join(batchErrors, err)
+			continue
 		}
-		for _, ln := range splitLinesLikePython(DecodeUTF8Replace(raw)) {
-			sLn := strings.TrimSpace(ln)
-			if sLn == "" {
-				continue
-			}
-			var entry RawEntry
-			if err := json.Unmarshal([]byte(sLn), &entry); err != nil {
-				return fmt.Errorf("ungültiger Spool-Eintrag in %s: %w", bf, err)
-			}
-			if entry.SpoolID != "" {
-				if seenIDs[entry.SpoolID] {
+		for _, record := range records {
+			id := record.id
+			if id != "" {
+				if seenIDs[id] {
 					continue
 				}
-				seenIDs[entry.SpoolID] = true
+				seenIDs[id] = true
 			}
-			norm, err := json.Marshal(entry)
-			if err != nil {
-				return err
-			}
-			toWrite.Write(norm)
+			toWrite.WriteString(record.line)
 			toWrite.WriteByte('\n')
 		}
+		readyFiles = append(readyFiles, path)
 	}
 
+	if len(readyFiles) == 0 {
+		return batchErrors
+	}
 	if toWrite.Len() > 0 {
-		payload := toWrite.String()
-		if needsLeadingNL {
-			payload = "\n" + payload
-		}
-		if err := appendStatsBatch(primF, payload); err != nil {
-			return err
+		if err := appendStatsBatch(primF, toWrite.String()); err != nil {
+			return errors.Join(batchErrors, err)
 		}
 	} else if err := primF.Sync(); err != nil {
-		return err
+		return errors.Join(batchErrors, err)
 	}
 
-	var removalErrors error
-	for _, bf := range batchFiles {
-		if err := os.Remove(bf); err != nil && !errors.Is(err, os.ErrNotExist) {
-			removalErrors = errors.Join(removalErrors, err)
+	for _, path := range readyFiles {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			batchErrors = errors.Join(batchErrors, err)
 		}
 	}
-	return removalErrors
+	return batchErrors
+}
+
+type spoolRecord struct {
+	line string
+	id   string
+}
+
+func readSpoolBatch(path string) ([]spoolRecord, error) {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	var records []spoolRecord
+	for i, line := range splitLinesLikePython(string(raw)) {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		var entry RawEntry
+		if err := json.Unmarshal([]byte(line), &entry); err != nil {
+			return nil, fmt.Errorf("ungültiger Spool-Eintrag in %s, Zeile %d: %w", path, i+1, err)
+		}
+		records = append(records, spoolRecord{line: line, id: entry.SpoolID})
+	}
+	return records, nil
 }
 
 func appendStatsBatch(file *os.File, payload string) error {
 	offset, err := file.Seek(0, io.SeekEnd)
 	if err != nil {
 		return err
+	}
+	if offset > 0 {
+		var last [1]byte
+		if _, err := file.ReadAt(last[:], offset-1); err != nil {
+			return err
+		}
+		if last[0] != '\n' {
+			payload = "\n" + payload
+		}
 	}
 	if _, err = file.WriteString(payload); err == nil {
 		err = file.Sync()

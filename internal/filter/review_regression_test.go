@@ -362,3 +362,109 @@ func TestResolveOpenAIBaseURLTrimsWhitespace(t *testing.T) {
 		t.Fatalf("trimmed OPENAI_BASE_URL: got %q", got)
 	}
 }
+
+func TestHygieneReviewsEntireRetainedDiffOrFails(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	t.Setenv("OPENAI_API_KEY", "mock-key")
+	prev := httpTransport
+	t.Cleanup(func() { httpTransport = prev })
+	var uploaded string
+	httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		var request struct {
+			Messages []struct {
+				Content string
+			}
+		}
+		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+			return nil, err
+		}
+		uploaded = request.Messages[1].Content
+		return makeJSONResponse(200, `{"choices":[{"message":{"content":"CLEAN"}}]}`), nil
+	})
+	diff := "diff --git a/source.go b/source.go\n@@ -0,0 +1,701 @@\n" +
+		strings.Repeat("+ordinary line\n", 350) + "+middle of the diff\n" + strings.Repeat("+ordinary line\n", 350)
+	var out, stderr bytes.Buffer
+	code := RunCLI([]string{"ctx", "hygiene"}, strings.NewReader(diff), false, &out, false, &stderr, nil)
+	if code != 0 || !strings.Contains(uploaded, "+middle of the diff") {
+		t.Errorf("hygiene omitted middle of diff: code=%d stderr=%q", code, &stderr)
+	}
+
+	uploaded = ""
+	out.Reset()
+	stderr.Reset()
+	largeDiff := "diff --git a/large.go b/large.go\n@@ -0,0 +1 @@\n+" + strings.Repeat("x", MaxInputBytes) + "\n"
+	code = RunCLI([]string{"ctx", "hygiene"}, strings.NewReader(largeDiff), false, &out, false, &stderr, nil)
+	if code == 0 || uploaded != "" || strings.Contains(out.String(), "CLEAN") {
+		t.Errorf("hygiene reviewed only a prefix: code=%d stdout=%q sent=%d bytes", code, &out, len(uploaded))
+	}
+}
+
+func TestDrainSpoolIsolatesMalformedBatch(t *testing.T) {
+	_, stateDir, _ := setupIsolatedFilterEnv(t)
+	if ok, err := appendSpoolStats("local", RawEntry{Mode: "valid", SpoolID: "valid"}); !ok || err != nil {
+		t.Fatalf("spool fixture: %v", err)
+	}
+	damagedPath := filepath.Join(stateDir, "spool", "local.draining.old")
+	damaged := []byte("{\"mode\":\"pending\",\"spool_id\":\"pending\"}\n{")
+	if err := os.WriteFile(damagedPath, damaged, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	result := DrainSpoolReport()
+	if result.OK || result.Error == nil || result.Drained != 1 || result.SpoolPending != 1 {
+		t.Errorf("unexpected drain report: %+v", result)
+	}
+	if raw, err := os.ReadFile(damagedPath); err != nil || !bytes.Equal(raw, damaged) {
+		t.Errorf("damaged source not retained: %q, %v", raw, err)
+	}
+	if entries := LoadStatsFile(StatsPathFor("local"), "local"); len(entries) != 1 || entries[0].Mode != "valid" {
+		t.Errorf("valid batch did not drain: %+v", entries)
+	}
+}
+
+func TestPrimaryStatsAppendPreservesUnterminatedLegacyRecord(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	path := StatsPathFor("local")
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(`{"mode":"legacy"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if !appendPrimaryStats("local", RawEntry{Mode: "new"}) {
+		t.Fatal("append failed")
+	}
+	if entries := LoadStatsFile(path, "local"); len(entries) != 2 || entries[0].Mode != "legacy" || entries[1].Mode != "new" {
+		t.Fatalf("unexpected records: %+v", entries)
+	}
+}
+
+func TestResponseCacheKeyIncludesFallbackReasoning(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	for _, test := range []struct {
+		primary, fallbackEnv string
+	}{
+		{"openai", "CTX_OPENROUTER_REASONING"},
+		{"openrouter", "CTX_OPENAI_REASONING"},
+	} {
+		t.Run(test.primary, func(t *testing.T) {
+			fallback := responseCacheKeyForRoute("log", test.primary, true, "same input")
+			direct := responseCacheKeyForRoute("log", test.primary, false, "same input")
+			t.Setenv(test.fallbackEnv, "high")
+			if updated := responseCacheKeyForRoute("log", test.primary, true, "same input"); updated == fallback {
+				t.Fatal("fallback reasoning change left cache key unchanged")
+			}
+			if updated := responseCacheKeyForRoute("log", test.primary, false, "same input"); updated != direct {
+				t.Fatal("disabled fallback changed direct cache key")
+			}
+		})
+	}
+}
+
+func TestBalanceOnlyRejectsNoBalance(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	var out, stderr bytes.Buffer
+	code := RunCLI([]string{"ctx", "stats", "--balance-only", "--no-balance"}, nil, false, &out, false, &stderr, nil)
+	if code != 2 || out.Len() != 0 || !strings.Contains(stderr.String(), "--no-balance") {
+		t.Fatalf("conflicting flags: code=%d stdout=%q stderr=%q", code, &out, &stderr)
+	}
+}
