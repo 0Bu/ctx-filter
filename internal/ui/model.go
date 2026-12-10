@@ -502,7 +502,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if b.Currency != "" && !strings.EqualFold(b.Currency, "USD") {
 						prefix = ""
 					}
-					m.setToast(ToastSuccess, fmt.Sprintf("DeepSeek-Balance aktualisiert: %s%s %s", prefix, *b.Total, b.Currency))
+					m.setToast(ToastSuccess, fmt.Sprintf("OpenRouter-Balance aktualisiert: %s%s %s", prefix, *b.Total, b.Currency))
+				} else if b.OK && b.UsageDaily != nil {
+					m.setToast(ToastSuccess, fmt.Sprintf("OpenRouter-Usage aktualisiert: $%s heute", *b.UsageDaily))
+				} else if b.OK {
+					m.setToast(ToastSuccess, "OpenRouter-Status aktualisiert.")
 				} else if !b.OK && b.Error != nil {
 					m.setToast(ToastError, "Balance-Abruf fehlgeschlagen: "+*b.Error)
 				}
@@ -795,7 +799,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		if !m.balanceInFlight {
 			m.balanceInFlight = true
 			m.manualBalanceReq = true
-			m.setToast(ToastInfo, "DeepSeek-Balance wird aktualisiert…")
+			m.setToast(ToastInfo, "OpenRouter-Balance wird aktualisiert…")
 			return m, fetchBalanceCmd(m.client)
 		}
 		return m, nil
@@ -807,7 +811,7 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		}
 		return m, nil
 	case "c":
-		if m.snap.Providers.OpenAI.Cooldown == nil && m.snap.Providers.DeepSeek.Cooldown == nil {
+		if m.snap.Providers.OpenAI.Cooldown == nil && m.snap.Providers.OpenRouter.Cooldown == nil {
 			m.setToast(ToastInfo, "Kein aktiver Quota-Cooldown vorhanden.")
 			return m, nil
 		}

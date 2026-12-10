@@ -4,9 +4,11 @@
 
 - **Single Go binary (`ctx`):** Combines all filter modes (`run`, `read`, `map`, `log`, `diff`, `hygiene`, `commit`, `ask`), statistics/audit commands (`stats`), cross-session coordination (`repair-lock`), and the Bubble Tea TUI (`tui` / `watch`, or `ctx` without arguments in a terminal) in-process.
 - **Backends & fallback:**
-  - Default primary: OpenAI (`gpt-6-luna`, `default` tier) with automatic fallback to DeepSeek (`deepseek-flash`).
-  - Flex tier (`--backend flex` or `CTX_OPENAI_SERVICE_TIER=flex`): 50% lower API pricing with automatic 1× fallback to `default` Luna on `429`/`503`/`504`, timeouts, or `service_tier` `400` errors before falling back to DeepSeek.
-  - API keys are resolved in order from: process environment (`OPENAI_API_KEY` / `DEEPSEEK_API_KEY`), a `zsh -lc` login-shell lookup, or `~/.dsh/.credentials.yaml` (`CTX_FILTER_CREDS_PATH`).
+  - Default primary: OpenAI (`gpt-6-luna`, `default` tier) with automatic fallback to OpenRouter (`deepseek/deepseek-v4.1-flash-1017`).
+  - Flex tier (`--backend flex` or `CTX_OPENAI_SERVICE_TIER=flex`): 50% lower API pricing with a 3-stage fallback: `openai (flex) → openai (std) → openrouter` (`CTX_OPENAI_FLEX_FALLBACK=1`, or directly `openai (flex) → openrouter` on quota/auth errors or when `CTX_OPENAI_FLEX_FALLBACK=0`).
+  - OpenRouter backend (`--backend openrouter` or `--backend or`): uses OpenRouter's OpenAI-compatible Chat Completions API with exact `usage.cost` accounting, mode-aware `reasoning.effort` defaults (`none` for `run`/`log`/`diff`/`commit`/`read`, `low` for `hygiene`/`ask`, with 1× auto-retry without `reasoning` if a model rejects it), optional provider routing (`provider` object omitted by default), and fallback to OpenAI.
+  - Balance & usage (`ctx stats --balance-only` / TUI `[r]`): queries `GET /api/v1/key` with `OPENROUTER_API_KEY` (`key_limit` if a spending cap is set, otherwise `key_usage`), or `GET /api/v1/credits` when `OPENROUTER_MANAGEMENT_KEY` is configured.
+  - API keys are resolved in order from: process environment (`OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `OPENROUTER_MANAGEMENT_KEY`), a `zsh -lc` login-shell lookup, or `~/.dsh/.credentials.yaml` (`CTX_FILTER_CREDS_PATH`).
 - **Local pre-filtering (`prestrip` & `passthrough`):**
   - Strips ANSI sequences, verbose compiler lines, Ninja/CMake/Docker/APT/esptool/ESP-IDF `NOTICE` noise, passing Go/pytest/CTest/unittest/Playwright/Unity test lines, and collapses repetitive log templates (Drain folding).
   - Diff pre-stripping drops lockfiles (`go.sum`, `package-lock.json`, `uv.lock`, `bun.lock*`, `flake.lock`, etc.), generated files (`.pb.go`, `.snap`, `.svg`, `sdkconfig`), skips sensitive files, and caps oversized per-file hunks.
@@ -24,7 +26,7 @@
 ## State & Data Layout
 
 - Primary state root: `~/.local/state/ctx-filter/` (automatic fallback to `/tmp/ctx-filter-state-<uid>` if home state is not writable)
-  - `stats/{openai,deepseek,local}.jsonl` — per-call metrics
+  - `stats/{openai,openrouter,local}.jsonl` — per-call metrics (historical `deepseek.jsonl` entries remain readable read-only in totals, call lists, and audits)
   - `cache/` — SHA-256 response cache entries
   - `tee/` — raw-log ringbuffer archives
   - `spool/` — offline stats spool drained on demand or in TUI
@@ -35,17 +37,24 @@
 | Variable | Default | Description |
 | --- | --- | --- |
 | `OPENAI_API_KEY` | — | OpenAI API key |
-| `DEEPSEEK_API_KEY` | — | DeepSeek API key |
+| `OPENROUTER_API_KEY` | — | OpenRouter API key |
+| `OPENROUTER_MANAGEMENT_KEY` | — | Optional OpenRouter management key for `/api/v1/credits` account balance |
 | `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Custom OpenAI-compatible base URL |
-| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | Custom DeepSeek-compatible base URL |
+| `OPENROUTER_BASE_URL` | `https://openrouter.ai/api/v1` | Custom OpenRouter-compatible base URL |
 | `SSL_CERT_FILE` | — | Additional root CA PEM bundle path |
-| `CTX_FILTER_BACKEND` | `openai` | Default backend (`openai`, `flex`, `openai-flex`, `luna`, `openai-std`, `deepseek`) |
+| `CTX_FILTER_BACKEND` | `openai` | Default backend (`openai`, `flex`, `openai-flex`, `luna`, `openai-std`, `openrouter`, `or`) |
 | `CTX_FILTER_FALLBACK` | `1` | Set `0` to disable fallback to secondary provider |
 | `CTX_OPENAI_MODEL` | `gpt-6-luna` | OpenAI model name |
-| `CTX_DEEPSEEK_MODEL` | `deepseek-flash` | DeepSeek model name |
+| `CTX_OPENROUTER_MODEL` | `deepseek/deepseek-v4.1-flash-1017` | OpenRouter model slug |
 | `CTX_OPENAI_SERVICE_TIER` | `default` | OpenAI `service_tier` (`default`, `flex`, `auto`, `priority`) |
 | `CTX_OPENAI_FLEX_FALLBACK` | `1` | Auto-fallback from `flex` to `default` tier on transient errors (`0` disables) |
-| `CTX_OPENAI_REASONING` | mode-dependent | Override `reasoning_effort` (`none` for `run`/`log`/`diff`/`commit`/`read`, `low` for `hygiene`/`ask`) |
+| `CTX_OPENAI_REASONING` | mode-dependent | Override OpenAI `reasoning_effort` (`none` for `run`/`log`/`diff`/`commit`/`read`, `low` for `hygiene`/`ask`) |
+| `CTX_OPENROUTER_REASONING` | mode-dependent | Override OpenRouter `reasoning.effort` (`none`/`low`/etc., or `off`/`omit` to omit `reasoning`) |
+| `CTX_OPENROUTER_ZDR` | — | Optional OpenRouter Zero Data Retention routing (`1`/`true` or `0`/`false`) |
+| `CTX_OPENROUTER_DATA_COLLECTION` | — | Optional OpenRouter `provider.data_collection` (`allow` or `deny`) |
+| `CTX_OPENROUTER_PROVIDER_SORT` | — | Optional OpenRouter `provider.sort` (`price`, `latency`, `throughput`) |
+| `CTX_OPENROUTER_PROVIDER_ORDER` | — | Optional comma-separated OpenRouter `provider.order` slugs |
+| `CTX_OPENROUTER_PROVIDER_ONLY` | — | Optional comma-separated OpenRouter `provider.only` allowlist slugs |
 | `CTX_FILTER_TIMEOUT_S` | `90` (`120` >= 64 KB) | HTTP API timeout in seconds |
 | `CTX_FILTER_CMD_TIMEOUT_S` | `900` | Process-group timeout for `run` in seconds (`0` disables, exit `124`) |
 | `CTX_FILTER_HEARTBEAT_S` | `20` | Progress heartbeat interval on `stderr` in seconds (`0` disables) |

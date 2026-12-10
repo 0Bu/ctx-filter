@@ -26,10 +26,9 @@ type Snapshot struct {
 }
 
 type Badges struct {
-	OpenAI        string `json:"openai"`
-	DeepSeekPeak  bool   `json:"deepseek_peak"`
-	DeepSeekLabel string `json:"deepseek_label"`
-	Local         string `json:"local"`
+	OpenAI     string `json:"openai"`
+	OpenRouter string `json:"openrouter"`
+	Local      string `json:"local"`
 }
 
 type Aggregate struct {
@@ -50,18 +49,20 @@ type Aggregate struct {
 }
 
 type TotalsSection struct {
-	All      Aggregate `json:"all"`
-	OpenAI   Aggregate `json:"openai"`
-	DeepSeek Aggregate `json:"deepseek"`
-	Local    Aggregate `json:"local"`
+	All        Aggregate `json:"all"`
+	OpenAI     Aggregate `json:"openai"`
+	OpenRouter Aggregate `json:"openrouter"`
+	DeepSeek   Aggregate `json:"deepseek,omitempty"`
+	Local      Aggregate `json:"local"`
 }
 
 type TodaySection struct {
-	Date     string    `json:"date"`
-	All      Aggregate `json:"all"`
-	OpenAI   Aggregate `json:"openai"`
-	DeepSeek Aggregate `json:"deepseek"`
-	Local    Aggregate `json:"local"`
+	Date       string    `json:"date"`
+	All        Aggregate `json:"all"`
+	OpenAI     Aggregate `json:"openai"`
+	OpenRouter Aggregate `json:"openrouter"`
+	DeepSeek   Aggregate `json:"deepseek,omitempty"`
+	Local      Aggregate `json:"local"`
 }
 
 type LocalBreakdown struct {
@@ -76,8 +77,8 @@ type LocalBreakdown struct {
 }
 
 type Providers struct {
-	OpenAI   ProviderStatus `json:"openai"`
-	DeepSeek ProviderStatus `json:"deepseek"`
+	OpenAI     ProviderStatus `json:"openai"`
+	OpenRouter ProviderStatus `json:"openrouter"`
 }
 
 type ProviderStatus struct {
@@ -97,13 +98,18 @@ type Cooldown struct {
 }
 
 type Balance struct {
-	OK        bool    `json:"ok"`
-	Currency  string  `json:"currency"`
-	Total     *string `json:"total"`
-	ToppedUp  *string `json:"topped_up"`
-	Granted   *string `json:"granted"`
-	FetchedAt *string `json:"fetched_at"`
-	Error     *string `json:"error"`
+	OK         bool    `json:"ok"`
+	Mode       string  `json:"mode,omitempty"`
+	Currency   string  `json:"currency"`
+	Total      *string `json:"total"`
+	Limit      *string `json:"limit,omitempty"`
+	Usage      *string `json:"usage,omitempty"`
+	UsageDaily *string `json:"usage_daily,omitempty"`
+	IsFreeTier *bool   `json:"is_free_tier,omitempty"`
+	ToppedUp   *string `json:"topped_up,omitempty"`
+	Granted    *string `json:"granted,omitempty"`
+	FetchedAt  *string `json:"fetched_at"`
+	Error      *string `json:"error"`
 }
 
 type BalanceOnlyResponse struct {
@@ -118,11 +124,12 @@ type SpoolInfo struct {
 }
 
 type ModeStat struct {
-	Mode     string `json:"mode"`
-	Total    int    `json:"total"`
-	OpenAI   int    `json:"openai"`
-	DeepSeek int    `json:"deepseek"`
-	Local    int    `json:"local"`
+	Mode       string `json:"mode"`
+	Total      int    `json:"total"`
+	OpenAI     int    `json:"openai"`
+	OpenRouter int    `json:"openrouter"`
+	DeepSeek   int    `json:"deepseek,omitempty"`
+	Local      int    `json:"local"`
 }
 
 type WorkspaceStat struct {
@@ -136,7 +143,8 @@ type WorkspaceStat struct {
 	CostSum     float64 `json:"cost_sum"`
 	Net5x       float64 `json:"net_5x"`
 	OpenAI      int     `json:"openai"`
-	DeepSeek    int     `json:"deepseek"`
+	OpenRouter  int     `json:"openrouter"`
+	DeepSeek    int     `json:"deepseek,omitempty"`
 	Local       int     `json:"local"`
 }
 
@@ -316,7 +324,8 @@ type AuditSummary struct {
 	NonPassDirectCalls  int     `json:"non_pass_direct_calls"`
 	CloudCalls          int     `json:"cloud_calls"`
 	OpenAICalls         int     `json:"openai_calls"`
-	DeepSeekCalls       int     `json:"deepseek_calls"`
+	OpenRouterCalls     int     `json:"openrouter_calls"`
+	DeepSeekCalls       int     `json:"deepseek_calls,omitempty"`
 	LocalCalls          int     `json:"local_calls"`
 	PassDirectCalls     int     `json:"pass_direct_calls"`
 	CacheHits           int     `json:"cache_hits"`

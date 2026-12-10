@@ -1,6 +1,6 @@
 # ctx-filter (`ctx`)
 
-Single-binary Go pre-filter CLI and Bubble Tea TUI for AI coding agents. Compresses verbose build logs, test output, diffs, and large files before they enter the context window, using OpenAI (`gpt-6-luna`) by default with automatic fallback to DeepSeek (`deepseek-flash`) and an optional `--backend flex` tier.
+Single-binary Go pre-filter CLI and Bubble Tea TUI for AI coding agents. Compresses verbose build logs, test output, diffs, and large files before they enter the context window, using OpenAI (`gpt-6-luna`) by default with automatic fallback to OpenRouter (`deepseek/deepseek-v4.1-flash-1017`) and an optional `--backend flex` tier.
 
 ## Install
 

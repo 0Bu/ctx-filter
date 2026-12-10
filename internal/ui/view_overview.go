@@ -15,10 +15,11 @@ func (m Model) overviewTotalsSection() data.TotalsSection {
 		return m.snap.Last7d
 	case ScopeToday:
 		return data.TotalsSection{
-			All:      m.snap.Today.All,
-			OpenAI:   m.snap.Today.OpenAI,
-			DeepSeek: m.snap.Today.DeepSeek,
-			Local:    m.snap.Today.Local,
+			All:        m.snap.Today.All,
+			OpenAI:     m.snap.Today.OpenAI,
+			OpenRouter: m.snap.Today.OpenRouter,
+			DeepSeek:   m.snap.Today.DeepSeek,
+			Local:      m.snap.Today.Local,
 		}
 	default:
 		return m.snap.Totals
@@ -104,6 +105,17 @@ func (m Model) renderOverviewCompPanel(outerW, innerW, outerH int) string {
 		)
 	}
 
+	orBadge := strings.TrimSpace(m.snap.Badges.OpenRouter)
+	orLabel := "openrouter"
+	if orBadge != "" {
+		cand := "openrouter (" + orBadge + ")"
+		if len([]rune(cand)) <= 21 {
+			orLabel = cand
+		} else {
+			orLabel = Truncate("openrouter ("+orBadge, 20) + ")"
+		}
+	}
+
 	rows := []struct {
 		label      string
 		shortLabel string
@@ -113,7 +125,7 @@ func (m Model) renderOverviewCompPanel(outerW, innerW, outerH int) string {
 		bold       bool
 	}{
 		{"openai (gpt-6-luna)", "openai", sec.OpenAI, tod.OpenAI, "openai", false},
-		{"deepseek (flash)", "deepseek", sec.DeepSeek, tod.DeepSeek, "deepseek", false},
+		{orLabel, "openrouter", sec.OpenRouter, tod.OpenRouter, "openrouter", false},
 		{"local (prestrip/map)", "local", sec.Local, tod.Local, "local", false},
 		{"GESAMT", "GESAMT", sec.All, tod.All, "all", true},
 	}

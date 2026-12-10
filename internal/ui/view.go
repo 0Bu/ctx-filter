@@ -83,19 +83,20 @@ func (m Model) renderHeader() string {
 		defPill = m.styles.BadgeAccent.Render(oaLabel)
 	}
 
-	var dsPill string
-	if m.snap.Badges.DeepSeekPeak {
-		dsPill = m.styles.BadgeWarn.Render("DS PEAK")
-	} else {
-		lbl := "DS OFF-PEAK"
-		if w >= 120 && m.snap.Badges.DeepSeekLabel != "" {
-			lbl = "DS " + m.snap.Badges.DeepSeekLabel
-		}
-		if defBackend == "deepseek" {
-			dsPill = m.styles.BadgeOK.Render(lbl)
+	var orPill string
+	orModel := Truncate(strings.TrimSpace(m.snap.Badges.OpenRouter), 16)
+	orLbl := "OR"
+	if orModel != "" {
+		if w >= 120 {
+			orLbl = "OR·" + orModel
 		} else {
-			dsPill = m.styles.Success.Render(lbl)
+			orLbl = "OR·" + Truncate(orModel, 10)
 		}
+	}
+	if defBackend == "openrouter" {
+		orPill = m.styles.BadgeOK.Render(orLbl)
+	} else {
+		orPill = m.styles.Warning.Render(orLbl)
 	}
 
 	balPill := m.renderBalanceBadge()
@@ -115,7 +116,7 @@ func (m Model) renderHeader() string {
 		" " + m.styles.Title.Render("ctx-filter"),
 		liveBadge,
 		defPill,
-		dsPill,
+		orPill,
 		balPill,
 	}
 	if healthPills != "" {
@@ -127,7 +128,7 @@ func (m Model) renderHeader() string {
 
 	// Row 2: Today KPIs + htop multi-segment pipeline bar (without duplicate "Heute:")
 	todayAll := m.snap.Today.All
-	todayDs := m.snap.Today.DeepSeek
+	todayOr := m.snap.Today.OpenRouter
 	todayOa := m.snap.Today.OpenAI
 	todayLoc := m.snap.Today.Local
 
@@ -142,9 +143,9 @@ func (m Model) renderHeader() string {
 
 	var row2Raw string
 	if w < 88 {
-		row2Raw = fmt.Sprintf(" Heu %s(%dD/%dO/%dL) %s %s(%s) %s N×5:%s",
+		row2Raw = fmt.Sprintf(" Heu %s(%dO/%dOR/%dL) %s %s(%s) %s N×5:%s",
 			m.styles.Bold.Render(FormatInt(int64(todayAll.Calls))),
-			todayDs.Calls, todayOa.Calls, todayLoc.Calls,
+			todayOa.Calls, todayOr.Calls, todayLoc.Calls,
 			bar,
 			pctStyled,
 			m.styles.Success.Render(FormatSignedCompactTokens(todayAll.SavedDirect)),
@@ -152,9 +153,9 @@ func (m Model) renderHeader() string {
 			m.renderSignedUSDStyled(todayAll.Net5x),
 		)
 	} else {
-		row2Raw = fmt.Sprintf(" Heute: %s Calls (%dD/%dO/%dL)  %s %s (%s)  %s  Net×5 %s",
+		row2Raw = fmt.Sprintf(" Heute: %s Calls (%dO/%dOR/%dL)  %s %s (%s)  %s  Net×5 %s",
 			m.styles.Bold.Render(FormatInt(int64(todayAll.Calls))),
-			todayDs.Calls, todayOa.Calls, todayLoc.Calls,
+			todayOa.Calls, todayOr.Calls, todayLoc.Calls,
 			bar,
 			pctStyled,
 			m.styles.Success.Render(FormatSignedCompactTokens(todayAll.SavedDirect)),
@@ -178,23 +179,32 @@ func (m Model) renderBalanceBadge() string {
 	if m.balance == nil {
 		return m.styles.Muted.Render("Bal —")
 	}
-	if m.balance.OK && m.balance.Total != nil {
-		val, err := strconv.ParseFloat(strings.TrimSpace(*m.balance.Total), 64)
-		prefix := "$"
-		if m.balance.Currency != "" && !strings.EqualFold(m.balance.Currency, "USD") {
-			prefix = ""
+	if m.balance.OK {
+		if m.balance.Total != nil {
+			val, err := strconv.ParseFloat(strings.TrimSpace(*m.balance.Total), 64)
+			prefix := "$"
+			if m.balance.Currency != "" && !strings.EqualFold(m.balance.Currency, "USD") {
+				prefix = ""
+			}
+			txt := fmt.Sprintf("Bal %s%s", prefix, *m.balance.Total)
+			if prefix == "" {
+				txt += " " + m.balance.Currency
+			}
+			if m.balance.Error != nil && *m.balance.Error != "" {
+				txt += "!"
+			}
+			if err == nil && val < 1.0 {
+				return m.styles.BadgeWarn.Render(txt)
+			}
+			return m.styles.BadgeAccent.Render(txt)
 		}
-		txt := fmt.Sprintf("Bal %s%s", prefix, *m.balance.Total)
-		if prefix == "" {
-			txt += " " + m.balance.Currency
+		if m.balance.UsageDaily != nil {
+			return m.styles.BadgeAccent.Render("OR $" + *m.balance.UsageDaily + "/d")
 		}
-		if m.balance.Error != nil && *m.balance.Error != "" {
-			txt += "!"
+		if m.balance.Usage != nil {
+			return m.styles.BadgeAccent.Render("OR $" + *m.balance.Usage)
 		}
-		if err == nil && val < 1.0 {
-			return m.styles.BadgeWarn.Render(txt)
-		}
-		return m.styles.BadgeAccent.Render(txt)
+		return m.styles.BadgeAccent.Render("OR OK")
 	}
 	return m.styles.BadgeWarn.Render("Bal Err")
 }
@@ -205,8 +215,8 @@ func (m Model) renderQuietHealthBadges(verbose bool) string {
 		alerts = append(alerts, m.styles.BadgeWarn.Render(fmt.Sprintf("Spool %d", m.snap.Spool.Pending)))
 	}
 	var cdParts []string
-	if m.snap.Providers.DeepSeek.Cooldown != nil {
-		cdParts = append(cdParts, "DS "+m.snap.Providers.DeepSeek.Cooldown.RemainingLabel)
+	if m.snap.Providers.OpenRouter.Cooldown != nil {
+		cdParts = append(cdParts, "OR "+m.snap.Providers.OpenRouter.Cooldown.RemainingLabel)
 	}
 	if m.snap.Providers.OpenAI.Cooldown != nil {
 		cdParts = append(cdParts, "OA "+m.snap.Providers.OpenAI.Cooldown.RemainingLabel)
@@ -473,8 +483,8 @@ func (m Model) renderModalScreen() string {
 		content = m.renderDetailModal(innerW)
 	case ModalConfirmCooldown:
 		var active []string
-		if m.snap.Providers.DeepSeek.Cooldown != nil {
-			active = append(active, "deepseek ("+m.snap.Providers.DeepSeek.Cooldown.RemainingLabel+")")
+		if m.snap.Providers.OpenRouter.Cooldown != nil {
+			active = append(active, "openrouter ("+m.snap.Providers.OpenRouter.Cooldown.RemainingLabel+")")
 		}
 		if m.snap.Providers.OpenAI.Cooldown != nil {
 			active = append(active, "openai ("+m.snap.Providers.OpenAI.Cooldown.RemainingLabel+")")
@@ -593,8 +603,8 @@ func (m Model) buildHelpLines(innerW int) []string {
 		{"Pipeline-Balken", "Prestrip (Cyan) + Cloud/Lokal (Grün) + Rest (Grau)."},
 		{"Quiet-Normal", "✓ OK wenn gesund; Badges nur bei Spool, CD, Lock, Bal < $1."},
 		{"Sparklines", "7d-Verlauf (▁..█) für Calls, Kosten, p90 & Ersparnis-%."},
-		{"DS PEAK/OFF-PEAK", "Peak Mo–Fr 01–04/06–10 UTC; sonst Off-Peak (50% Rabatt)."},
-		{"Bal", "DeepSeek-Guthaben ([r] Refresh; Auto-Refresh 5m)."},
+		{"OR·<modell>", "Aktives OpenRouter-Fallback-Modell (Standard: DeepSeek V4.1 Flash)."},
+		{"Bal / OR", "OpenRouter Credits/Key-Limit oder Tages-Usage ([r] Refresh; 5m)."},
 	})
 
 	addSec("Views & Kennzahlen (Tabs 1–4)", [][2]string{
@@ -810,8 +820,10 @@ func (m Model) providerColor(prov string) *lipgloss.AdaptiveColor {
 	switch prov {
 	case "openai":
 		return &m.styles.CyanColor
-	case "deepseek":
+	case "openrouter":
 		return &m.styles.YellowColor
+	case "deepseek":
+		return &m.styles.MutedColor
 	case "local":
 		return &m.styles.LocalColor
 	default:
@@ -857,8 +869,10 @@ func (m Model) styleProvider(prov, text string, bold bool) string {
 	switch prov {
 	case "openai":
 		st = m.styles.Cyan
-	case "deepseek":
+	case "openrouter":
 		st = m.styles.Warning
+	case "deepseek":
+		st = m.styles.Muted
 	case "local":
 		st = m.styles.Local
 	default:

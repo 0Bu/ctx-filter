@@ -15,35 +15,35 @@ func TestSnapshotAndMaintenanceJSONParsing(t *testing.T) {
 		"generated_local": "16:00:00",
 		"date": "2026-11-25",
 		"frontier_price_per_m": 3.0,
-		"default_backend": "deepseek",
+		"default_backend": "openrouter",
 		"fallback_enabled": true,
-		"badges": {"openai": "FLAT", "deepseek_peak": false, "deepseek_label": "OFF-PEAK (50%)", "local": "0-API"},
+		"badges": {"openai": "FLAT", "openrouter": "deepseek-v4.1-flash-1017", "local": "0-API"},
 		"totals": {
 			"all": {"calls": 3, "raw_sum": 10000, "filtered_sum": 1000, "prestrip_sum": 200, "saved_direct": 9000, "pct_direct": 90.0, "saved_5x": 45000, "cost_sum": 0.01, "elapsed_sum": 3.0, "avg_elapsed_s": 1.0, "frontier_direct": 0.027, "frontier_5x": 0.135, "net_direct": 0.017, "net_5x": 0.125},
 			"openai": {"calls": 1},
-			"deepseek": {"calls": 1},
+			"openrouter": {"calls": 1},
 			"local": {"calls": 1}
 		},
 		"today": {
 			"date": "2026-11-25",
 			"all": {"calls": 3, "saved_direct": 9000, "pct_direct": 90.0, "cost_sum": 0.01, "net_5x": 0.125},
 			"openai": {"calls": 1},
-			"deepseek": {"calls": 1},
+			"openrouter": {"calls": 1},
 			"local": {"calls": 1}
 		},
 		"local_breakdown": {"map": 0, "pass_strip": 0, "pass_direct": 1, "cache_hit": 2, "legacy_local": 0, "local_saved_tokens": 0, "prestrip_total_tokens": 200, "prestrip_today_tokens": 200},
 		"providers": {
 			"openai": {"key_ok": true, "cooldown": null, "frontier_direct": 0.01, "frontier_5x": 0.05},
-			"deepseek": {"key_ok": true, "cooldown": {"provider": "deepseek", "until": 9999999999.0, "remaining_s": 1200.0, "remaining_label": "20m", "reason": "http_402"}, "balance": null, "frontier_direct": 0.02, "frontier_5x": 0.1}
+			"openrouter": {"key_ok": true, "cooldown": {"provider": "openrouter", "until": 9999999999.0, "remaining_s": 1200.0, "remaining_label": "20m", "reason": "http_402"}, "balance": null, "frontier_direct": 0.02, "frontier_5x": 0.1}
 		},
-		"spool": {"pending": 1, "by_provider": {"deepseek": 1, "openai": 0, "local": 0}},
-		"modes": [{"mode": "run", "total": 2, "openai": 0, "deepseek": 1, "local": 1}],
-		"workspaces": [{"name": "ws-a", "calls": 3, "today_calls": 3, "raw_sum": 10000, "filtered_sum": 1000, "saved_direct": 9000, "pct_direct": 90.0, "cost_sum": 0.01, "net_5x": 0.125, "openai": 1, "deepseek": 1, "local": 1}],
+		"spool": {"pending": 1, "by_provider": {"openrouter": 1, "openai": 0, "local": 0}},
+		"modes": [{"mode": "run", "total": 2, "openai": 0, "openrouter": 1, "local": 1}],
+		"workspaces": [{"name": "ws-a", "calls": 3, "today_calls": 3, "raw_sum": 10000, "filtered_sum": 1000, "saved_direct": 9000, "pct_direct": 90.0, "cost_sum": 0.01, "net_5x": 0.125, "openai": 1, "openrouter": 1, "local": 1}],
 		"recent_include_pass_direct": false,
 		"recent_hidden_pass_direct": 1,
 		"recent_total_matching": 2,
 		"recent_limit": 500,
-		"recent": [{"ts": "2026-11-25T16:00:00+01:00", "ts_short": "11-25 16:00:00", "date": "2026-11-25", "provider": "deepseek", "backend": "deepseek-flash", "mode": "run", "cmd_slug": "go_test", "cwd": "/tmp/ws-a", "workspace": "ws-a", "raw_tokens": 5000, "filtered_tokens": 500, "saved_tokens": 4500, "saved_pct": 90.0, "prestrip_saved_tokens": 200, "prompt_tokens": 4000, "completion_tokens": 500, "reasoning_tokens": 100, "cache_hit_tokens": 250, "elapsed_s": 1.5, "tier": "Off-Peak", "cost_usd": 0.005, "from_spool": true}]
+		"recent": [{"ts": "2026-11-25T16:00:00+01:00", "ts_short": "11-25 16:00:00", "date": "2026-11-25", "provider": "openrouter", "backend": "deepseek/deepseek-v4.1-flash-1017", "mode": "run", "cmd_slug": "go_test", "cwd": "/tmp/ws-a", "workspace": "ws-a", "raw_tokens": 5000, "filtered_tokens": 500, "saved_tokens": 4500, "saved_pct": 90.0, "prestrip_saved_tokens": 200, "prompt_tokens": 4000, "completion_tokens": 500, "reasoning_tokens": 100, "cache_hit_tokens": 250, "elapsed_s": 1.5, "tier": "DeepInfra/none", "cost_usd": 0.005, "from_spool": true}]
 	}`
 
 	var snap Snapshot
@@ -56,8 +56,8 @@ func TestSnapshotAndMaintenanceJSONParsing(t *testing.T) {
 	if snap.LocalBreakdown.CacheHit != 2 || snap.Recent[0].CmdSlug != "go_test" || snap.Recent[0].PromptTokens != 4000 || snap.Recent[0].CacheHitTokens != 250 {
 		t.Fatalf("expected extended breakdown/call fields parsed, got lb=%+v recent=%+v", snap.LocalBreakdown, snap.Recent[0])
 	}
-	if snap.Providers.DeepSeek.Cooldown == nil || snap.Providers.DeepSeek.Cooldown.RemainingLabel != "20m" {
-		t.Fatalf("expected cooldown parsed, got %+v", snap.Providers.DeepSeek.Cooldown)
+	if snap.Providers.OpenRouter.Cooldown == nil || snap.Providers.OpenRouter.Cooldown.RemainingLabel != "20m" {
+		t.Fatalf("expected cooldown parsed, got %+v", snap.Providers.OpenRouter.Cooldown)
 	}
 
 	var emptySnap Snapshot
@@ -93,7 +93,7 @@ func TestSnapshotAndMaintenanceJSONParsing(t *testing.T) {
 		t.Fatalf("drain parse failed: %+v %v", dr, err)
 	}
 	var cdr ClearCooldownResult
-	if err := json.Unmarshal([]byte(`{"ok":true,"cleared":"all","cooldowns":{"openai":null,"deepseek":null}}`), &cdr); err != nil || !cdr.OK || cdr.Cleared != "all" {
+	if err := json.Unmarshal([]byte(`{"ok":true,"cleared":"all","cooldowns":{"openai":null,"openrouter":null}}`), &cdr); err != nil || !cdr.OK || cdr.Cleared != "all" {
 		t.Fatalf("clear cooldown parse failed: %+v %v", cdr, err)
 	}
 }
@@ -111,19 +111,19 @@ case "$*" in
     echo '{"state":"cleared"}'
     ;;
   *"--balance-only"*)
-    echo '{"generated_at":"2026-11-25T15:00:00Z","generated_local":"16:00:00","balance":{"ok":true,"currency":"USD","total":"12.34","topped_up":"12.34","granted":"0.00","fetched_at":"16:00:00","error":null}}'
+    echo '{"generated_at":"2026-11-25T15:00:00Z","generated_local":"16:00:00","balance":{"ok":true,"mode":"key_limit","currency":"USD","total":"12.34","limit":"20.00","usage":"7.66","usage_daily":"0.42","fetched_at":"16:00:00","error":null}}'
     ;;
   *"--drain-spool"*)
     echo '{"ok":true,"drained":1,"spool_pending":0,"error":null}'
     ;;
   *"--clear-cooldown"*)
-    echo '{"ok":true,"cleared":"all","cooldowns":{"openai":null,"deepseek":null}}'
+    echo '{"ok":true,"cleared":"all","cooldowns":{"openai":null,"openrouter":null}}'
     ;;
   *"--audit"*)
     echo '{"schema_version":1,"window_days":7,"from_date":"2026-11-19","to_date":"2026-11-25","stats_readable":true,"last_24h":{"calls":2},"window_total":{"calls":5},"daily":[{"date":"2026-11-25","calls":2,"cost_usd":0.01}],"top_by_cost":[{"key":"run:go_test","mode":"run","cmd_slug":"go_test","calls":2,"cost_usd":0.01}],"anomalies_24h":{},"agent_usage":{},"tee_files":[]}'
     ;;
   *"--json"*)
-    echo '{"schema_version":1,"date":"2026-11-25","default_backend":"deepseek","recent":[],"workspaces":[],"modes":[]}'
+    echo '{"schema_version":1,"date":"2026-11-25","default_backend":"openrouter","recent":[],"workspaces":[],"modes":[]}'
     ;;
   *)
     echo 'invalid json'
@@ -139,7 +139,7 @@ esac
 	ctx := context.Background()
 
 	snap, err := c.FetchStats(ctx, false, 100)
-	if err != nil || snap.SchemaVersion != 1 || snap.DefaultBackend != "deepseek" {
+	if err != nil || snap.SchemaVersion != 1 || snap.DefaultBackend != "openrouter" {
 		t.Fatalf("FetchStats failed: %+v %v", snap, err)
 	}
 	rep, err := c.FetchAudit(ctx, 7)
