@@ -24,7 +24,7 @@ const (
 var (
 	reANSICSI  = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
 	reLogNoise = regexp.MustCompile(
-		`^(?:\[\d+/\d+(?:\s+\(\d+\s+running\))?\]\s+(?:Building|Linking|Generating|Performing|Running|Creating|Consolidating|Re-running|cd\b)\b` +
+		`^(?:\[\d+/\d+(?:\s+\(\d+\s+running\))?\]\s+(?:(?:Building|Linking|Generating|Performing|Running|Creating|Consolidating|Re-running|cd|cc|ar|ld|as|asm|stamp|copy|CXX|CC|AR|ASM|LINK|SOLINK|ACTION|STAMP|COPY)\b|c\+\+(?:\s|$))` +
 			`|\[\s*\d+%\]\s+(?:Built target|Building|Linking|Generating|Consolidating)\b` +
 			`|--\s+(?:Found|Check(?:ing)?|Detecting|Configuring|Build files|Compiler|Using|Looking for|Performing Test|Component(?:s|\s+paths)?|Adding linker script|App\s+")\b` +
 			`|#\d+\s+(?:CACHED|DONE|transferring|load metadata|resolve)\b` +
@@ -54,13 +54,15 @@ var (
 			`|.*\s+\.\.\.\s+ok$` +
 			`|.*\s+PASSED(?:\s+\[\s*\d+%\])?$` +
 			`|\s*---\s+PASS:\s+` +
+			`|\s*PASS:\s+` +
 			`|\S+:\d+:test_\S+:PASS$` +
 			`|\d+/\d+\s+Test\s+#\d+:.*\s+Passed\s+\d+(?:\.\d+)?\s+sec$` +
 			`|\s*ok\s+\d+\s+-\s+` +
 			`|\s*ℹ\s+(?:tests|suites|pass|fail 0|cancelled 0|skipped 0|todo 0|duration_ms)\b)`,
 	)
-	reGHRunLine     = regexp.MustCompile("^([^\t]+)\t([^\t]+)\t\ufeff?\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z ?(.*)$")
-	reGHRunnerNoise = regexp.MustCompile(
+	rePassSummaryWithFail = regexp.MustCompile(`(?i)\b(?:fail(?:ed|s|ures?)?|errors?)\s*[:=]\s*[1-9]`)
+	reGHRunLine           = regexp.MustCompile("^([^\t]+)\t([^\t]+)\t\ufeff?\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z ?(.*)$")
+	reGHRunnerNoise       = regexp.MustCompile(
 		`^(?:Current runner version:|Runner name:|Runner group name:|Machine name:|Secret source:|Cache mode:|` +
 			`Prepare workflow directory|Prepare all required actions|Getting action download info|Download action repository|` +
 			`Complete job name:|Post job cleanup\.|Cleaning up orphan processes|Temporarily overriding HOME=|` +
@@ -81,21 +83,22 @@ var (
 			`cannot find|no such file|segmentation fault|coredump|ninja: build stopped|fail)\b` +
 			`|---\s+FAIL:|\bErrors?:\s*[1-9]|\bWarnings?:\s*[1-9]|EXIT[ _-]?CODE\s*[:=]\s*[1-9])`,
 	)
-	reCompilerCmd = regexp.MustCompile(`^(?:ccache\s+|(?:\S*/)?(?:xtensa-\S+|riscv32-\S+|arm-none-eabi-\S+|gcc|g\+\+|clang(?:\+\+)?)(?:\s|$))`)
-	reNormISO     = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?`)
-	reNormTime    = regexp.MustCompile(`\b\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\b`)
-	reNormHex0x   = regexp.MustCompile(`0x[0-9a-fA-F]+`)
-	reNormHexLong = regexp.MustCompile(`\b[0-9a-fA-F]{8,}\b`)
-	reNormKV      = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)=[^\s,;)\]]+`)
-	reNormNum     = regexp.MustCompile(`\b\d+(?:\.\d+)?(?:ms|s|us|ns|KB|MB|GB|B|%)?\b`)
-	reDiffHeader  = regexp.MustCompile(`^diff --git "?a/(.+?)"? "?b/(.+?)"?$`)
-	reDiffHunk    = regexp.MustCompile(`(?m)^@@\s`)
-	rePySym       = regexp.MustCompile(`^(?:\s{0,4})(?:async\s+)?(?:def|class)\s+[A-Za-z_]\w*[^\n:]*:`)
-	reCTypeSym    = regexp.MustCompile(`^\s*(?:template\s*<[^>]+>\s*)?(?:class|struct|enum(?:\s+class)?|namespace)\s+[A-Za-z_]\w*`)
-	reCFnSym      = regexp.MustCompile(`^(?:[A-Za-z_][\w:*&<>\s]*?)\s+([A-Za-z_][\w:~]*)\s*\([^;]*\)\s*(?:const|noexcept|override|final)?\s*(?:\{|;)?\s*$`)
-	reJSSym       = regexp.MustCompile(`^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:(?:function|class|interface|type|enum)\s+[A-Za-z_]\w*|const\s+[A-Za-z_]\w*\s*=\s*(?:async\s*)?\()`)
-	reRustSym     = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl|mod)\s+`)
-	reGoSym       = regexp.MustCompile(`^(?:func\s+|type\s+[A-Za-z_]\w*\s+(?:struct|interface)\b)`)
+	reBenignZeroSignalKV = regexp.MustCompile(`(?i)\b(?:errors?|warnings?|fails?|failed|failures?|fatals?|panics?|exceptions?)\s*[:=]\s*(?:0x0+|0|none|false|ok|null|nil|clean|n/a)(?:$|[\s,;)\]}])`)
+	reCompilerCmd        = regexp.MustCompile(`^(?:ccache\s+|(?:\S*/)?(?:xtensa-\S+|riscv32-\S+|arm-none-eabi-\S+|gcc|g\+\+|clang(?:\+\+)?)(?:\s|$))`)
+	reNormISO            = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?`)
+	reNormTime           = regexp.MustCompile(`\b\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\b`)
+	reNormHex0x          = regexp.MustCompile(`0x[0-9a-fA-F]+`)
+	reNormHexLong        = regexp.MustCompile(`\b[0-9a-fA-F]{8,}\b`)
+	reNormKV             = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)=[^\s,;)\]]+`)
+	reNormNum            = regexp.MustCompile(`\b\d+(?:\.\d+)?(?:ms|s|us|ns|KB|MB|GB|B|%)?\b`)
+	reDiffHeader         = regexp.MustCompile(`^diff --git "?a/(.+?)"? "?b/(.+?)"?$`)
+	reDiffHunk           = regexp.MustCompile(`(?m)^@@\s`)
+	rePySym              = regexp.MustCompile(`^(?:\s{0,4})(?:async\s+)?(?:def|class)\s+[A-Za-z_]\w*[^\n:]*:`)
+	reCTypeSym           = regexp.MustCompile(`^\s*(?:template\s*<[^>]+>\s*)?(?:class|struct|enum(?:\s+class)?|namespace)\s+[A-Za-z_]\w*`)
+	reCFnSym             = regexp.MustCompile(`^(?:[A-Za-z_][\w:*&<>\s]*?)\s+([A-Za-z_][\w:~]*)\s*\([^;]*\)\s*(?:const|noexcept|override|final)?\s*(?:\{|;)?\s*$`)
+	reJSSym              = regexp.MustCompile(`^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:(?:function|class|interface|type|enum)\s+[A-Za-z_]\w*|const\s+[A-Za-z_]\w*\s*=\s*(?:async\s*)?\()`)
+	reRustSym            = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl|mod)\s+`)
+	reGoSym              = regexp.MustCompile(`^(?:func\s+|type\s+[A-Za-z_]\w*\s+(?:struct|interface)\b)`)
 
 	generatedDiffNames = map[string]bool{
 		"sdkconfig":         true,
@@ -221,6 +224,9 @@ func isPassingTestLine(trimmed string) bool {
 	if trimmed == "" {
 		return false
 	}
+	if rePassSummaryWithFail.MatchString(trimmed) {
+		return false
+	}
 	return rePassingTest.MatchString(trimmed)
 }
 
@@ -234,7 +240,21 @@ func isRealLogSignal(trimmed string) bool {
 	if reLogNoise.MatchString(trimmed) {
 		return false
 	}
-	return reLogSignal.MatchString(trimmed)
+	cleaned := reBenignZeroSignalKV.ReplaceAllString(trimmed, "")
+	return reLogSignal.MatchString(cleaned)
+}
+
+func isFoldableSignalLine(trimmed string) bool {
+	if !isRealLogSignal(trimmed) {
+		return false
+	}
+	if strings.Contains(trimmed, "##[error]") ||
+		strings.Contains(trimmed, "--- FAIL:") ||
+		strings.HasPrefix(trimmed, "FAIL:") ||
+		strings.HasPrefix(trimmed, "FAIL\t") {
+		return false
+	}
+	return true
 }
 
 func isLogSectionHeader(trimmed string) bool {
@@ -425,6 +445,7 @@ func foldRepetitiveLogLines(lines []string) ([]string, int) {
 	}
 	tailKeepStart := maxInt(0, n-20)
 	isProtected := make([]bool, n)
+	isSignalRow := make([]bool, n)
 	templates := make([]string, n)
 	for i, ln := range lines {
 		if i >= tailKeepStart {
@@ -432,23 +453,39 @@ func foldRepetitiveLogLines(lines []string) ([]string, int) {
 			continue
 		}
 		trimmed := strings.TrimSpace(ln)
-		if trimmed == "" || isRealLogSignal(trimmed) || isLogSectionHeader(trimmed) {
+		if trimmed == "" || isLogSectionHeader(trimmed) {
 			isProtected[i] = true
+			continue
+		}
+		if isRealLogSignal(trimmed) {
+			isProtected[i] = true
+			if isFoldableSignalLine(trimmed) {
+				isSignalRow[i] = true
+				templates[i] = normalizeLogTemplate(trimmed)
+			}
 			continue
 		}
 		templates[i] = normalizeLogTemplate(trimmed)
 	}
 
-	// Pass 1: collapse consecutive identical-template runs of length >= 4
+	// Pass 1: collapse consecutive identical-template runs of length >= 4 (non-signal lines only)
 	pass1 := make([]string, 0, n)
-	pass1Protected := make([]bool, 0, n)
+	pass1FoldProtected := make([]bool, 0, n)
+	pass1IsSignal := make([]bool, 0, n)
 	pass1Templates := make([]string, 0, n)
 	folded := 0
 	for i := 0; i < n; {
 		if isProtected[i] || templates[i] == "" {
 			pass1 = append(pass1, lines[i])
-			pass1Protected = append(pass1Protected, true)
-			pass1Templates = append(pass1Templates, "")
+			if isSignalRow[i] && templates[i] != "" {
+				pass1FoldProtected = append(pass1FoldProtected, false)
+				pass1IsSignal = append(pass1IsSignal, true)
+				pass1Templates = append(pass1Templates, templates[i])
+			} else {
+				pass1FoldProtected = append(pass1FoldProtected, true)
+				pass1IsSignal = append(pass1IsSignal, false)
+				pass1Templates = append(pass1Templates, "")
+			}
 			i++
 			continue
 		}
@@ -459,21 +496,25 @@ func foldRepetitiveLogLines(lines []string) ([]string, int) {
 		runLen := j - i
 		if runLen >= 4 {
 			pass1 = append(pass1, lines[i])
-			pass1Protected = append(pass1Protected, true)
+			pass1FoldProtected = append(pass1FoldProtected, true)
+			pass1IsSignal = append(pass1IsSignal, false)
 			pass1Templates = append(pass1Templates, "")
 
 			pass1 = append(pass1, fmt.Sprintf("[... %d ähnliche Zeilen ausgelassen ...]", runLen-2))
-			pass1Protected = append(pass1Protected, true)
+			pass1FoldProtected = append(pass1FoldProtected, true)
+			pass1IsSignal = append(pass1IsSignal, false)
 			pass1Templates = append(pass1Templates, "")
 
 			pass1 = append(pass1, lines[j-1])
-			pass1Protected = append(pass1Protected, true)
+			pass1FoldProtected = append(pass1FoldProtected, true)
+			pass1IsSignal = append(pass1IsSignal, false)
 			pass1Templates = append(pass1Templates, "")
 			folded += runLen - 2
 		} else {
 			for k := i; k < j; k++ {
 				pass1 = append(pass1, lines[k])
-				pass1Protected = append(pass1Protected, false)
+				pass1FoldProtected = append(pass1FoldProtected, false)
+				pass1IsSignal = append(pass1IsSignal, false)
 				pass1Templates = append(pass1Templates, templates[k])
 			}
 		}
@@ -484,25 +525,34 @@ func foldRepetitiveLogLines(lines []string) ([]string, int) {
 		return pass1, folded
 	}
 
-	// Pass 2: collapse non-consecutive templates appearing >= 6 times
-	counts := make(map[string]int)
-	positions := make(map[string][]int)
+	// Pass 2: collapse non-consecutive templates (non-signal >= 6, foldable signal >= 10)
+	type foldKey struct {
+		isSignal bool
+		tpl      string
+	}
+	counts := make(map[foldKey]int)
+	positions := make(map[foldKey][]int)
 	for idx, tpl := range pass1Templates {
-		if pass1Protected[idx] || tpl == "" {
+		if pass1FoldProtected[idx] || tpl == "" {
 			continue
 		}
-		counts[tpl]++
-		positions[tpl] = append(positions[tpl], idx)
+		k := foldKey{isSignal: pass1IsSignal[idx], tpl: tpl}
+		counts[k]++
+		positions[k] = append(positions[k], idx)
 	}
 	drop := make([]bool, len(pass1))
 	droppedPass2 := 0
 	distinctTemplates := 0
-	for tpl, cnt := range counts {
-		if cnt < 6 {
+	for k, cnt := range counts {
+		minCount := 6
+		if k.isSignal {
+			minCount = 10
+		}
+		if cnt < minCount {
 			continue
 		}
 		distinctTemplates++
-		pos := positions[tpl]
+		pos := positions[k]
 		// Keep first 2 and last 1 occurrence
 		for _, idx := range pos[2 : len(pos)-1] {
 			drop[idx] = true

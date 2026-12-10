@@ -8,7 +8,7 @@ If `ctx` is not on your `PATH`, replace `ctx` with its installed path (for examp
 ## Context Pre-Filter (`ctx`) Rules
 
 Use `ctx` as the standard pre-filter to keep large logs, diffs, and file contents out of the agent context window.
-Default backend is OpenAI (`gpt-6-luna` standard tier via `OPENAI_API_KEY`) with automatic fallback to OpenRouter (`deepseek/deepseek-v4.1-flash-1017` via `OPENROUTER_API_KEY`, `--backend openrouter`/`or`). Identical `run`, `read`, `diff`, `hygiene`, `log`, and `commit` calls are cached locally for 20 minutes via SHA-256 (`CTX_FILTER_CACHE=0` bypasses the cache), normalizing ephemeral temp paths, timestamps, durations, and PIDs in passing `run` (`exit == 0`) and `log` inputs.
+Default backend is OpenAI (`gpt-6-luna` standard tier via `OPENAI_API_KEY`) with automatic fallback to OpenRouter (`deepseek/deepseek-v4.1-flash-1017` via `OPENROUTER_API_KEY`, `--backend openrouter`/`or`). Identical `run`, `read`, `diff`, `hygiene`, `log`, and `commit` calls are cached locally for 20 minutes via SHA-256 (`CTX_FILTER_CACHE=0` bypasses the cache); OpenAI Standard and Flex share the same cache key, and `run`/`log` normalize timestamps, durations, and PIDs (with ephemeral temp paths also normalized on passing `run` `exit == 0` and `log`, while exact temp paths are preserved on failures).
 
 ### 1. Commands, Logs & Hooks (`run`, `log`, `tee`, `rewrite`, `hook`)
 - Wrap verbose build, test, linter, analysis, and CI-log commands with `ctx run <cmd...>`:

@@ -117,10 +117,10 @@ func NormalizeCacheKeyVolatile(content string, normalizeTempPaths bool) string {
 	return s
 }
 
-// ComputeResponseCacheKey computes a deterministic SHA-256 key over mode, backend config, prompt, and input.
-func ComputeResponseCacheKey(mode, backend, serviceTier, model, effort, sanitizedUserContent string) string {
+// ComputeResponseCacheKey computes a deterministic SHA-256 key over mode, canonical provider, routing tag, model, effort, prompt, and input.
+func ComputeResponseCacheKey(mode, provider, routingTag, model, effort, sanitizedUserContent string) string {
 	sum := sha256.Sum256([]byte(
-		"v1\x00" + mode + "\x00" + backend + "\x00" + serviceTier + "\x00" + model + "\x00" + effort + "\x00" + SystemPrompt + "\x00" + sanitizedUserContent,
+		"v1\x00" + mode + "\x00" + provider + "\x00" + routingTag + "\x00" + model + "\x00" + effort + "\x00" + SystemPrompt + "\x00" + sanitizedUserContent,
 	))
 	return hex.EncodeToString(sum[:])
 }

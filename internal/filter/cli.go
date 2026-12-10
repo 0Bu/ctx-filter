@@ -946,24 +946,25 @@ func RunCLI(
 	var cacheKey string
 	if ResolveCacheEnabled() && IsCacheableMode(mode) {
 		if cacheTTL := ResolveCacheTTL(); cacheTTL > 0 {
-			modelKey, tierKey, effortKey := ResolveOpenAIModel(), ResolveOpenAIServiceTier(), ResolveOpenAIEffort(mode)
+			providerKey := "openai"
+			modelKey, routingTag, effortKey := ResolveOpenAIModel(), "", ResolveOpenAIEffort(mode)
 			switch backend {
 			case "openrouter", "or":
 				eff, _ := ResolveOpenRouterReasoning(mode)
-				modelKey, tierKey, effortKey = ResolveOpenRouterModel(), OpenRouterRoutingCacheTag(), eff
-			case "flex", "openai-flex":
-				tierKey = "flex"
-			case "luna", "openai-std":
-				tierKey = "default"
+				providerKey = "openrouter"
+				modelKey, routingTag, effortKey = ResolveOpenRouterModel(), OpenRouterRoutingCacheTag(), eff
 			}
 			cacheInput := RedactSecrets(userContent)
 			switch {
 			case mode == "run" && exitCode == 0:
 				cacheInput = NormalizeCacheKeyVolatile(cacheInput, true)
+			case mode == "run":
+				// Preserve exact temp paths in failure diagnostics while normalizing timestamps/durations/PIDs.
+				cacheInput = NormalizeCacheKeyVolatile(cacheInput, false)
 			case mode == "log":
 				cacheInput = NormalizeCacheKeyVolatile(cacheInput, true)
 			}
-			cacheKey = ComputeResponseCacheKey(mode, backend, tierKey, modelKey, effortKey, cacheInput)
+			cacheKey = ComputeResponseCacheKey(mode, providerKey, routingTag, modelKey, effortKey, cacheInput)
 			tCache := time.Now()
 			if hit, ok := LookupResponseCache(cacheKey, cacheTTL); ok {
 				filtTok := hit.FilteredTokens

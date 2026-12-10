@@ -3163,3 +3163,182 @@ func TestRenderStatsDynamicAlignmentAndSeparateModelColumn(t *testing.T) {
 		}
 	}
 }
+
+func TestResponseCacheSharedAcrossOpenAITiersAndFailingVolatileRun(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	t.Setenv("OPENAI_API_KEY", "oa-test-key")
+	t.Setenv("OPENAI_BASE_URL", "https://openai.test")
+	t.Setenv("CTX_FILTER_HEARTBEAT_S", "0")
+
+	var oaCalls atomic.Int32
+	prevTransport := httpTransport
+	httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		n := oaCalls.Add(1)
+		return makeJSONResponse(http.StatusOK, fmt.Sprintf(`{
+			"service_tier":"default",
+			"choices":[{"message":{"content":"TierCache-Antwort #%d"}}],
+			"usage":{"prompt_tokens":2100,"completion_tokens":20}
+		}`, n)), nil
+	})
+	t.Cleanup(func() { httpTransport = prevTransport })
+
+	makeVolatileScript := func(sec, pid int, durMs string, exitCode int) string {
+		return fmt.Sprintf(
+			`python3 -c 'import sys
+for i in range(140):
+    print(f"2026-12-10T11:%02d:{i%%60:02d}.123Z [pid %d] /tmp/fixed/work/item_{i}_{chr(65+(i%%26))}: elapsed=%s")
+sys.exit(%d)'`,
+			sec, pid, durMs, exitCode,
+		)
+	}
+
+	// 1. Default OpenAI (std) -> flex -> luna must share the same cache entry (1 API call total)
+	var out, errBuf bytes.Buffer
+	code := RunCLI([]string{"ctx", "run", "sh", "-c", makeVolatileScript(10, 1001, "12.3ms", 0)}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 0 || oaCalls.Load() != 1 || !strings.Contains(out.String(), "TierCache-Antwort #1") {
+		t.Fatalf("expected 1st std call to hit API once, code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = RunCLI([]string{"ctx", "--backend", "flex", "run", "sh", "-c", makeVolatileScript(10, 1001, "12.3ms", 0)}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 0 || oaCalls.Load() != 1 || !strings.Contains(out.String(), "cache-hit") {
+		t.Fatalf("expected --backend flex to hit std cache entry, code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = RunCLI([]string{"ctx", "--backend", "luna", "run", "sh", "-c", makeVolatileScript(10, 1001, "12.3ms", 0)}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 0 || oaCalls.Load() != 1 || !strings.Contains(out.String(), "cache-hit") {
+		t.Fatalf("expected --backend luna to hit shared OpenAI cache entry, code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
+	}
+
+	// 2. Failing run (exitCode=1) with identical paths but changed timestamp/PID/duration hits cache
+	out.Reset()
+	errBuf.Reset()
+	code = RunCLI([]string{"ctx", "run", "sh", "-c", makeVolatileScript(15, 2002, "18.1ms", 1)}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 1 || oaCalls.Load() != 2 || !strings.Contains(out.String(), "TierCache-Antwort #2") {
+		t.Fatalf("expected 1st failing run to call API (#2), code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = RunCLI([]string{"ctx", "run", "sh", "-c", makeVolatileScript(29, 3003, "44.9ms", 1)}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 1 || oaCalls.Load() != 2 || !strings.Contains(out.String(), "cache-hit") {
+		t.Fatalf("expected identical-path failing run with new timestamp/pid/duration to hit cache, code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
+	}
+
+	// 3. Different exitCode (2 vs 1) must miss cache
+	out.Reset()
+	errBuf.Reset()
+	code = RunCLI([]string{"ctx", "run", "sh", "-c", makeVolatileScript(29, 3003, "44.9ms", 2)}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 2 || oaCalls.Load() != 3 || strings.Contains(out.String(), "cache-hit") {
+		t.Fatalf("expected different exitCode (2) to miss cache (oa=3), code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
+	}
+}
+
+func TestPrestripStage1Fixes(t *testing.T) {
+	// 1. `PASS:` lines stripped cleanly even with error/coredump words; `PASS: 10, FAIL: 2` kept;
+	// GN/Ninja `c++`/`cc` stripped while `FAILED:` kept; benign `error=0` folded while real error kept.
+	var lines []string
+	lines = append(lines,
+		"[146/892] c++ obj/third_party/chip/foo.o",
+		"[58/892] cc obj/bar.o",
+		"PASS: coredump real-PSA callback stays bounded",
+		"PASS: error handling path",
+	)
+	for i := 0; i < 60; i++ {
+		lines = append(lines, fmt.Sprintf("ULP_FLASH nonce=0x%04x state=%d erased=0 error=0", 0x1000+i, i%3))
+	}
+	lines = append(lines,
+		"[147/892] FAILED: obj/baz.o",
+		"PASS: 10, FAIL: 2",
+		"ULP_FLASH nonce=0x9999 state=1 erased=0 error=7",
+		"metric threshold error=0.5 exceeded",
+		"diag code error=0x01",
+		"diag erased=0 error=0 warning: low heap",
+	)
+	for i := 0; i < 20; i++ {
+		lines = append(lines, fmt.Sprintf("summary_tail_%d completed", i))
+	}
+
+	out := string(PrestripBuildLog([]byte(strings.Join(lines, "\n"))))
+	for _, stripped := range []string{
+		"obj/third_party/chip/foo.o",
+		"obj/bar.o",
+		"coredump real-PSA callback stays bounded",
+		"PASS: error handling path",
+	} {
+		if strings.Contains(out, stripped) {
+			t.Fatalf("expected %q stripped from prestrip output, got:\n%s", stripped, out)
+		}
+	}
+	for _, kept := range []string{
+		"[147/892] FAILED: obj/baz.o",
+		"PASS: 10, FAIL: 2",
+		"ULP_FLASH nonce=0x9999 state=1 erased=0 error=7",
+		"metric threshold error=0.5 exceeded",
+		"diag code error=0x01",
+		"diag erased=0 error=0 warning: low heap",
+	} {
+		if !strings.Contains(out, kept) {
+			t.Fatalf("expected %q preserved in prestrip output, got:\n%s", kept, out)
+		}
+	}
+	if got := strings.Count(out, "erased=0 error=0"); got > 4 {
+		t.Fatalf("expected benign ULP_FLASH error=0 lines folded (<=4 lines incl. warning line), got %d:\n%s", got, out)
+	}
+
+	// 2. Signal unit edge cases
+	for _, benign := range []string{
+		"ULP_FLASH erased=0 error=0",
+		"status warnings=0, fails: 0",
+		"health error=0x00 ok=1",
+		"report error=none",
+	} {
+		if isRealLogSignal(benign) {
+			t.Fatalf("expected benign zero signal %q to return false", benign)
+		}
+	}
+	for _, realSig := range []string{
+		"ULP_FLASH erased=0 error=7",
+		"metric error=0.5",
+		"diag error=0x01",
+		"erased=0 error=0 warning: low heap",
+		"main.c:10: error: syntax error",
+	} {
+		if !isRealLogSignal(realSig) {
+			t.Fatalf("expected real signal %q to return true", realSig)
+		}
+	}
+
+	// 3. High-frequency (>=10x) foldable error folding vs protected ##[error] and --- FAIL:
+	var burst []string
+	for i := 0; i < 110; i++ {
+		burst = append(burst, fmt.Sprintf("step_%d unique_tag_%c_%c initialized", i, 'A'+(i%26), 'a'+((i*5)%26)))
+	}
+	for i := 0; i < 20; i++ {
+		burst = append(burst, fmt.Sprintf("[ERROR][Peer] Counter %d is a replay (highest: %d)", 100+i, 200+i))
+	}
+	for i := 0; i < 10; i++ {
+		burst = append(burst, fmt.Sprintf("##[error]critical ci failure line %d", i))
+		burst = append(burst, fmt.Sprintf("--- FAIL: TestCritical_%d (0.01s)", i))
+	}
+	for i := 0; i < 25; i++ {
+		burst = append(burst, fmt.Sprintf("tail_line_%d done", i))
+	}
+
+	burstOut := string(PrestripBuildLog([]byte(strings.Join(burst, "\n"))))
+	if got := strings.Count(burstOut, "[ERROR][Peer] Counter"); got != 3 {
+		t.Fatalf("expected 20x repetitive error folded to 3 kept lines (first 2 + last 1), got %d:\n%s", got, burstOut)
+	}
+	if !strings.Contains(burstOut, "wiederkehrende Log-Zeilen") {
+		t.Fatalf("expected deduplication marker in burst output, got:\n%s", burstOut)
+	}
+	if got := strings.Count(burstOut, "##[error]critical ci failure line"); got != 10 {
+		t.Fatalf("expected all 10 ##[error] lines preserved, got %d", got)
+	}
+	if got := strings.Count(burstOut, "--- FAIL: TestCritical_"); got != 10 {
+		t.Fatalf("expected all 10 --- FAIL: lines preserved, got %d", got)
+	}
+}
