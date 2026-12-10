@@ -75,6 +75,9 @@ type Config struct {
 type tickStatsMsg struct{}
 type tickBalanceMsg struct{}
 type tickAuditMsg struct{}
+type resizeSettleMsg struct {
+	seq int
+}
 
 type statsFetchedMsg struct {
 	snap              data.Snapshot
@@ -118,8 +121,9 @@ type Model struct {
 	cfg    Config
 	styles Styles
 
-	width  int
-	height int
+	width     int
+	height    int
+	resizeSeq int
 
 	activeTab    Tab
 	modal        ModalKind
@@ -254,6 +258,12 @@ func tickBalanceCmd(d time.Duration) tea.Cmd {
 	return tea.Tick(d, func(time.Time) tea.Msg { return tickBalanceMsg{} })
 }
 
+func resizeSettleCmd(seq int) tea.Cmd {
+	return tea.Tick(120*time.Millisecond, func(time.Time) tea.Msg {
+		return resizeSettleMsg{seq: seq}
+	})
+}
+
 func fetchStatsCmd(c data.Client, includePassDirect bool, limit int) tea.Cmd {
 	return func() tea.Msg {
 		snap, err := c.FetchStats(context.Background(), includePassDirect, limit)
@@ -336,10 +346,22 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
+		wasSized := m.width > 0 && m.height > 0
+		changed := msg.Width != m.width || msg.Height != m.height
 		m.width = msg.Width
 		m.height = msg.Height
 		m.clampCursors()
+		if wasSized && changed {
+			m.resizeSeq++
+			return m, tea.Batch(tea.ClearScreen, resizeSettleCmd(m.resizeSeq))
+		}
 		return m, nil
+
+	case resizeSettleMsg:
+		if msg.seq != m.resizeSeq {
+			return m, nil
+		}
+		return m, tea.Batch(tea.WindowSize(), tea.ClearScreen)
 
 	case tickStatsMsg:
 		cmds = append(cmds, tickStatsCmd(m.cfg.Interval))
@@ -749,7 +771,9 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		return m, m.triggerAllPolls(false)
 	case "R":
 		m.setToast(ToastInfo, "Daten werden aktualisiert…")
-		return m, m.triggerAllPolls(true)
+		return m, tea.Batch(tea.ClearScreen, m.triggerAllPolls(true))
+	case "ctrl+l":
+		return m, tea.Batch(tea.WindowSize(), tea.ClearScreen)
 	case "m":
 		return m.toggleMouse()
 	case "p":
