@@ -931,7 +931,11 @@ func RunCLI(
 			case "luna", "openai-std":
 				tierKey = "default"
 			}
-			cacheKey = ComputeResponseCacheKey(mode, backend, tierKey, modelKey, effortKey, RedactSecrets(userContent))
+			cacheInput := RedactSecrets(userContent)
+			if mode == "run" && exitCode == 0 {
+				cacheInput = NormalizeCacheKeyContent(cacheInput)
+			}
+			cacheKey = ComputeResponseCacheKey(mode, backend, tierKey, modelKey, effortKey, cacheInput)
 			tCache := time.Now()
 			if hit, ok := LookupResponseCache(cacheKey, cacheTTL); ok {
 				filtTok := hit.FilteredTokens

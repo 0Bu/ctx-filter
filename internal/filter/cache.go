@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -30,6 +31,72 @@ func IsCacheableMode(mode string) bool {
 	default:
 		return false
 	}
+}
+
+var reEphemeralTempSeg = regexp.MustCompile(`((?:\.\.|/private)?(?:/tmp|/var/folders/[A-Za-z0-9_]+/[A-Za-z0-9_]+/T)/)([A-Za-z0-9._-]+)`)
+
+func classifyRandomTempSuffix(suf string) (hasLower, hasUpper, hasDigit, hasUnderscore, allHex bool) {
+	allHex = len(suf) > 0
+	for i := 0; i < len(suf); i++ {
+		c := suf[i]
+		isHex := (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+		if !isHex {
+			allHex = false
+		}
+		switch {
+		case c >= 'a' && c <= 'z':
+			hasLower = true
+		case c >= 'A' && c <= 'Z':
+			hasUpper = true
+		case c >= '0' && c <= '9':
+			hasDigit = true
+		case c == '_':
+			hasUnderscore = true
+		}
+	}
+	return hasLower, hasUpper, hasDigit, hasUnderscore, allHex
+}
+
+// NormalizeCacheKeyContent replaces ephemeral mktemp/tempfile path segments so identical passing runs hit cache.
+func NormalizeCacheKeyContent(content string) string {
+	return reEphemeralTempSeg.ReplaceAllStringFunc(content, func(m string) string {
+		sub := reEphemeralTempSeg.FindStringSubmatch(m)
+		if len(sub) != 3 {
+			return m
+		}
+		prefix, seg := sub[1], sub[2]
+
+		if strings.HasPrefix(seg, "tmp") {
+			suf := seg[3:]
+			if len(suf) >= 6 && len(suf) <= 16 {
+				hasLower, hasUpper, hasDigit, hasUnderscore, _ := classifyRandomTempSuffix(suf)
+				if hasDigit || hasUnderscore || (hasLower && hasUpper) {
+					return prefix + "tmp<TMP>"
+				}
+			}
+		}
+
+		if dotIdx := strings.LastIndexByte(seg, '.'); dotIdx > 0 {
+			suf := seg[dotIdx+1:]
+			if len(suf) >= 6 && len(suf) <= 12 {
+				hasLower, hasUpper, hasDigit, hasUnderscore, _ := classifyRandomTempSuffix(suf)
+				if (hasLower && hasUpper) || hasUnderscore || (hasDigit && len(suf) >= 8) {
+					return prefix + seg[:dotIdx+1] + "<TMP>"
+				}
+			}
+		}
+
+		if dashIdx := strings.LastIndexByte(seg, '-'); dashIdx > 0 {
+			suf := seg[dashIdx+1:]
+			hasLower, hasUpper, hasDigit, hasUnderscore, allHex := classifyRandomTempSuffix(suf)
+			if (allHex && len(suf) >= 16 && len(suf) <= 36) ||
+				(len(suf) >= 8 && len(suf) <= 16 && (hasDigit || hasUnderscore || (hasLower && hasUpper))) {
+				return prefix + seg[:dashIdx+1] + "<TMP>"
+			}
+		}
+
+		return m
+	})
 }
 
 // ComputeResponseCacheKey computes a deterministic SHA-256 key over mode, backend config, prompt, and input.

@@ -24,7 +24,8 @@ const (
 var (
 	reANSICSI  = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
 	reLogNoise = regexp.MustCompile(
-		`^(?:\[\d+/\d+\]\s+(?:Building|Linking|Generating|Performing|Running|Creating|Consolidating|Re-running|cd\b)\b` +
+		`^(?:\[\d+/\d+(?:\s+\(\d+\s+running\))?\]\s+(?:Building|Linking|Generating|Performing|Running|Creating|Consolidating|Re-running|cd\b)\b` +
+			`|\[\s*\d+%\]\s+(?:Built target|Building|Linking|Generating|Consolidating)\b` +
 			`|--\s+(?:Found|Check(?:ing)?|Detecting|Configuring|Build files|Compiler|Using|Looking for|Performing Test|Component(?:s|\s+paths)?|Adding linker script|App\s+")\b` +
 			`|#\d+\s+(?:CACHED|DONE|transferring|load metadata|resolve)\b` +
 			`|#\d+\s+\d+\.\d+\s+(?:Get:|Hit:|Ign:|Reading |Building dependency|Selecting previously|Preparing to unpack|Unpacking |Setting up |Processing triggers|Downloading |Installing |Collecting |Using cached |Requirement already satisfied)` +
@@ -32,10 +33,15 @@ var (
 			`|(?:Get|Hit|Ign):\d+\s+http` +
 			`|(?:Preparing to unpack|Unpacking |Setting up |Selecting previously unselected|Reading package lists|Building dependency tree|Reading state information|Processing triggers for)\b` +
 			`|(?:Writing at 0x[0-9a-fA-F]+|Hash of data verified|Executing action:|Running (?:cmake|ninja) in directory|Generating binary image|esptool(?:\.py)? v|Serial port |Connecting\.+|Chip is |Features:|Crystal is |MAC:|Uploading stub|Running stub|Stub running|Changing baud rate|Changed\.|Configuring flash size|Compressed \d+ bytes)` +
-			`|(?:ccache|ninja: Entering directory)\b)` +
+			`|(?:ccache|ninja: Entering directory)\b` +
+			`|NOTICE:\s+(?:Skipping optional dependency:|Following dependencies\b|Processing \d+ dependencies:|\[\d+/\d+\]\s+)` +
+			`|Loading defaults file\s+)` +
+			`|^Start\s+\d+:\s+\S+$` +
+			`|^\d+/\d+\s+Test\s+#\d+:.*\s+Passed\s+\d+(?:\.\d+)?\s+sec$` +
 			`|^===\s+(?:RUN|PAUSE|CONT)\s+` +
 			`|^\s*---\s+PASS:\s+` +
 			`|\s+PASSED(?:\s+\[\s*\d+%\])?$` +
+			`|\s+\.\.\.\s+ok$` +
 			`|^\s*[✓✔]\s+` +
 			`|^\S+:\d+:test_\S+:PASS$`,
 	)

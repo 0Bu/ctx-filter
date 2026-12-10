@@ -22,9 +22,10 @@ type AgentUsagePattern = data.AgentUsagePattern
 type AgentUsageAudit = data.AgentUsageAudit
 
 var (
-	reShowingLines = regexp.MustCompile(`Showing lines (\d+)-(\d+) of (\d+)`)
-	reRohLogHint   = regexp.MustCompile(`\[Roh-Log:\s*([^\]\r\n]+)\]`)
-	reEnvAssign    = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+	reShowingLines        = regexp.MustCompile(`Showing lines (\d+)-(\d+) of (\d+)`)
+	reRohLogHint          = regexp.MustCompile(`\[Roh-Log:\s*([^\]\r\n]+)\]`)
+	reEnvAssign           = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+	reGitShowMetadataFlag = regexp.MustCompile(`(?:^|\s)(?:-s|--no-patch|--name-only|--name-status|--oneline|--numstat|--shortstat)(?:\s|$)|(?:^|\s)--stat(?:=|\s|$)`)
 
 	heavyCommandRules = []struct {
 		label string
@@ -227,10 +228,8 @@ func detectUnwrappedHeavyPattern(seg string) string {
 		if !rule.re.MatchString(seg) {
 			continue
 		}
-		if rule.label == "git show" {
-			if strings.Contains(seg, "--stat") || strings.Contains(seg, "--name-only") || strings.Contains(seg, "--oneline") {
-				continue
-			}
+		if rule.label == "git show" && reGitShowMetadataFlag.MatchString(seg) {
+			continue
 		}
 		return rule.label
 	}

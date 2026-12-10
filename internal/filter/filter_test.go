@@ -2123,3 +2123,175 @@ func TestAuditFixesRegressionSuite(t *testing.T) {
 		t.Fatalf("expected BackendHTTPError.Error() to redact secrets, got %q", msg)
 	}
 }
+
+func TestPrestripNinjaParallelCTestUnittestAndIDFNotice(t *testing.T) {
+	lines := []string{
+		"NOTICE: Skipping optional dependency: espressif/esp_wifi_remote",
+		"NOTICE: Following dependencies have new versions available:",
+		"NOTICE: Processing 10 dependencies:",
+		"NOTICE: [1/10] espressif/cjson (1.7.19~2)",
+		"Loading defaults file /project/sdkconfig.defaults...",
+		"[ 10%] Built target heap_supervisor_tests",
+		"[1019/1122 (8 running)] Building C object esp-idf/console/CMakeFiles/__idf_console.dir/argtable3/arg_rem.c.obj",
+		"[1020/1122 (8 running)] Linking C static library esp-idf/console/libconsole.a",
+		"Start  1: stack_sample_tests",
+		" 1/84 Test  #1: stack_sample_tests ............................................   Passed    0.00 sec",
+		"test_agents_md_budget (test_agent_setup.AgentSetupContracts.test_agents_md_budget) ... ok",
+		"test_foo (pkg.Test.test_foo) ... ok",
+		"== running next suite ==",
+		// Keep failing CTest + preceding Start line via ±2 signal context
+		"Start  2: broken_tests",
+		" 2/84 Test  #2: broken_tests ..................................................***Failed    0.05 sec",
+		"test_bar (pkg.Test.test_bar) ... FAIL",
+		"src/main.c:42:5: error: undeclared identifier",
+		"SUMMARY: 1 failed",
+	}
+	// Pad with more Ninja parallel lines so total lines > 25
+	for i := 1; i <= 25; i++ {
+		lines = append([]string{
+			fmt.Sprintf("[%d/1122 (8 running)] Building C object esp-idf/mod%d/file_%d.c.obj", i, i, i),
+		}, lines...)
+	}
+
+	raw := []byte(strings.Join(lines, "\n") + "\n")
+	out := string(PrestripBuildLog(raw))
+
+	for _, dropped := range []string{
+		"NOTICE: Skipping optional dependency:",
+		"NOTICE: Processing 10 dependencies:",
+		"NOTICE: [1/10] espressif/cjson",
+		"Loading defaults file /project/sdkconfig.defaults",
+		"Built target heap_supervisor_tests",
+		"[1019/1122 (8 running)] Building C object",
+		"[1020/1122 (8 running)] Linking C static library",
+		"Start  1: stack_sample_tests",
+		"stack_sample_tests ............................................   Passed",
+		"test_agents_md_budget (test_agent_setup.AgentSetupContracts.test_agents_md_budget) ... ok",
+		"test_foo (pkg.Test.test_foo) ... ok",
+	} {
+		if strings.Contains(out, dropped) {
+			t.Fatalf("expected noise line %q stripped, got:\n%s", dropped, out)
+		}
+	}
+
+	for _, kept := range []string{
+		"Start  2: broken_tests",
+		"broken_tests ..................................................***Failed",
+		"test_bar (pkg.Test.test_bar) ... FAIL",
+		"src/main.c:42:5: error: undeclared identifier",
+		"SUMMARY: 1 failed",
+	} {
+		if !strings.Contains(out, kept) {
+			t.Fatalf("expected signal/context line %q preserved, got:\n%s", kept, out)
+		}
+	}
+}
+
+func TestNormalizeCacheKeyContentAndRunCacheHit(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"/tmp/tesla-key-repro.esp32c6.mikQjd/build-b", "/tmp/tesla-key-repro.esp32c6.<TMP>/build-b"},
+		{"../tmp/tesla-key-repro.esp32c6.mikQjd/build-b", "../tmp/tesla-key-repro.esp32c6.<TMP>/build-b"},
+		{"/var/folders/k2/b06r7bv52cz0zsxnkgqrh2zw0000gn/T/tmpl3s7hsb9/ota.zip", "/var/folders/k2/b06r7bv52cz0zsxnkgqrh2zw0000gn/T/tmp<TMP>/ota.zip"},
+		{"/tmp/identity-recovery-positive-66_aslzw", "/tmp/identity-recovery-positive-<TMP>"},
+		{"/tmp/tesla-f137-ffba7dab1b8d40898123443af5d31c39", "/tmp/tesla-f137-<TMP>"},
+		// Static paths must stay unchanged
+		{"/tmp/out-esp32s3", "/tmp/out-esp32s3"},
+		{"/tmp/out-esp32c6", "/tmp/out-esp32c6"},
+		{"/tmp/build.log", "/tmp/build.log"},
+		{"/tmp/my-report.txt", "/tmp/my-report.txt"},
+	}
+	for _, tc := range cases {
+		if got := NormalizeCacheKeyContent(tc.in); got != tc.want {
+			t.Fatalf("NormalizeCacheKeyContent(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+
+	setupIsolatedFilterEnv(t)
+	t.Setenv("OPENAI_API_KEY", "oa-test-key")
+	t.Setenv("OPENAI_BASE_URL", "https://openai.test")
+	t.Setenv("CTX_FILTER_HEARTBEAT_S", "0")
+
+	var oaCalls atomic.Int32
+	prevTransport := httpTransport
+	httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		n := oaCalls.Add(1)
+		return makeJSONResponse(http.StatusOK, fmt.Sprintf(`{
+			"service_tier":"default",
+			"choices":[{"message":{"content":"Run-Antwort #%d"}}],
+			"usage":{"prompt_tokens":2000,"completion_tokens":15}
+		}`, n)), nil
+	})
+	t.Cleanup(func() { httpTransport = prevTransport })
+
+	// Build a deterministic >6KB / >120-line output with distinct lines so prestrip keeps it above passthrough.
+	makeScript := func(tmpDir string, exitCode int) string {
+		var b strings.Builder
+		b.WriteString("python3 -c '\n")
+		b.WriteString("for i in range(140):\n")
+		b.WriteString(fmt.Sprintf("  print(f\"item_{i}_{chr(65 + (i %% 26))}_{chr(97 + ((i * 7) %% 26))}: artifact %s/bin_{i}\")\n", tmpDir))
+		b.WriteString(fmt.Sprintf("import sys; sys.exit(%d)\n", exitCode))
+		b.WriteString("'")
+		return b.String()
+	}
+
+	var out, errBuf bytes.Buffer
+	code := RunCLI([]string{"ctx", "run", "sh", "-c", makeScript("/tmp/repro.esp32c6.mikQjd", 0)}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 0 || oaCalls.Load() != 1 || !strings.Contains(out.String(), "Run-Antwort #1") {
+		t.Fatalf("expected 1st passing run to call API once, code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = RunCLI([]string{"ctx", "run", "sh", "-c", makeScript("/tmp/repro.esp32c6.AbC9xZ", 0)}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 0 || oaCalls.Load() != 1 || !strings.Contains(out.String(), "cache-hit") {
+		t.Fatalf("expected 2nd passing run with different mktemp suffix to hit cache, code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
+	}
+
+	// Failing runs (exitCode != 0) must NOT normalize temp paths and must miss cache
+	out.Reset()
+	errBuf.Reset()
+	code = RunCLI([]string{"ctx", "run", "sh", "-c", makeScript("/tmp/fail.esp32c6.mikQjd", 1)}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 1 || oaCalls.Load() != 2 {
+		t.Fatalf("expected 1st failing run to call API (#2), code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = RunCLI([]string{"ctx", "run", "sh", "-c", makeScript("/tmp/fail.esp32c6.AbC9xZ", 1)}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 1 || oaCalls.Load() != 3 || strings.Contains(out.String(), "cache-hit") {
+		t.Fatalf("expected 2nd failing run with different mktemp suffix to miss cache (oa=3), code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
+	}
+}
+
+func TestDetectUnwrappedHeavyGitShowMetadata(t *testing.T) {
+	exempt := []string{
+		"git show -s --format=%s HEAD",
+		"git show --no-patch --pretty=%H HEAD",
+		"git show --name-status HEAD",
+		"git show --stat HEAD",
+		"git show --stat=120 HEAD",
+		"git show --name-only HEAD",
+		"git show --oneline HEAD",
+		"git -C /repo show -s --format=%s HEAD",
+	}
+	for _, cmd := range exempt {
+		if got := detectUnwrappedHeavyPattern(cmd); got != "" {
+			t.Fatalf("expected metadata-only %q to be exempt, got %q", cmd, got)
+		}
+	}
+
+	heavy := []string{
+		"git show HEAD",
+		"git show --format=%s HEAD",
+		"git show HEAD:main.go",
+		"git show --show-signature HEAD",
+	}
+	for _, cmd := range heavy {
+		if got := detectUnwrappedHeavyPattern(cmd); got != "git show" {
+			t.Fatalf("expected patch/file %q to match \"git show\", got %q", cmd, got)
+		}
+	}
+}
