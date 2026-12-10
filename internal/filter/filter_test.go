@@ -2620,3 +2620,356 @@ func TestLegacyDeepSeekStatsCompatibilityAndReset(t *testing.T) {
 		t.Fatalf("expected legacy deepseek.jsonl removed, stat err=%v", err)
 	}
 }
+
+func TestPrestripGHRunLogAndCheckLocalPassingSignals(t *testing.T) {
+	// 1. GitHub Actions `gh run view --log` format with UTF-8 BOM, boilerplate groups, Ninja progress, and real error
+	var ghLines []string
+	ghLines = append(ghLines,
+		"build (esp32s3)\tSet up job\t\ufeff2026-12-10T10:00:00.1234567Z Current runner version: '2.321.0'",
+		"build (esp32s3)\tSet up job\t2026-12-10T10:00:00.2234567Z ##[group]Runner Image Provisioner",
+		"build (esp32s3)\tSet up job\t2026-12-10T10:00:00.3234567Z Hosted Compute Agent",
+		"build (esp32s3)\tSet up job\t2026-12-10T10:00:00.4234567Z ##[endgroup]",
+		"build (esp32s3)\tRun actions/checkout@v4\t2026-12-10T10:00:01.0000000Z ##[group]Getting Git version info",
+		"build (esp32s3)\tRun actions/checkout@v4\t2026-12-10T10:00:01.1000000Z [command]/usr/bin/git version",
+		"build (esp32s3)\tRun actions/checkout@v4\t2026-12-10T10:00:01.2000000Z ##[endgroup]",
+		"build (esp32s3)\tRun actions/checkout@v4\t2026-12-10T10:00:01.3000000Z Temporarily overriding HOME='/home/runner'",
+	)
+	for i := 1; i <= 60; i++ {
+		ghLines = append(ghLines, fmt.Sprintf("build (esp32s3)\tBuild firmware\t2026-12-10T10:01:%02d.%03d0000Z [%d/60] Building CXX object main/mod_%d.cpp.obj", i%60, i, i, i))
+	}
+	ghLines = append(ghLines,
+		"build (esp32s3)\tBuild firmware\t2026-12-10T10:01:59.0000000Z [42/60] Building C object esp-idf/mbedtls/error.c.obj",
+		"build (esp32s3)\tBuild firmware\t2026-12-10T10:02:00.1000000Z Creating esp32s3 image...",
+		"build (esp32s3)\tBuild firmware\t2026-12-10T10:02:00.2000000Z Merged 2 ELF sections",
+		"build (esp32s3)\tBuild firmware\t2026-12-10T10:02:00.3000000Z Successfully created esp32s3 image.",
+		"build (esp32s3)\tRun tests\t2026-12-10T10:02:05.1000000Z ##[error]main/ota_mgr.c:112: error: undefined symbol foo_bar",
+		"build (esp32s3)\tPost Run actions/checkout@v4\t2026-12-10T10:02:06.1000000Z Post job cleanup.",
+		"build (esp32s3)\tComplete job\t2026-12-10T10:02:07.1000000Z Cleaning up orphan processes",
+	)
+
+	ghOut := string(PrestripBuildLog([]byte(strings.Join(ghLines, "\n"))))
+	if !strings.Contains(ghOut, "=== build (esp32s3) / Run tests ===") {
+		t.Fatalf("expected active job/step header preserved, got:\n%s", ghOut)
+	}
+	if !strings.Contains(ghOut, "##[error]main/ota_mgr.c:112: error: undefined symbol foo_bar") {
+		t.Fatalf("expected GH error preserved, got:\n%s", ghOut)
+	}
+	for _, unwanted := range []string{
+		"Runner Image Provisioner",
+		"Hosted Compute Agent",
+		"Building CXX object",
+		"error.c.obj",
+		"Creating esp32s3 image",
+		"Merged 2 ELF sections",
+		"Temporarily overriding HOME",
+		"Cleaning up orphan processes",
+		"=== build (esp32s3) / Set up job ===",
+		"=== build (esp32s3) / Run actions/checkout@v4 ===",
+	} {
+		if strings.Contains(ghOut, unwanted) {
+			t.Fatalf("expected boilerplate/noise %q stripped, got:\n%s", unwanted, ghOut)
+		}
+	}
+
+	// 2. Passing tests containing "error"/"failure"/"failed" must NOT trigger ±2 signal context,
+	// and non-consecutive key=value runtime bursts must fold cleanly while keeping ==> headers.
+	var clLines []string
+	clLines = append(clLines, "==> [Tier 1: 1/4] Node tests")
+	for i := 0; i < 10; i++ {
+		clLines = append(clLines,
+			fmt.Sprintf("debug noise before %d", i),
+			fmt.Sprintf("  ✔ a Syslog persistence failure preserves queued error case %d (2.475ms)", i),
+			"debug noise after",
+			fmt.Sprintf("test_resume_detects_failed_upload_%d (test_ota.Suite) ... ok", i),
+		)
+	}
+	clLines = append(clLines,
+		"ℹ tests 20",
+		"ℹ suites 2",
+		"ℹ pass 20",
+		"ℹ fail 0",
+		"ℹ duration_ms 42.5",
+		"==> [Tier 2: 2/4] Runtime integration tests",
+	)
+	for i := 0; i < 70; i++ {
+		clLines = append(clLines,
+			fmt.Sprintf("OTA_HEALTH uptime_ms=%d stage=phase_%d heap=%d", 1000+i, i%4, 24000-i),
+			fmt.Sprintf("OTA_MEM stage=step_%d free=%d min=%d", i%3, 18000+i, 12000),
+		)
+	}
+	clLines = append(clLines,
+		"  ✖ real broken test error here (1.20ms)",
+		"ℹ fail 1",
+		"SUMMARY: check-local completed",
+	)
+
+	clRaw := []byte(strings.Join(clLines, "\n"))
+	clOut := string(PrestripBuildLog(clRaw))
+	for _, stripped := range []string{
+		"Syslog persistence failure",
+		"test_resume_detects_failed_upload_0",
+		"ℹ fail 0",
+	} {
+		if strings.Contains(clOut, stripped) {
+			t.Fatalf("expected passing test line %q stripped without triggering signal context, got:\n%s", stripped, clOut)
+		}
+	}
+	for _, kept := range []string{
+		"==> [Tier 1: 1/4] Node tests",
+		"==> [Tier 2: 2/4] Runtime integration tests",
+		"✖ real broken test error here",
+		"ℹ fail 1",
+		"SUMMARY: check-local completed",
+		"wiederkehrende Log-Zeilen",
+	} {
+		if !strings.Contains(clOut, kept) {
+			t.Fatalf("expected %q preserved/folded in output, got:\n%s", kept, clOut)
+		}
+	}
+}
+
+func TestNormalizeCacheKeyVolatileAndLogCacheHit(t *testing.T) {
+	a := "2026-12-10T11:42:45.123Z pid=10421 /tmp/repro.esp32c6.mikQjd test ran in 2.475ms and 1.25s at 11:42:45"
+	b := "2026-12-10T11:43:19.999Z pid=29881 /tmp/repro.esp32c6.AbC9xZ test ran in 8.910ms and 3.40s at 11:43:19"
+	na := NormalizeCacheKeyVolatile(a, true)
+	nb := NormalizeCacheKeyVolatile(b, true)
+	if na != nb {
+		t.Fatalf("expected volatile normalization to match:\nna=%q\nnb=%q", na, nb)
+	}
+
+	setupIsolatedFilterEnv(t)
+	t.Setenv("OPENAI_API_KEY", "oa-test-key")
+	t.Setenv("OPENAI_BASE_URL", "https://openai.test")
+	t.Setenv("CTX_FILTER_HEARTBEAT_S", "0")
+
+	var oaCalls atomic.Int32
+	prevTransport := httpTransport
+	httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		n := oaCalls.Add(1)
+		return makeJSONResponse(http.StatusOK, fmt.Sprintf(`{
+			"service_tier":"default",
+			"choices":[{"message":{"content":"Log-Antwort #%d"}}],
+			"usage":{"prompt_tokens":1800,"completion_tokens":20}
+		}`, n)), nil
+	})
+	t.Cleanup(func() { httpTransport = prevTransport })
+
+	makeLog := func(sec, pid int, durMs string) string {
+		var sb strings.Builder
+		for i := 0; i < 140; i++ {
+			fmt.Fprintf(&sb, "2026-12-10T11:%02d:%02d.%03dZ [pid %d] component_%d step_%c status=%d elapsed=%s\n",
+				sec, i%60, i, pid, i, 'A'+(i%26), i*3, durMs)
+		}
+		return sb.String()
+	}
+
+	var out, errBuf bytes.Buffer
+	code := RunCLI([]string{"ctx", "log"}, strings.NewReader(makeLog(10, 1111, "12.4ms")), false, &out, false, &errBuf, nil)
+	if code != 0 || oaCalls.Load() != 1 {
+		t.Fatalf("expected 1st log call to hit API once, code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
+	}
+	out.Reset()
+	errBuf.Reset()
+	code = RunCLI([]string{"ctx", "log"}, strings.NewReader(makeLog(25, 2222, "49.8ms")), false, &out, false, &errBuf, nil)
+	if code != 0 || oaCalls.Load() != 1 || !strings.Contains(out.String(), "cache-hit") {
+		t.Fatalf("expected 2nd log call differing only in timestamp/pid/duration to hit cache, code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
+	}
+}
+
+func TestTeeAnchorsAndTeeCLI(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	t.Setenv("OPENAI_API_KEY", "oa-test-key")
+	t.Setenv("OPENAI_BASE_URL", "https://openai.test")
+	t.Setenv("CTX_FILTER_HEARTBEAT_S", "0")
+
+	// Build raw lines where passing test has "error" in name (should NOT become an anchor),
+	// followed by two distinct failing signal clusters.
+	var lines []string
+	for i := 0; i < 40; i++ {
+		lines = append(lines, fmt.Sprintf("  ✔ handles transient error safely case %d (1.2ms)", i))
+	}
+	lines = append(lines, "src/net.c:44: error: socket timeout")
+	lines = append(lines, "src/net.c:46: fatal: retry exhausted")
+	for i := 0; i < 40; i++ {
+		lines = append(lines, fmt.Sprintf("info progress step %d", i))
+	}
+	lines = append(lines, "src/ota.c:210: error: signature mismatch")
+
+	cleaned := strings.Join(lines, "\n")
+	anchors := ExtractTeeSignalAnchors(cleaned, 5)
+	if len(anchors) != 2 || anchors[0] != "L41-L42" || anchors[1] != "L83" {
+		t.Fatalf("unexpected extracted tee anchors: %v", anchors)
+	}
+
+	prevTransport := httpTransport
+	httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return makeJSONResponse(http.StatusOK, `{"service_tier":"default","choices":[{"message":{"content":"Kompakter Fehlerbericht"}}],"usage":{"prompt_tokens":1000,"completion_tokens":12}}`), nil
+	})
+	t.Cleanup(func() { httpTransport = prevTransport })
+
+	script := "python3 -c '\nfor i in range(130):\n  print(f\"step_{i}_{chr(65+i%26)}: detail value_{i*7}\")\nprint(\"src/main.c:99: error: boom_marker\")\nimport sys; sys.exit(1)\n'"
+	var out, errBuf bytes.Buffer
+	code := RunCLI([]string{"ctx", "run", "sh", "-c", script}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 1 {
+		t.Fatalf("expected exit 1 from failing run, got %d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	outStr := out.String()
+	if !strings.Contains(outStr, "[Roh-Log: ") || !strings.Contains(outStr, "[Roh-Log-Anker: ") {
+		t.Fatalf("expected both [Roh-Log: ...] and [Roh-Log-Anker: ...] lines, got:\n%s", outStr)
+	}
+
+	// `ctx tee list`
+	out.Reset()
+	errBuf.Reset()
+	if code := RunCLI([]string{"ctx", "tee", "list"}, strings.NewReader(""), false, &out, true, &errBuf, nil); code != 0 || !strings.Contains(out.String(), ".log") {
+		t.Fatalf("expected ctx tee list to show archived log, code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// `ctx tee search latest boom_marker`
+	out.Reset()
+	errBuf.Reset()
+	if code := RunCLI([]string{"ctx", "tee", "search", "-i", "-C", "1", "latest", "BOOM_MARKER"}, strings.NewReader(""), false, &out, true, &errBuf, nil); code != 0 || !strings.Contains(out.String(), "> src/main.c:99: error: boom_marker") {
+		t.Fatalf("expected ctx tee search to match case-insensitively with line marker, code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// `ctx tee search` invalid regex falls back cleanly to literal match; missing pattern exits 1
+	out.Reset()
+	if code := RunCLI([]string{"ctx", "tee", "search", "latest", "[unclosed_regex"}, strings.NewReader(""), false, &out, true, &errBuf, nil); code != 1 {
+		t.Fatalf("expected exit 1 on 0 matches, got %d out=%q", code, out.String())
+	}
+
+	// Sensitive path rejection
+	out.Reset()
+	errBuf.Reset()
+	if code := RunCLI([]string{"ctx", "tee", "search", "/etc/secret.pem", "KEY"}, strings.NewReader(""), false, &out, true, &errBuf, nil); code != 1 || !strings.Contains(errBuf.String(), "sensible Datei") {
+		t.Fatalf("expected sensitive file rejection, code=%d err=%q", code, errBuf.String())
+	}
+}
+
+func TestOpenRouterFallbackModelsPayloadAndCacheTag(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	t.Setenv("OPENROUTER_API_KEY", "or-test-key")
+	t.Setenv("OPENROUTER_BASE_URL", "https://openrouter.test/api/v1")
+	t.Setenv("CTX_OPENROUTER_MODEL", "deepseek/deepseek-v4.1-flash-1017")
+	t.Setenv("CTX_OPENROUTER_FALLBACK_MODELS", "deepseek/deepseek-v4.1-flash-1017, openai/gpt-5-mini, qwen/qwen3-coder")
+
+	var seenBody map[string]any
+	prevTransport := httpTransport
+	httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		raw, _ := io.ReadAll(r.Body)
+		_ = json.Unmarshal(raw, &seenBody)
+		return makeJSONResponse(http.StatusOK, `{
+			"model": "openai/gpt-5-mini",
+			"provider": "OpenAI",
+			"choices": [{"message": {"content": "Fallback Antwort"}}],
+			"usage": {"prompt_tokens": 500, "completion_tokens": 10, "cost": 0.0002}
+		}`), nil
+	})
+	t.Cleanup(func() { httpTransport = prevTransport })
+
+	res, err := CallOpenRouter(context.Background(), "hello log", 0, "run")
+	if err != nil {
+		t.Fatalf("CallOpenRouter failed: %v", err)
+	}
+	if res.Backend != "openai/gpt-5-mini" {
+		t.Fatalf("expected actual routed model openai/gpt-5-mini recorded in Backend, got %q", res.Backend)
+	}
+	rawModels, ok := seenBody["models"].([]any)
+	if !ok || len(rawModels) != 3 {
+		t.Fatalf("expected deduplicated 3-element models array in body, got %#v", seenBody["models"])
+	}
+	if rawModels[0] != "deepseek/deepseek-v4.1-flash-1017" || rawModels[1] != "openai/gpt-5-mini" || rawModels[2] != "qwen/qwen3-coder" {
+		t.Fatalf("unexpected models array ordering: %#v", rawModels)
+	}
+	tag := OpenRouterRoutingCacheTag()
+	if !strings.Contains(tag, "fallback_models=deepseek/deepseek-v4.1-flash-1017,openai/gpt-5-mini,qwen/qwen3-coder") {
+		t.Fatalf("expected fallback_models in cache tag, got %q", tag)
+	}
+}
+
+func TestRewriteAndHookPreToolSafetyMatrix(t *testing.T) {
+	rewriteCases := []struct {
+		name string
+		cmd  string
+		cwd  string
+		want string
+		ok   bool
+	}{
+		{"go test", "go test -v ./...", "/Users/user/Projects/demo", "ctx run go test -v ./...", true},
+		{"pytest with env", `FOO="a b" pytest -k "unit"`, "/tmp/proj", `FOO="a b" ctx run pytest -k "unit"`, true},
+		{"check-local", "./scripts/check-local.sh --host-only", "/tmp/proj", "ctx run ./scripts/check-local.sh --host-only", true},
+		{"gh run view logs", "gh run view 12345 --log-failed", "/tmp/proj", "ctx run gh run view 12345 --log-failed", true},
+		{"git show patch", "git show HEAD~1", "/tmp/proj", "ctx run git show HEAD~1", true},
+
+		// Safety & exclusions -> MUST NOT rewrite
+		{"already wrapped", "ctx run go test ./...", "/tmp/proj", "ctx run go test ./...", false},
+		{"chained &&", "go test ./... && echo done", "/tmp/proj", "go test ./... && echo done", false},
+		{"piped", "pytest | tail -n 20", "/tmp/proj", "pytest | tail -n 20", false},
+		{"redirected", "go test ./... > out.log", "/tmp/proj", "go test ./... > out.log", false},
+		{"subshell", "go test $(pwd)", "/tmp/proj", "go test $(pwd)", false},
+		{"git show metadata", "git show -s --format=%s HEAD", "/tmp/proj", "git show -s --format=%s HEAD", false},
+		{"gh run view json", "gh run view 12345 --json status,conclusion", "/tmp/proj", "gh run view 12345 --json status,conclusion", false},
+		{"espsecure guarded", "espsecure.py sign_data --version 2 fw.bin", "/tmp/proj", "espsecure.py sign_data --version 2 fw.bin", false},
+		{"git push guarded", "git push origin main", "/tmp/proj", "git push origin main", false},
+		{"gh pr merge guarded", "gh pr merge 42 --squash", "/tmp/proj", "gh pr merge 42 --squash", false},
+		{"ota key hint", `OTA_SIGNING_KEY_FILE=/tmp/k.pem ./scripts/sign-ota.sh`, "/tmp/proj", `OTA_SIGNING_KEY_FILE=/tmp/k.pem ./scripts/sign-ota.sh`, false},
+		{"self repo cwd", "go test ./...", "/Users/user/Projects/ctx-filter", "go test ./...", false},
+		{"no rewrite env prefix", "CTX_FILTER_NO_REWRITE=1 go test ./...", "/tmp/proj", "CTX_FILTER_NO_REWRITE=1 go test ./...", false},
+		{"plain ls", "ls -la", "/tmp/proj", "ls -la", false},
+	}
+
+	for _, tc := range rewriteCases {
+		got, changed := RewriteCommand(tc.cmd, tc.cwd, "ctx")
+		if changed != tc.ok || got != tc.want {
+			t.Fatalf("case %s: RewriteCommand(%q, %q) = (%q, %v), want (%q, %v)", tc.name, tc.cmd, tc.cwd, got, changed, tc.want, tc.ok)
+		}
+	}
+
+	// `ctx rewrite --check` CLI exit codes
+	var out, errBuf bytes.Buffer
+	if code := RunCLI([]string{"ctx", "rewrite", "--check", "--cwd", "/tmp/proj", "go", "test", "./..."}, strings.NewReader(""), false, &out, false, &errBuf, nil); code != 0 || strings.TrimSpace(out.String()) != "ctx run go test ./..." {
+		t.Fatalf("expected rewrite --check exit 0 with wrapped cmd, got code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	out.Reset()
+	if code := RunCLI([]string{"ctx", "rewrite", "--check", "--cwd", "/tmp/proj", "ls", "-la"}, strings.NewReader(""), false, &out, false, &errBuf, nil); code != 1 {
+		t.Fatalf("expected rewrite --check unchanged exit 1, got code=%d out=%q", code, out.String())
+	}
+
+	// `ctx hook pre-tool` (Antigravity schema)
+	in := `{"cwd":"/tmp/demo","toolCall":{"name":"run_command","args":{"CommandLine":"go test ./..."}}}`
+	out.Reset()
+	errBuf.Reset()
+	if code := RunCLI([]string{"ctx", "hook", "pre-tool", "--bin", "/usr/local/bin/ctx"}, strings.NewReader(in), false, &out, false, &errBuf, nil); code != 0 {
+		t.Fatalf("hook pre-tool failed: code=%d err=%q", code, errBuf.String())
+	}
+	var agyResp map[string]any
+	if err := json.Unmarshal(out.Bytes(), &agyResp); err != nil {
+		t.Fatalf("invalid hook JSON output %q: %v", out.String(), err)
+	}
+	ov, _ := agyResp["overwrite"].(map[string]any)
+	if agyResp["decision"] != "allow" || ov == nil || ov["CommandLine"] != "/usr/local/bin/ctx run go test ./..." {
+		t.Fatalf("unexpected antigravity overwrite response: %+v", agyResp)
+	}
+
+	// Non-shell tool passes through with {"decision":"allow"} and no overwrite
+	out.Reset()
+	if code := RunCLI([]string{"ctx", "hook", "pre-tool"}, strings.NewReader(`{"cwd":"/tmp/demo","toolCall":{"name":"read_file","args":{"Path":"/tmp/a.log"}}}`), false, &out, false, &errBuf, nil); code != 0 || strings.TrimSpace(out.String()) != `{"decision":"allow"}` {
+		t.Fatalf("expected non-shell tool passthrough allow, got code=%d out=%q", code, out.String())
+	}
+
+	// Guarded command passes through with {"decision":"allow"} and no overwrite
+	out.Reset()
+	if code := RunCLI([]string{"ctx", "hook", "pre-tool"}, strings.NewReader(`{"cwd":"/tmp/demo","toolCall":{"name":"run_command","args":{"CommandLine":"git push origin main"}}}`), false, &out, false, &errBuf, nil); code != 0 || strings.TrimSpace(out.String()) != `{"decision":"allow"}` {
+		t.Fatalf("expected guarded command passthrough allow, got code=%d out=%q", code, out.String())
+	}
+
+	// `ctx hook claude` schema
+	out.Reset()
+	claudeIn := `{"cwd":"/tmp/demo","tool_name":"Bash","tool_input":{"command":"pytest -q"}}`
+	if code := RunCLI([]string{"ctx", "hook", "claude", "--bin", "ctx"}, strings.NewReader(claudeIn), false, &out, false, &errBuf, nil); code != 0 {
+		t.Fatalf("hook claude failed: code=%d", code)
+	}
+	if !strings.Contains(out.String(), `"updatedInput":{"command":"ctx run pytest -q"}`) {
+		t.Fatalf("expected claude updatedInput payload, got %q", out.String())
+	}
+}

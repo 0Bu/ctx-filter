@@ -35,7 +35,11 @@ var (
 			`|(?:Writing at 0x[0-9a-fA-F]+|Hash of data verified|Executing action:|Running (?:cmake|ninja) in directory|Generating binary image|esptool(?:\.py)? v|Serial port |Connecting\.+|Chip is |Features:|Crystal is |MAC:|Uploading stub|Running stub|Stub running|Changing baud rate|Changed\.|Configuring flash size|Compressed \d+ bytes)` +
 			`|(?:ccache|ninja: Entering directory)\b` +
 			`|NOTICE:\s+(?:Skipping optional dependency:|Following dependencies\b|Processing \d+ dependencies:|\[\d+/\d+\]\s+)` +
-			`|Loading defaults file\s+)` +
+			`|Loading defaults file\s+` +
+			`|Creating esp32\S* image\.\.\.` +
+			`|Merged \d+ ELF sections` +
+			`|Successfully created esp32\S* image\.` +
+			`|--\s+(?:Installing|Up-to-date|Set non-toolchain|Subproject|Project|Building ESP-IDF|Target|Git revision|Configuring done|Generating done)\b)` +
 			`|^Start\s+\d+:\s+\S+$` +
 			`|^\d+/\d+\s+Test\s+#\d+:.*\s+Passed\s+\d+(?:\.\d+)?\s+sec$` +
 			`|^===\s+(?:RUN|PAUSE|CONT)\s+` +
@@ -45,6 +49,32 @@ var (
 			`|^\s*[✓✔]\s+` +
 			`|^\S+:\d+:test_\S+:PASS$`,
 	)
+	rePassingTest = regexp.MustCompile(
+		`^(?:\s*[✓✔]\s+` +
+			`|.*\s+\.\.\.\s+ok$` +
+			`|.*\s+PASSED(?:\s+\[\s*\d+%\])?$` +
+			`|\s*---\s+PASS:\s+` +
+			`|\S+:\d+:test_\S+:PASS$` +
+			`|\d+/\d+\s+Test\s+#\d+:.*\s+Passed\s+\d+(?:\.\d+)?\s+sec$` +
+			`|\s*ok\s+\d+\s+-\s+` +
+			`|\s*ℹ\s+(?:tests|suites|pass|fail 0|cancelled 0|skipped 0|todo 0|duration_ms)\b)`,
+	)
+	reGHRunLine = regexp.MustCompile("^([^\t]+)\t([^\t]+)\t\ufeff?\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z ?(.*)$")
+	reGHRunnerNoise = regexp.MustCompile(
+		`^(?:Current runner version:|Runner name:|Runner group name:|Machine name:|Secret source:|Cache mode:|` +
+			`Prepare workflow directory|Prepare all required actions|Getting action download info|Download action repository|` +
+			`Complete job name:|Post job cleanup\.|Cleaning up orphan processes|Temporarily overriding HOME=|` +
+			`Adding repository directory to the temporary git global config|\[command\]/usr/bin/git\s|` +
+			`Removing SSH command configuration|Removing HTTP extra header|Removing includeIf entries|##\[endgroup\]$)`,
+	)
+	reGHBoilerplateGroup = regexp.MustCompile(
+		`^(?:Runner Image Provisioner|Operating System|Runner Image|GITHUB_TOKEN Permissions|` +
+			`Run actions/checkout\b|Post Run actions/checkout\b|Getting Git version info|Determining repository object format|` +
+			`Initializing the repository|Disabling automatic garbage collection|Setting up auth|Fetching the repository|` +
+			`Determining the checkout info|Checking out the ref|Removing auth|Complete job|Cleaning up orphan processes|` +
+			`Syncing repository|Setting up Git)\b`,
+	)
+	reGHBoilerplateStep = regexp.MustCompile(`^(?:Set up job|Complete job|Post Run actions/checkout)\b`)
 	reLogSignal = regexp.MustCompile(
 		`(?i)(?::\d+:\d*:\s*(?:error|warning|note):|\b(?:error|warning|failed|failure|fatal|panic|` +
 			`assert(?:ion)?|exception|traceback|undefined reference|multiple definition|` +
@@ -56,6 +86,7 @@ var (
 	reNormTime    = regexp.MustCompile(`\b\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\b`)
 	reNormHex0x   = regexp.MustCompile(`0x[0-9a-fA-F]+`)
 	reNormHexLong = regexp.MustCompile(`\b[0-9a-fA-F]{8,}\b`)
+	reNormKV      = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)=[^\s,;)\]]+`)
 	reNormNum     = regexp.MustCompile(`\b\d+(?:\.\d+)?(?:ms|s|us|ns|KB|MB|GB|B|%)?\b`)
 	reDiffHeader  = regexp.MustCompile(`^diff --git "?a/(.+?)"? "?b/(.+?)"?$`)
 	reDiffHunk    = regexp.MustCompile(`(?m)^@@\s`)
@@ -186,8 +217,32 @@ func TrimBytes(rawBytes []byte, maxBytes int, fromTail bool) string {
 	return fmt.Sprintf("%s\n[... %s Bytes am Ende gekürzt ...]", body, formatCommaInt64(int64(dropped)))
 }
 
+func isPassingTestLine(trimmed string) bool {
+	if trimmed == "" {
+		return false
+	}
+	return rePassingTest.MatchString(trimmed)
+}
+
+func isRealLogSignal(trimmed string) bool {
+	if trimmed == "" || isPassingTestLine(trimmed) {
+		return false
+	}
+	if strings.Contains(trimmed, "##[error]") {
+		return true
+	}
+	if reLogNoise.MatchString(trimmed) {
+		return false
+	}
+	return reLogSignal.MatchString(trimmed)
+}
+
+func isLogSectionHeader(trimmed string) bool {
+	return strings.HasPrefix(trimmed, "==> ") || (strings.HasPrefix(trimmed, "=== ") && strings.HasSuffix(trimmed, " ==="))
+}
+
 func isVerboseCompilerCmd(trimmed string) bool {
-	if len(trimmed) <= 160 || reLogSignal.MatchString(trimmed) {
+	if len(trimmed) <= 160 || isRealLogSignal(trimmed) {
 		return false
 	}
 	if !reCompilerCmd.MatchString(trimmed) {
@@ -200,7 +255,7 @@ func isLogNoiseLine(trimmed string) bool {
 	if trimmed == "" {
 		return false
 	}
-	return reLogNoise.MatchString(trimmed) || isVerboseCompilerCmd(trimmed)
+	return isPassingTestLine(trimmed) || reLogNoise.MatchString(trimmed) || isVerboseCompilerCmd(trimmed)
 }
 
 func normalizeLogTemplate(line string) string {
@@ -208,8 +263,159 @@ func normalizeLogTemplate(line string) string {
 	s = reNormTime.ReplaceAllString(s, "<TS>")
 	s = reNormHex0x.ReplaceAllString(s, "<HEX>")
 	s = reNormHexLong.ReplaceAllString(s, "<HEX>")
+	s = reNormKV.ReplaceAllString(s, "$1=<V>")
 	s = reNormNum.ReplaceAllString(s, "<N>")
 	return strings.TrimSpace(s)
+}
+
+// PrestripGHRunLog strips GitHub Actions job/step/timestamp prefixes and drops boilerplate groups/runner noise
+// unless they contain a real error/signal line.
+func PrestripGHRunLog(lines []string) ([]string, int) {
+	if len(lines) < 5 {
+		return lines, 0
+	}
+	nonEmpty := 0
+	matched := 0
+	for _, ln := range lines {
+		if strings.TrimSpace(ln) == "" {
+			continue
+		}
+		nonEmpty++
+		if reGHRunLine.MatchString(ln) {
+			matched++
+		}
+	}
+	if nonEmpty < 5 || matched*2 < nonEmpty {
+		return lines, 0
+	}
+
+	out := make([]string, 0, len(lines)/2)
+	dropped := 0
+	curJob, curStep := "", ""
+	pendingHeader := ""
+	flushHeader := func() {
+		if pendingHeader != "" {
+			out = append(out, pendingHeader)
+			pendingHeader = ""
+		}
+	}
+
+	inBoilerplateGroup := false
+	inBoilerplateStep := false
+	var groupBuf []string
+	groupHasSignal := false
+	flushBoilerplate := func() {
+		if len(groupBuf) == 0 {
+			return
+		}
+		if groupHasSignal {
+			flushHeader()
+			out = append(out, groupBuf...)
+		} else {
+			dropped += len(groupBuf)
+		}
+		groupBuf = groupBuf[:0]
+		groupHasSignal = false
+	}
+
+	for _, ln := range lines {
+		sub := reGHRunLine.FindStringSubmatch(ln)
+		if len(sub) != 4 {
+			if strings.TrimSpace(ln) == "" {
+				continue
+			}
+			if inBoilerplateGroup || inBoilerplateStep {
+				if isRealLogSignal(strings.TrimSpace(ln)) {
+					groupHasSignal = true
+				}
+				groupBuf = append(groupBuf, ln)
+				continue
+			}
+			flushHeader()
+			out = append(out, ln)
+			continue
+		}
+
+		job := strings.TrimSpace(sub[1])
+		step := strings.TrimSpace(sub[2])
+		msg := sub[3]
+		trimmedMsg := strings.TrimSpace(msg)
+
+		if job != curJob || step != curStep {
+			flushBoilerplate()
+			inBoilerplateGroup = false
+			curJob = job
+			curStep = step
+			inBoilerplateStep = reGHBoilerplateStep.MatchString(step)
+			if job != "" && step != "" {
+				pendingHeader = fmt.Sprintf("=== %s / %s ===", job, step)
+			} else if job != "" {
+				pendingHeader = fmt.Sprintf("=== %s ===", job)
+			} else {
+				pendingHeader = ""
+			}
+		}
+
+		if inBoilerplateStep {
+			if isRealLogSignal(trimmedMsg) {
+				groupHasSignal = true
+			}
+			groupBuf = append(groupBuf, msg)
+			continue
+		}
+
+		if strings.HasPrefix(trimmedMsg, "##[group]") {
+			flushBoilerplate()
+			inBoilerplateGroup = false
+			title := strings.TrimSpace(strings.TrimPrefix(trimmedMsg, "##[group]"))
+			if reGHBoilerplateGroup.MatchString(title) {
+				inBoilerplateGroup = true
+				groupHasSignal = isRealLogSignal(title)
+				groupBuf = append(groupBuf, fmt.Sprintf("--- %s ---", title))
+				continue
+			}
+			if title != "" {
+				flushHeader()
+				out = append(out, fmt.Sprintf("--- %s ---", title))
+			} else {
+				dropped++
+			}
+			continue
+		}
+
+		if trimmedMsg == "##[endgroup]" {
+			if inBoilerplateGroup {
+				flushBoilerplate()
+				inBoilerplateGroup = false
+			} else {
+				dropped++
+			}
+			continue
+		}
+
+		if inBoilerplateGroup {
+			if isRealLogSignal(trimmedMsg) {
+				groupHasSignal = true
+			}
+			groupBuf = append(groupBuf, msg)
+			continue
+		}
+
+		if trimmedMsg != "" && !isRealLogSignal(trimmedMsg) && reGHRunnerNoise.MatchString(trimmedMsg) {
+			dropped++
+			continue
+		}
+
+		if trimmedMsg == "" {
+			dropped++
+			continue
+		}
+
+		flushHeader()
+		out = append(out, msg)
+	}
+	flushBoilerplate()
+	return out, dropped
 }
 
 func foldRepetitiveLogLines(lines []string) ([]string, int) {
@@ -226,7 +432,7 @@ func foldRepetitiveLogLines(lines []string) ([]string, int) {
 			continue
 		}
 		trimmed := strings.TrimSpace(ln)
-		if trimmed == "" || reLogSignal.MatchString(trimmed) {
+		if trimmed == "" || isRealLogSignal(trimmed) || isLogSectionHeader(trimmed) {
 			isProtected[i] = true
 			continue
 		}
@@ -330,7 +536,8 @@ func foldRepetitiveLogLines(lines []string) ([]string, int) {
 func PrestripBuildLog(rawBytes []byte) []byte {
 	text := StripANSI(DecodeUTF8Replace(rawBytes))
 	lines := splitLinesLikePython(text)
-	if len(lines) <= 25 {
+	lines, ghDropped := PrestripGHRunLog(lines)
+	if ghDropped == 0 && len(lines) <= 25 {
 		if len(text) < len(rawBytes) {
 			return []byte(text)
 		}
@@ -342,20 +549,36 @@ func PrestripBuildLog(rawBytes []byte) []byte {
 	tailStart := maxInt(0, n-20)
 	for idx := tailStart; idx < n; idx++ {
 		trimmed := strings.TrimSpace(lines[idx])
-		if trimmed != "" && !isLogNoiseLine(trimmed) {
+		if trimmed != "" && (isLogSectionHeader(trimmed) || !isLogNoiseLine(trimmed)) {
 			keep[idx] = true
 		}
 	}
 
-	for idx, ln := range lines {
-		trimmed := strings.TrimSpace(ln)
-		if reLogSignal.MatchString(trimmed) {
+	for idx := 0; idx < n; idx++ {
+		trimmed := strings.TrimSpace(lines[idx])
+		if trimmed == "" {
+			continue
+		}
+		// 2-line Python unittest passing entry: test_foo (...)\nok
+		if strings.HasPrefix(trimmed, "test_") && idx+1 < n {
+			nextTrimmed := strings.TrimSpace(lines[idx+1])
+			if nextTrimmed == "ok" || nextTrimmed == "... ok" {
+				keep[idx] = false
+				keep[idx+1] = false
+				idx++
+				continue
+			}
+		}
+		if isPassingTestLine(trimmed) {
+			continue
+		}
+		if isRealLogSignal(trimmed) {
 			start := maxInt(0, idx-2)
 			end := minInt(n, idx+3)
 			for k := start; k < end; k++ {
 				keep[k] = true
 			}
-		} else if trimmed != "" && !isLogNoiseLine(trimmed) {
+		} else if isLogSectionHeader(trimmed) || !isLogNoiseLine(trimmed) {
 			keep[idx] = true
 		}
 	}
@@ -366,10 +589,10 @@ func PrestripBuildLog(rawBytes []byte) []byte {
 			kept = append(kept, lines[i])
 		}
 	}
-	removed := n - len(kept)
+	removed := ghDropped + (n - len(kept))
 	folded, foldedCount := foldRepetitiveLogLines(kept)
 	totalSaved := removed + foldedCount
-	if totalSaved < 5 {
+	if totalSaved < 5 && ghDropped == 0 {
 		if len(text) < len(rawBytes) {
 			return []byte(text)
 		}

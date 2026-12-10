@@ -33,7 +33,11 @@ func IsCacheableMode(mode string) bool {
 	}
 }
 
-var reEphemeralTempSeg = regexp.MustCompile(`((?:\.\.|/private)?(?:/tmp|/var/folders/[A-Za-z0-9_]+/[A-Za-z0-9_]+/T)/)([A-Za-z0-9._-]+)`)
+var (
+	reEphemeralTempSeg = regexp.MustCompile(`((?:\.\.|/private)?(?:/tmp|/var/folders/[A-Za-z0-9_]+/[A-Za-z0-9_]+/T)/)([A-Za-z0-9._-]+)`)
+	reCacheDuration    = regexp.MustCompile(`\b\d+(?:\.\d+)?\s*(?:ms|µs|us|ns|sec)\b|\b\d+\.\d+s\b|\(\d+s\)`)
+	reCachePID         = regexp.MustCompile(`(?i)\bpid\s*[:=]\s*\d+\b|\[pid\s+\d+\]`)
+)
 
 func classifyRandomTempSuffix(suf string) (hasLower, hasUpper, hasDigit, hasUnderscore, allHex bool) {
 	allHex = len(suf) > 0
@@ -97,6 +101,20 @@ func NormalizeCacheKeyContent(content string) string {
 
 		return m
 	})
+}
+
+// NormalizeCacheKeyVolatile normalizes timestamps, durations, PIDs, and optionally ephemeral temp paths
+// so consecutive identical runs/logs hit the local response cache.
+func NormalizeCacheKeyVolatile(content string, normalizeTempPaths bool) string {
+	s := content
+	if normalizeTempPaths {
+		s = NormalizeCacheKeyContent(s)
+	}
+	s = reNormISO.ReplaceAllString(s, "<TS>")
+	s = reNormTime.ReplaceAllString(s, "<TS>")
+	s = reCacheDuration.ReplaceAllString(s, "<DUR>")
+	s = reCachePID.ReplaceAllString(s, "pid=<PID>")
+	return s
 }
 
 // ComputeResponseCacheKey computes a deterministic SHA-256 key over mode, backend config, prompt, and input.

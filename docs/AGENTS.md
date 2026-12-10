@@ -15,8 +15,9 @@ Default backend is OpenAI (`gpt-6-luna` standard tier) with automatic fallback t
   - Examples: `go test`, `pytest`, `npm test`, `cargo test`, `cargo build`, `gh run view`, `nm`, `objdump`, build/test scripts, and `git show` (except metadata-only invocations with `-s`, `--no-patch`, `--stat`, `--name-only`, `--name-status`, `--oneline`, `--numstat`, or `--shortstat`).
   - Local `prestrip` removes ANSI escapes, build/progress noise, passing test lines, and repetitive log templates before any API call; compact outputs (`<= 120` lines and `<= 6000` bytes) pass through directly with zero API tokens.
   - Preserves the wrapped command's exit code and enforces a process-group timeout (`CTX_FILTER_CMD_TIMEOUT_S=900`, exit `124`) with periodic `stderr` heartbeats (`CTX_FILTER_HEARTBEAT_S=20`).
-- **Raw-log `tee` rule (`[Roh-Log: <path>]`):** On failed `run` calls (`exit != 0`) or truncated outputs (`>= 16 KB`), `ctx` archives the sanitized, secret-redacted raw log and prints `[Roh-Log: <path>]`.
-  - When `[Roh-Log: <path>]` appears, **do not re-run the same command** until you have inspected the archived tee file using targeted line-range reads or `rg`/`grep` for stack traces and surrounding context.
+- **Raw-log `tee` rule (`[Roh-Log: <path>]`):** On failed `run` calls (`exit != 0`) or truncated outputs (`>= 16 KB`), `ctx` archives the sanitized, secret-redacted raw log and prints `[Roh-Log: <path>]` (plus `[Roh-Log-Anker: L...]` if error signals were detected).
+  - When `[Roh-Log: <path>]` appears, **do not re-run the same command** until you have inspected the archived tee file using `ctx tee search latest "<pattern>"` (or targeted line-range reads / `rg`).
+  - Use `ctx tee list` to inspect recently archived tee logs (`0` API tokens).
 - For existing log files or piped output, use `ctx log [-q "question"] [file...]` (or pipe via `stdin`; `ctx log` fails fast with exit `2` on a TTY `stdin` without a file argument).
 
 ### 2. Repo Maps & Large Files (`map`, `read`)

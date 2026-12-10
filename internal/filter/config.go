@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	Version        = "3.2.0"
+	Version        = "3.3.0"
 	DefaultBackend = "openai"
 
 	DefaultQuotaCooldownS  = 1800.0
@@ -61,7 +61,7 @@ Regeln:
 - Nenne bei Diffs nur die semantischen Änderungen pro Datei und offensichtliche Risiken.
 - Antworte technisch präzise auf Deutsch (Code/Fehlermeldungen im Original belassen).`
 
-	UsageText = `Usage: ctx [--version] [--backend openai|flex|luna|openrouter|or] [--no-fallback] [tui|watch [--all] [--interval D] [--limit N] [--no-balance] | stats [--audit [--days N]] [--json [--balance-only] [--limit N]] [--all] [--no-balance] [--no-color|--color] [--drain-spool] [--clear-cooldown [openai|openrouter|all]] [--reset [openai|openrouter|deepseek|local|all]] | repair-lock <acquire|heartbeat|release|wait|status|clear-cache> | map [<pfad>...] [--max-lines N] | run <cmd...> | read [-q "Frage"] <datei...> | hygiene | log [-q "Frage"] [<datei...>] | diff | commit | ask]` + "\n" +
+	UsageText = `Usage: ctx [--version] [--backend openai|flex|luna|openrouter|or] [--no-fallback] [tui|watch [--all] [--interval D] [--limit N] [--no-balance] | stats [--audit [--days N]] [--json [--balance-only] [--limit N]] [--all] [--no-balance] [--no-color|--color] [--drain-spool] [--clear-cooldown [openai|openrouter|all]] [--reset [openai|openrouter|deepseek|local|all]] | repair-lock <acquire|heartbeat|release|wait|status|clear-cache> | tee <list|search> [...] | rewrite [--check] <cmd...> | hook <pre-tool|claude> | map [<pfad>...] [--max-lines N] | run <cmd...> | read [-q "Frage"] <datei...> | hygiene | log [-q "Frage"] [<datei...>] | diff | commit | ask]` + "\n" +
 		`Standard-Backend: openai (gpt-6-luna Standard / Luna) mit automatischem Fallback auf openrouter (deepseek/deepseek-v4.1-flash-1017); --backend flex bzw. CTX_OPENAI_SERVICE_TIER=flex aktiviert den 50 % Flex-Tarif (3-stufiges Fallback: Flex → Luna Standard → OpenRouter).`
 )
 
@@ -624,6 +624,11 @@ func ResolveOpenRouterModel() string {
 	return DefaultOpenRouterModel
 }
 
+// ResolveOpenRouterFallbackModels returns optional server-side fallback models from CTX_OPENROUTER_FALLBACK_MODELS.
+func ResolveOpenRouterFallbackModels() []string {
+	return parseCSVList(getEnvTrim("CTX_OPENROUTER_FALLBACK_MODELS"))
+}
+
 // ShortOpenRouterModelLabel returns the model identifier after the provider slash for compact labels.
 func ShortOpenRouterModelLabel(model string) string {
 	m := strings.TrimSpace(model)
@@ -705,7 +710,8 @@ func ResolveOpenRouterProviderConfig() map[string]any {
 // OpenRouterRoutingCacheTag returns a deterministic canonical string of active OpenRouter routing settings for cache keys.
 func OpenRouterRoutingCacheTag() string {
 	cfg := ResolveOpenRouterProviderConfig()
-	if len(cfg) == 0 {
+	fallbacks := ResolveOpenRouterFallbackModels()
+	if len(cfg) == 0 && len(fallbacks) == 0 {
 		return ""
 	}
 	keys := make([]string, 0, len(cfg))
@@ -713,7 +719,7 @@ func OpenRouterRoutingCacheTag() string {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	parts := make([]string, 0, len(keys))
+	parts := make([]string, 0, len(keys)+1)
 	for _, k := range keys {
 		switch v := cfg[k].(type) {
 		case bool:
@@ -723,6 +729,9 @@ func OpenRouterRoutingCacheTag() string {
 		case []string:
 			parts = append(parts, k+"="+strings.Join(v, ","))
 		}
+	}
+	if len(fallbacks) > 0 {
+		parts = append(parts, "fallback_models="+strings.Join(fallbacks, ","))
 	}
 	return strings.Join(parts, ";")
 }
