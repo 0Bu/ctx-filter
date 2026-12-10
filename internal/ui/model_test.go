@@ -1498,3 +1498,24 @@ func TestPausedBalanceTickOnlyReschedules(t *testing.T) {
 		t.Fatal("paused balance tick should reschedule without starting a fetch")
 	}
 }
+
+func TestSortCallsUsesTimeInstantAcrossOffsets(t *testing.T) {
+	calls := []data.CallEntry{
+		{TS: "2026-10-25T02:55:00+02:00", Mode: "older"},
+		{TS: "2026-10-25T02:05:00+01:00", Mode: "newer"},
+	}
+	for _, test := range []struct {
+		sortBy  CallSort
+		reverse bool
+		want    string
+	}{
+		{SortTime, false, "newer"},
+		{SortTime, true, "older"},
+		{SortSaved, false, "newer"},
+	} {
+		got := SortCallsDir(calls, test.sortBy, test.reverse)
+		if got[0].Mode != test.want {
+			t.Errorf("sort=%v reverse=%v: got %s, want %s", test.sortBy, test.reverse, got[0].Mode, test.want)
+		}
+	}
+}

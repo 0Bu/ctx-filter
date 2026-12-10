@@ -310,6 +310,7 @@ func BuildAuditReport(days int) AuditReport {
 	var last24hEntries []RawEntry
 	var windowEntries []RawEntry
 	dayBuckets := make(map[string][]RawEntry)
+	recentTimes := make(map[string]time.Time)
 
 	for _, e := range entries {
 		parsedTS, tsErr := time.Parse(time.RFC3339, e.TS)
@@ -323,6 +324,7 @@ func BuildAuditReport(days int) AuditReport {
 		}
 		if tsErr == nil && !parsedTS.Before(cutoff24h) {
 			last24hEntries = append(last24hEntries, e)
+			recentTimes[e.TS] = parsedTS
 		}
 	}
 
@@ -424,7 +426,7 @@ func BuildAuditReport(days int) AuditReport {
 			slowCalls = append(slowCalls, outlier)
 		}
 
-		if ts, err := time.Parse(time.RFC3339, e.TS); err == nil {
+		if ts, ok := recentTimes[e.TS]; ok {
 			pk := prevCloudKey{ws: outlier.Workspace, mode: e.Mode, slug: e.CmdSlug}
 			if prev, ok := lastCloudByKey[pk]; ok && ts.Sub(prev.ts) <= 30*time.Minute && prev.rawTok > 0 {
 				diff := outlier.RawTokens - prev.rawTok
@@ -446,7 +448,7 @@ func BuildAuditReport(days int) AuditReport {
 		if largePayloads[i].PostPrestripTokens != largePayloads[j].PostPrestripTokens {
 			return largePayloads[i].PostPrestripTokens > largePayloads[j].PostPrestripTokens
 		}
-		return largePayloads[i].TS > largePayloads[j].TS
+		return recentTimes[largePayloads[i].TS].After(recentTimes[largePayloads[j].TS])
 	})
 	if len(largePayloads) > 10 {
 		largePayloads = largePayloads[:10]
@@ -455,7 +457,7 @@ func BuildAuditReport(days int) AuditReport {
 		if lowSavings[i].SavedPct != lowSavings[j].SavedPct {
 			return lowSavings[i].SavedPct < lowSavings[j].SavedPct
 		}
-		return lowSavings[i].TS > lowSavings[j].TS
+		return recentTimes[lowSavings[i].TS].After(recentTimes[lowSavings[j].TS])
 	})
 	if len(lowSavings) > 10 {
 		lowSavings = lowSavings[:10]
@@ -464,7 +466,7 @@ func BuildAuditReport(days int) AuditReport {
 		if slowCalls[i].ElapsedS != slowCalls[j].ElapsedS {
 			return slowCalls[i].ElapsedS > slowCalls[j].ElapsedS
 		}
-		return slowCalls[i].TS > slowCalls[j].TS
+		return recentTimes[slowCalls[i].TS].After(recentTimes[slowCalls[j].TS])
 	})
 	if len(slowCalls) > 10 {
 		slowCalls = slowCalls[:10]

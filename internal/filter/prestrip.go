@@ -703,7 +703,45 @@ func isGeneratedDiffPath(path string) bool {
 	return false
 }
 
-// splitDiffParts splits a unified git diff at lines starting with "diff --git " (preserving line endings).
+func isGitDiffHeader(line string) bool {
+	return strings.HasPrefix(line, "diff --git ") || strings.HasPrefix(line, "diff --cc ") ||
+		strings.HasPrefix(line, "diff --combined ")
+}
+
+func gitDiffPaths(header string) (string, string, bool) {
+	if m := reDiffHeader.FindStringSubmatch(header); len(m) == 3 {
+		return decodeGitDiffPath(m[1]), decodeGitDiffPath(m[2]), true
+	}
+	for _, prefix := range []string{"diff --cc ", "diff --combined "} {
+		if path, ok := strings.CutPrefix(header, prefix); ok {
+			path = strings.TrimSpace(path)
+			if path == "" {
+				return "", "", false
+			}
+			if strings.HasPrefix(path, `"`) {
+				if len(path) < 2 || !strings.HasSuffix(path, `"`) {
+					return "", "", false
+				}
+				decoded, err := strconv.Unquote(path)
+				if err != nil || decoded == "" {
+					return "", "", false
+				}
+				path = decoded
+			}
+			return path, path, true
+		}
+	}
+	return "", "", false
+}
+
+func decodeGitDiffPath(path string) string {
+	if decoded, err := strconv.Unquote(`"` + path + `"`); err == nil {
+		return decoded
+	}
+	return path
+}
+
+// splitDiffParts splits Git diffs at per-file headers while preserving line endings.
 func splitDiffParts(text string) []string {
 	if text == "" {
 		return nil
@@ -720,7 +758,7 @@ func splitDiffParts(text string) []string {
 			lineEnd = pos + nl + 1
 		}
 		line := text[pos:lineEnd]
-		if pos > start && strings.HasPrefix(line, "diff --git ") {
+		if pos > start && isGitDiffHeader(line) {
 			parts = append(parts, text[start:pos])
 			start = pos
 		}
@@ -759,13 +797,13 @@ func PrestripDiff(rawBytes []byte, allowSingleFileSkip bool) ([]byte, bool) {
 func prestripDiff(rawBytes []byte, allowSingleFileSkip, truncateHunks bool) ([]byte, bool, bool) {
 	text := DecodeUTF8Replace(rawBytes)
 	parts := splitDiffParts(text)
-	if len(parts) <= 1 && !strings.HasPrefix(text, "diff --git ") {
+	if len(parts) <= 1 && !isGitDiffHeader(text) {
 		return rawBytes, false, false
 	}
 
 	fileChunkCount := 0
 	for _, p := range parts {
-		if strings.HasPrefix(p, "diff --git ") {
+		if isGitDiffHeader(p) {
 			fileChunkCount++
 		}
 	}
@@ -776,12 +814,19 @@ func prestripDiff(rawBytes []byte, allowSingleFileSkip, truncateHunks bool) ([]b
 	for _, part := range parts {
 		lines := splitLinesKeepEnds(part)
 		first := ""
+		isHeader := false
 		if len(lines) > 0 {
+			isHeader = isGitDiffHeader(lines[0])
 			first = strings.TrimSpace(lines[0])
+			isHeader = isHeader || isGitDiffHeader(first)
 		}
-		if m := reDiffHeader.FindStringSubmatch(first); len(m) == 3 {
-			aPath := m[1]
-			bPath := m[2]
+		aPath, bPath, knownPaths := gitDiffPaths(first)
+		if !knownPaths && isHeader {
+			hadSensitive = true
+			outParts = append(outParts, "[WARNUNG: Diff-Datei mit unbekanntem Format lokal entfernt]\n")
+			continue
+		}
+		if knownPaths {
 			if IsSensitivePath(bPath) || IsSensitivePath(aPath) {
 				hadSensitive = true
 				outParts = append(outParts, fmt.Sprintf("%s[WARNUNG: sensible Datei lokal vor Cloud-Upload entfernt (%d Zeilen): %s]\n", lines[0], len(lines), bPath))
@@ -874,7 +919,17 @@ func readFilterFile(path string, limit int, tailOnly bool) ([]byte, int64, error
 			headSize = min(4096, headSize)
 		}
 	}
-	head, err := io.ReadAll(io.NewSectionReader(f, 0, headSize))
+	var head []byte
+	if size == 0 {
+		// Some virtual files are readable even though stat reports zero bytes.
+		head, err = io.ReadAll(io.LimitReader(f, int64(limit)+1))
+		size = int64(len(head))
+		if err == nil && size > int64(limit) {
+			return nil, 0, fmt.Errorf("Datei ohne bekannte Größe überschreitet das Eingabelimit (%d Bytes): %s", limit, path)
+		}
+	} else {
+		head, err = io.ReadAll(io.NewSectionReader(f, 0, headSize))
+	}
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1125,6 +1180,9 @@ func readLogStream(stdin io.Reader) ([]byte, error) {
 	if _, err := io.Copy(&raw, stdin); err != nil {
 		return nil, err
 	}
+	if raw.IsBinary() {
+		return nil, fmt.Errorf("Binärdaten im Eingabestrom nicht unterstützt")
+	}
 	return raw.Bytes(), nil
 }
 
@@ -1311,6 +1369,7 @@ func RunMapMode(rest []string, stdout, stderr io.Writer) int {
 	}
 
 	var outLines []string
+	lastBlockStart := 0
 	omittedFiles := 0
 	var scannedBytes int64
 	for _, fpath := range files {
@@ -1331,6 +1390,7 @@ func RunMapMode(rest []string, stdout, stderr io.Writer) int {
 			omittedFiles++
 			continue
 		}
+		lastBlockStart = len(outLines)
 		outLines = append(outLines, block...)
 		if st, err := os.Stat(fpath); err == nil {
 			scannedBytes += st.Size()
@@ -1341,13 +1401,17 @@ func RunMapMode(rest []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stdout, "Keine passenden Quelldateien/Symbole gefunden.")
 		return 0
 	}
-	outputText := strings.Join(outLines, "\n")
 	if omittedFiles > 0 {
-		if outputText != "" {
-			outputText += "\n\n"
+		if len(outLines) == maxLines {
+			outLines = outLines[:maxLines-1]
+			if len(outLines) == lastBlockStart+1 {
+				outLines = outLines[:lastBlockStart]
+			}
+			omittedFiles++
 		}
-		outputText += fmt.Sprintf("[... %d Dateien gekürzt; Pfad eingrenzen oder --max-lines erhöhen]", omittedFiles)
+		outLines = append(outLines, fmt.Sprintf("[... %d Dateien gekürzt; Pfad eingrenzen oder --max-lines erhöhen]", omittedFiles))
 	}
+	outputText := strings.Join(outLines, "\n")
 	fmt.Fprintln(stdout, outputText)
 	if scannedBytes > 0 {
 		RecordLocalStats(

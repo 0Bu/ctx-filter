@@ -541,48 +541,44 @@ func LoadStatsFile(path, sourceProvider string) []RawEntry {
 	return entries
 }
 
-func loadUndrainedSpoolEntries() []RawEntry {
-	var entries []RawEntry
+// readStatsSnapshot keeps existing spool locks held across both reads so a
+// drain cannot move entries between the spool and primary reads.
+func readStatsSnapshot() (primary, spooled []RawEntry) {
 	for _, cand := range CandidateSpoolDirs() {
 		if !isOwnedSafeDir(cand.Dir, cand.IsTmp) {
 			continue
 		}
+		if lock, err := os.Open(filepath.Join(cand.Dir, ".lock")); err == nil {
+			if syscall.Flock(int(lock.Fd()), syscall.LOCK_SH) == nil {
+				defer lock.Close()
+			} else {
+				_ = lock.Close()
+			}
+		}
+
+		// List only after locking. A drain can rename an active spool file.
 		dirEntries, err := os.ReadDir(cand.Dir)
 		if err != nil {
 			continue
 		}
-		names := make([]string, 0, len(dirEntries))
-		for _, de := range dirEntries {
-			names = append(names, de.Name())
-		}
-		sort.Strings(names)
-
-		var lockF *os.File
-		lockPath := filepath.Join(cand.Dir, ".lock")
-		if f, err := os.Open(lockPath); err == nil {
-			if syscall.Flock(int(f.Fd()), syscall.LOCK_SH) == nil {
-				lockF = f
-			} else {
-				_ = f.Close()
-			}
-		}
-
 		for _, prov := range AllReadableStatsProviders {
 			active := prov + ".jsonl"
 			drainPref := prov + ".draining."
-			for _, n := range names {
-				if n == active || strings.HasPrefix(n, drainPref) {
-					entries = append(entries, LoadStatsFile(filepath.Join(cand.Dir, n), prov)...)
+			for _, entry := range dirEntries {
+				name := entry.Name()
+				if name == active || strings.HasPrefix(name, drainPref) {
+					spooled = append(spooled, LoadStatsFile(filepath.Join(cand.Dir, name), prov)...)
 				}
 			}
 		}
-
-		if lockF != nil {
-			_ = syscall.Flock(int(lockF.Fd()), syscall.LOCK_UN)
-			_ = lockF.Close()
-		}
 	}
-	return entries
+
+	// Read primary last so entries from newly created spool directories are
+	// still visible if a drain has already moved them.
+	for _, prov := range AllReadableStatsProviders {
+		primary = append(primary, LoadStatsFile(StatsPathFor(prov), prov)...)
+	}
+	return primary, spooled
 }
 
 // LoadAllStatsWithMeta loads primary and undrained spool entries, deduplicating by spool_id.
@@ -590,12 +586,7 @@ func LoadAllStatsWithMeta(drain bool) ([]RawEntry, data.SpoolInfo) {
 	if drain {
 		_ = DrainSpool()
 	}
-	var primary []RawEntry
-	for _, prov := range AllReadableStatsProviders {
-		primary = append(primary, LoadStatsFile(StatsPathFor(prov), prov)...)
-	}
-
-	spooled := loadUndrainedSpoolEntries()
+	primary, spooled := readStatsSnapshot()
 	merged := make([]RawEntry, 0, len(primary)+len(spooled))
 	seenIDs := make(map[string]bool)
 
