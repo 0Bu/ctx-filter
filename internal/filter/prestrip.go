@@ -752,11 +752,11 @@ func splitLinesKeepEnds(s string) []string {
 
 // PrestripDiff removes sensitive files and oversized generated/lockfile hunks locally.
 func PrestripDiff(rawBytes []byte, allowSingleFileSkip bool) ([]byte, bool) {
-	cleaned, sensitive, _ := prestripDiff(rawBytes, allowSingleFileSkip)
+	cleaned, sensitive, _ := prestripDiff(rawBytes, allowSingleFileSkip, true)
 	return cleaned, sensitive
 }
 
-func prestripDiff(rawBytes []byte, allowSingleFileSkip bool) ([]byte, bool, bool) {
+func prestripDiff(rawBytes []byte, allowSingleFileSkip, truncateHunks bool) ([]byte, bool, bool) {
 	text := DecodeUTF8Replace(rawBytes)
 	parts := splitDiffParts(text)
 	if len(parts) <= 1 && !strings.HasPrefix(text, "diff --git ") {
@@ -792,7 +792,7 @@ func prestripDiff(rawBytes []byte, allowSingleFileSkip bool) ([]byte, bool, bool
 				outParts = append(outParts, fmt.Sprintf("%s[ctx: generierte/Lockfile-Datei lokal übersprungen (%d Zeilen): %s]\n", lines[0], len(lines), bPath))
 				continue
 			}
-			if len(lines) > DiffSingleFileCapLines && (fileChunkCount > 1 || len(lines) > 600) {
+			if truncateHunks && len(lines) > DiffSingleFileCapLines && (fileChunkCount > 1 || len(lines) > 600) {
 				omitted := len(lines) - DiffSingleFileHeadLines - DiffSingleFileTailLines
 				if omitted > 20 {
 					var b strings.Builder

@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -123,6 +124,28 @@ func ComputeResponseCacheKey(mode, provider, routingTag, model, effort, sanitize
 		"v1\x00" + mode + "\x00" + provider + "\x00" + routingTag + "\x00" + model + "\x00" + effort + "\x00" + SystemPrompt + "\x00" + sanitizedUserContent,
 	))
 	return hex.EncodeToString(sum[:])
+}
+
+// responseCacheKeyForRoute includes the settings for every provider in the fallback route.
+func responseCacheKeyForRoute(mode, backend string, allowFallback bool, sanitizedInput string) string {
+	openAIModel := ResolveOpenAIModel()
+	openAIEffort := ResolveOpenAIEffort(mode)
+	openAIRoute := ResolveOpenAIBaseURL()
+	routerModel := ResolveOpenRouterModel()
+	routerEffort, explicit := ResolveOpenRouterReasoning(mode)
+	routerRoute := strings.Join([]string{
+		ResolveOpenRouterBaseURL(), OpenRouterRoutingCacheTag(), strconv.FormatBool(explicit),
+	}, "\x00")
+	if backend == "openrouter" || backend == "or" {
+		if allowFallback {
+			routerRoute += "\x00openai\x00" + openAIRoute + "\x00" + openAIModel + "\x00" + openAIEffort
+		}
+		return ComputeResponseCacheKey(mode, "openrouter", routerRoute, routerModel, routerEffort, sanitizedInput)
+	}
+	if allowFallback {
+		openAIRoute += "\x00openrouter\x00" + routerRoute + "\x00" + routerModel + "\x00" + routerEffort
+	}
+	return ComputeResponseCacheKey(mode, "openai", openAIRoute, openAIModel, openAIEffort, sanitizedInput)
 }
 
 // LookupResponseCache looks up a valid, non-expired cache entry by key across candidate cache dirs.
