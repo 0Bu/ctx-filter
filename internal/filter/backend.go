@@ -169,82 +169,129 @@ func strPtr(s string) *string {
 	return &v
 }
 
-// FetchDeepSeekBalanceDetailed fetches the DeepSeek account balance via GET /user/balance.
-func FetchDeepSeekBalanceDetailed(ctx context.Context, timeout time.Duration) data.Balance {
-	if timeout <= 0 {
-		timeout = 4 * time.Second
+func openRouterHeaders() map[string]string {
+	return map[string]string{
+		"HTTP-Referer": OpenRouterHTTPReferer,
+		"X-Title":      OpenRouterAppTitle,
 	}
-	nowStr := time.Now().Format("15:04:05")
-	key := GetAPIKey("DEEPSEEK_API_KEY")
-	if key == "" {
-		return data.Balance{
-			OK:       false,
-			Currency: "USD",
-			Error:    strPtr("Kein DEEPSEEK_API_KEY gefunden"),
-		}
-	}
+}
 
-	baseURL := strings.TrimRight(os.Getenv("DEEPSEEK_BASE_URL"), "/")
-	if baseURL == "" {
-		baseURL = "https://api.deepseek.com"
-	}
+func formatBalanceUSD(v float64) string {
+	return fmt.Sprintf("%.2f", v)
+}
 
+func formatUsageUSD(v float64) string {
+	if v > 0 && v < 0.1 {
+		return fmt.Sprintf("%.4f", v)
+	}
+	return fmt.Sprintf("%.2f", v)
+}
+
+func fetchOpenRouterJSON(ctx context.Context, url, key string, timeout time.Duration, dst any) (int, error) {
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(cctx, http.MethodGet, baseURL+"/user/balance", nil)
+	req, err := http.NewRequestWithContext(cctx, http.MethodGet, url, nil)
 	if err != nil {
-		return data.Balance{
-			OK:        false,
-			Currency:  "USD",
-			FetchedAt: strPtr(nowStr),
-			Error:     strPtr(SafeErrorStr(err, key)),
-		}
+		return 0, err
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Accept", "application/json")
+	for hk, hv := range openRouterHeaders() {
+		req.Header.Set(hk, hv)
+	}
 
 	client := newHTTPClient(timeout)
 	resp, err := client.Do(req)
 	if err != nil {
-		return data.Balance{
-			OK:        false,
-			Currency:  "USD",
-			FetchedAt: strPtr(nowStr),
-			Error:     strPtr(SafeErrorStr(err, key)),
-		}
+		return 0, err
 	}
 	defer resp.Body.Close()
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return data.Balance{
-			OK:        false,
-			Currency:  "USD",
-			FetchedAt: strPtr(nowStr),
-			Error:     strPtr(fmt.Sprintf("HTTP %d", resp.StatusCode)),
-		}
+		return resp.StatusCode, fmt.Errorf("HTTP %d", resp.StatusCode)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
 	if err != nil {
+		return resp.StatusCode, err
+	}
+	if err := json.Unmarshal(body, dst); err != nil {
+		return resp.StatusCode, err
+	}
+	return resp.StatusCode, nil
+}
+
+// FetchOpenRouterBalanceDetailed fetches OpenRouter credits (if OPENROUTER_MANAGEMENT_KEY is set)
+// or key limit/usage via GET /api/v1/key.
+func FetchOpenRouterBalanceDetailed(ctx context.Context, timeout time.Duration) data.Balance {
+	if timeout <= 0 {
+		timeout = 4 * time.Second
+	}
+	nowStr := time.Now().Format("15:04:05")
+	baseURL := ResolveOpenRouterBaseURL()
+
+	if mgmtKey := GetAPIKey("OPENROUTER_MANAGEMENT_KEY"); mgmtKey != "" {
+		var parsed struct {
+			Data *struct {
+				TotalCredits float64 `json:"total_credits"`
+				TotalUsage   float64 `json:"total_usage"`
+			} `json:"data"`
+		}
+		if _, err := fetchOpenRouterJSON(ctx, baseURL+"/credits", mgmtKey, timeout, &parsed); err != nil {
+			return data.Balance{
+				OK:        false,
+				Mode:      "credits",
+				Currency:  "USD",
+				FetchedAt: strPtr(nowStr),
+				Error:     strPtr(SafeErrorStr(err, mgmtKey)),
+			}
+		}
+		if parsed.Data == nil {
+			return data.Balance{
+				OK:        false,
+				Mode:      "credits",
+				Currency:  "USD",
+				FetchedAt: strPtr(nowStr),
+				Error:     strPtr("Keine Credits-Daten in Antwort"),
+			}
+		}
+		rem := parsed.Data.TotalCredits - parsed.Data.TotalUsage
+		if rem < 0 {
+			rem = 0
+		}
 		return data.Balance{
-			OK:        false,
+			OK:        true,
+			Mode:      "credits",
 			Currency:  "USD",
+			Total:     strPtr(formatBalanceUSD(rem)),
+			Limit:     strPtr(formatBalanceUSD(parsed.Data.TotalCredits)),
+			Usage:     strPtr(formatUsageUSD(parsed.Data.TotalUsage)),
 			FetchedAt: strPtr(nowStr),
-			Error:     strPtr(SafeErrorStr(err, key)),
+			Error:     nil,
+		}
+	}
+
+	key := GetAPIKey("OPENROUTER_API_KEY")
+	if key == "" {
+		return data.Balance{
+			OK:       false,
+			Currency: "USD",
+			Error:    strPtr("Kein OPENROUTER_API_KEY gefunden"),
 		}
 	}
 
 	var parsed struct {
-		BalanceInfos []struct {
-			Currency        string `json:"currency"`
-			TotalBalance    any    `json:"total_balance"`
-			ToppedUpBalance any    `json:"topped_up_balance"`
-			GrantedBalance  any    `json:"granted_balance"`
-		} `json:"balance_infos"`
+		Data *struct {
+			Limit          *float64 `json:"limit"`
+			LimitRemaining *float64 `json:"limit_remaining"`
+			Usage          float64  `json:"usage"`
+			UsageDaily     float64  `json:"usage_daily"`
+			IsFreeTier     *bool    `json:"is_free_tier"`
+		} `json:"data"`
 	}
-	if err := json.Unmarshal(body, &parsed); err != nil {
+	if _, err := fetchOpenRouterJSON(ctx, baseURL+"/key", key, timeout, &parsed); err != nil {
 		return data.Balance{
 			OK:        false,
 			Currency:  "USD",
@@ -252,55 +299,58 @@ func FetchDeepSeekBalanceDetailed(ctx context.Context, timeout time.Duration) da
 			Error:     strPtr(SafeErrorStr(err, key)),
 		}
 	}
-	if len(parsed.BalanceInfos) == 0 {
+	if parsed.Data == nil {
 		return data.Balance{
 			OK:        false,
 			Currency:  "USD",
 			FetchedAt: strPtr(nowStr),
-			Error:     strPtr("Keine Balance-Daten in Antwort"),
+			Error:     strPtr("Keine Key-Daten in Antwort"),
 		}
 	}
 
-	info := parsed.BalanceInfos[0]
-	for _, bi := range parsed.BalanceInfos {
-		if strings.EqualFold(bi.Currency, "USD") {
-			info = bi
-			break
+	var limitPtr *string
+	if parsed.Data.Limit != nil {
+		limitPtr = strPtr(formatBalanceUSD(*parsed.Data.Limit))
+	}
+	usagePtr := strPtr(formatUsageUSD(parsed.Data.Usage))
+	usageDailyPtr := strPtr(formatUsageUSD(parsed.Data.UsageDaily))
+
+	if parsed.Data.LimitRemaining != nil {
+		rem := *parsed.Data.LimitRemaining
+		if rem < 0 {
+			rem = 0
+		}
+		return data.Balance{
+			OK:         true,
+			Mode:       "key_limit",
+			Currency:   "USD",
+			Total:      strPtr(formatBalanceUSD(rem)),
+			Limit:      limitPtr,
+			Usage:      usagePtr,
+			UsageDaily: usageDailyPtr,
+			IsFreeTier: parsed.Data.IsFreeTier,
+			FetchedAt:  strPtr(nowStr),
+			Error:      nil,
 		}
 	}
-	currency := info.Currency
-	if currency == "" {
-		currency = "USD"
-	}
+
 	return data.Balance{
-		OK:        true,
-		Currency:  currency,
-		Total:     strPtr(anyToDecimalString(info.TotalBalance, "0.00")),
-		ToppedUp:  strPtr(anyToDecimalString(info.ToppedUpBalance, "0.00")),
-		Granted:   strPtr(anyToDecimalString(info.GrantedBalance, "0.00")),
-		FetchedAt: strPtr(nowStr),
-		Error:     nil,
+		OK:         true,
+		Mode:       "key_usage",
+		Currency:   "USD",
+		Total:      nil,
+		Limit:      limitPtr,
+		Usage:      usagePtr,
+		UsageDaily: usageDailyPtr,
+		IsFreeTier: parsed.Data.IsFreeTier,
+		FetchedAt:  strPtr(nowStr),
+		Error:      nil,
 	}
 }
 
-func anyToDecimalString(v any, def string) string {
-	if v == nil {
-		return def
-	}
-	switch t := v.(type) {
-	case string:
-		if t == "" {
-			return def
-		}
-		return t
-	default:
-		return fmt.Sprint(t)
-	}
-}
-
-// FetchDeepSeekBalance fetches DeepSeek balance once, returning nil on error.
-func FetchDeepSeekBalance(ctx context.Context, timeout time.Duration) *data.Balance {
-	res := FetchDeepSeekBalanceDetailed(ctx, timeout)
+// FetchOpenRouterBalance fetches OpenRouter balance/usage once, returning nil on error.
+func FetchOpenRouterBalance(ctx context.Context, timeout time.Duration) *data.Balance {
+	res := FetchOpenRouterBalanceDetailed(ctx, timeout)
 	if !res.OK {
 		return nil
 	}
@@ -308,6 +358,8 @@ func FetchDeepSeekBalance(ctx context.Context, timeout time.Duration) *data.Bala
 }
 
 type chatCompletionResponse struct {
+	Model       string `json:"model"`
+	Provider    string `json:"provider"`
 	ServiceTier string `json:"service_tier"`
 	Choices     []struct {
 		Message *struct {
@@ -315,8 +367,12 @@ type chatCompletionResponse struct {
 		} `json:"message"`
 	} `json:"choices"`
 	Usage *struct {
-		PromptTokens           int  `json:"prompt_tokens"`
-		CompletionTokens       int  `json:"completion_tokens"`
+		PromptTokens           int      `json:"prompt_tokens"`
+		CompletionTokens       int      `json:"completion_tokens"`
+		Cost                   *float64 `json:"cost"`
+		CostDetails            *struct {
+			UpstreamInferenceCost *float64 `json:"upstream_inference_cost"`
+		} `json:"cost_details"`
 		PromptCacheHitTokens   int  `json:"prompt_cache_hit_tokens"`
 		PromptCacheMissTokens  *int `json:"prompt_cache_miss_tokens"`
 		CompletionTokensDetail *struct {
@@ -344,6 +400,10 @@ func extractChoiceContent(dataResp chatCompletionResponse) (string, error) {
 }
 
 func doChatCompletion(ctx context.Context, url, key string, payload []byte) (chatCompletionResponse, error) {
+	return doChatCompletionWithHeaders(ctx, url, key, payload, nil)
+}
+
+func doChatCompletionWithHeaders(ctx context.Context, url, key string, payload []byte, extraHeaders map[string]string) (chatCompletionResponse, error) {
 	timeout := ResolveAPITimeout(len(payload))
 	cctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -354,6 +414,9 @@ func doChatCompletion(ctx context.Context, url, key string, payload []byte) (cha
 	}
 	req.Header.Set("Authorization", "Bearer "+key)
 	req.Header.Set("Content-Type", "application/json")
+	for hk, hv := range extraHeaders {
+		req.Header.Set(hk, hv)
+	}
 
 	client := newHTTPClient(timeout)
 	resp, err := client.Do(req)
@@ -544,18 +607,28 @@ func callOpenAIWithTier(ctx context.Context, userContent string, systemOverheadT
 	}, nil
 }
 
-// CallDeepSeek invokes the DeepSeek chat completions endpoint.
-func CallDeepSeek(ctx context.Context, userContent string, systemOverheadTokens int) (CallResult, error) {
-	key := GetAPIKey("DEEPSEEK_API_KEY")
+func isOpenRouterReasoningBadRequest(err error) bool {
+	if err == nil {
+		return false
+	}
+	var httpErr *BackendHTTPError
+	if !errors.As(err, &httpErr) || httpErr.StatusCode != http.StatusBadRequest {
+		return false
+	}
+	return strings.Contains(strings.ToLower(httpErr.ErrBody), "reasoning")
+}
+
+// CallOpenRouter invokes the OpenRouter chat completions endpoint.
+func CallOpenRouter(ctx context.Context, userContent string, systemOverheadTokens int, mode string) (CallResult, error) {
+	key := GetAPIKey("OPENROUTER_API_KEY")
 	if key == "" {
-		return CallResult{}, errors.New("Kein DEEPSEEK_API_KEY gefunden")
+		return CallResult{}, errors.New("Kein OPENROUTER_API_KEY gefunden (Env-Var OPENROUTER_API_KEY prüfen)")
 	}
 
-	model := ResolveDeepSeekModel()
-	baseURL := strings.TrimRight(os.Getenv("DEEPSEEK_BASE_URL"), "/")
-	if baseURL == "" {
-		baseURL = "https://api.deepseek.com"
-	}
+	model := ResolveOpenRouterModel()
+	baseURL := ResolveOpenRouterBaseURL()
+	effort, explicitEffort := ResolveOpenRouterReasoning(mode)
+	provCfg := ResolveOpenRouterProviderConfig()
 	sanitized := RedactSecrets(userContent)
 
 	body := map[string]any{
@@ -564,27 +637,37 @@ func CallDeepSeek(ctx context.Context, userContent string, systemOverheadTokens 
 			{"role": "system", "content": SystemPrompt},
 			{"role": "user", "content": sanitized},
 		},
-		"temperature": 0.1,
 	}
+	if effort == "" || effort == "none" {
+		body["temperature"] = 0.1
+	}
+	if effort != "" {
+		body["reasoning"] = map[string]string{"effort": effort}
+	}
+	if len(provCfg) > 0 {
+		body["provider"] = provCfg
+	}
+
 	payload, err := json.Marshal(body)
 	if err != nil {
 		return CallResult{}, err
 	}
 
+	headers := openRouterHeaders()
+	effectiveEffort := effort
 	t0 := time.Now()
-	parsed, err := doChatCompletion(ctx, baseURL+"/chat/completions", key, payload)
+	parsed, err := doChatCompletionWithHeaders(ctx, baseURL+"/chat/completions", key, payload, headers)
+	if err != nil && !explicitEffort && effort != "" && ctx.Err() == nil && isOpenRouterReasoningBadRequest(err) {
+		delete(body, "reasoning")
+		if retryPayload, mErr := json.Marshal(body); mErr == nil {
+			effectiveEffort = ""
+			parsed, err = doChatCompletionWithHeaders(ctx, baseURL+"/chat/completions", key, retryPayload, headers)
+		}
+	}
 	if err != nil {
 		return CallResult{}, err
 	}
 	elapsed := time.Since(t0).Seconds()
-
-	peak := IsDeepSeekPeak(time.Now().UTC())
-	rateMult := 0.5
-	tier := "Off-Peak"
-	if peak {
-		rateMult = 1.0
-		tier = "Peak"
-	}
 
 	content, err := extractChoiceContent(parsed)
 	if err != nil {
@@ -595,7 +678,6 @@ func CallDeepSeek(ctx context.Context, userContent string, systemOverheadTokens 
 	completionTokens := maxInt(1, len(content)/4)
 	reasoningTokens := 0
 	cacheHit := 0
-	cacheMiss := promptTokens
 
 	if parsed.Usage != nil {
 		if parsed.Usage.PromptTokens > 0 {
@@ -607,14 +689,10 @@ func CallDeepSeek(ctx context.Context, userContent string, systemOverheadTokens 
 		if parsed.Usage.CompletionTokensDetail != nil {
 			reasoningTokens = parsed.Usage.CompletionTokensDetail.ReasoningTokens
 		}
-		cacheHit = parsed.Usage.PromptCacheHitTokens
-		if cacheHit == 0 && parsed.Usage.PromptTokensDetails != nil {
+		if parsed.Usage.PromptTokensDetails != nil && parsed.Usage.PromptTokensDetails.CachedTokens > 0 {
 			cacheHit = parsed.Usage.PromptTokensDetails.CachedTokens
-		}
-		if parsed.Usage.PromptCacheMissTokens != nil {
-			cacheMiss = *parsed.Usage.PromptCacheMissTokens
-		} else {
-			cacheMiss = maxInt(0, promptTokens-cacheHit)
+		} else if parsed.Usage.PromptCacheHitTokens > 0 {
+			cacheHit = parsed.Usage.PromptCacheHitTokens
 		}
 	}
 
@@ -624,14 +702,36 @@ func CallDeepSeek(ctx context.Context, userContent string, systemOverheadTokens 
 	if filteredTokens <= 0 {
 		filteredTokens = maxInt(1, len(content)/4)
 	}
-	costUSD := rateMult * (float64(cacheMiss)*DeepSeekMissPerM +
-		float64(cacheHit)*DeepSeekHitPerM +
-		float64(completionTokens)*DeepSeekOutPerM) / 1_000_000.0
+
+	costUSD := 0.0
+	if parsed.Usage != nil {
+		if parsed.Usage.Cost != nil {
+			costUSD = *parsed.Usage.Cost
+		} else if parsed.Usage.CostDetails != nil && parsed.Usage.CostDetails.UpstreamInferenceCost != nil {
+			costUSD = *parsed.Usage.CostDetails.UpstreamInferenceCost
+		}
+	}
+	if costUSD < 0 || math.IsNaN(costUSD) || math.IsInf(costUSD, 0) {
+		costUSD = 0.0
+	}
+
+	resolvedModel := strings.TrimSpace(parsed.Model)
+	if resolvedModel == "" {
+		resolvedModel = model
+	}
+	upstreamProv := strings.TrimSpace(parsed.Provider)
+	if upstreamProv == "" {
+		upstreamProv = "openrouter"
+	}
+	tier := upstreamProv
+	if effectiveEffort != "" {
+		tier += "/" + effectiveEffort
+	}
 
 	return CallResult{
-		Provider:         "deepseek",
+		Provider:         "openrouter",
 		Content:          content,
-		Backend:          model,
+		Backend:          resolvedModel,
 		Tier:             tier,
 		ElapsedS:         elapsed,
 		RawTokens:        rawTokens,
@@ -644,7 +744,7 @@ func CallDeepSeek(ctx context.Context, userContent string, systemOverheadTokens 
 	}, nil
 }
 
-// CallBackend dispatches to OpenAI (default/flex/luna) or DeepSeek.
+// CallBackend dispatches to OpenAI (default/flex/luna) or OpenRouter.
 func CallBackend(ctx context.Context, backend, userContent string, overhead int, mode string) (CallResult, error) {
 	switch backend {
 	case "openai":
@@ -653,8 +753,8 @@ func CallBackend(ctx context.Context, backend, userContent string, overhead int,
 		return callOpenAIWithTier(ctx, userContent, overhead, mode, "flex", ResolveOpenAIFlexFallback())
 	case "luna", "openai-std":
 		return callOpenAIWithTier(ctx, userContent, overhead, mode, "default", false)
-	case "deepseek":
-		return CallDeepSeek(ctx, userContent, overhead)
+	case "openrouter", "or":
+		return CallOpenRouter(ctx, userContent, overhead, mode)
 	default:
 		return CallResult{}, fmt.Errorf("Unbekanntes Backend: %s", backend)
 	}
@@ -692,17 +792,20 @@ func openAIAttempt(tier string) backendAttempt {
 func buildAttempts(backend string, allowFallback bool) []backendAttempt {
 	reqTier := ResolveOpenAIServiceTier()
 	flexFB := ResolveOpenAIFlexFallback()
-	ds := backendAttempt{provider: "deepseek", label: "deepseek"}
+	orAtt := backendAttempt{provider: "openrouter", label: "openrouter"}
 
 	switch backend {
 	case "flex", "openai-flex":
-		if allowFallback && flexFB {
-			return []backendAttempt{openAIAttempt("flex"), openAIAttempt("default")}
+		if !allowFallback {
+			return []backendAttempt{openAIAttempt("flex")}
 		}
-		return []backendAttempt{openAIAttempt("flex")}
+		if flexFB {
+			return []backendAttempt{openAIAttempt("flex"), openAIAttempt("default"), orAtt}
+		}
+		return []backendAttempt{openAIAttempt("flex"), orAtt}
 	case "luna", "openai-std":
 		if allowFallback {
-			return []backendAttempt{openAIAttempt("default"), ds}
+			return []backendAttempt{openAIAttempt("default"), orAtt}
 		}
 		return []backendAttempt{openAIAttempt("default")}
 	case "openai":
@@ -711,19 +814,19 @@ func buildAttempts(backend string, allowFallback bool) []backendAttempt {
 		}
 		if reqTier == "flex" {
 			if flexFB {
-				return []backendAttempt{openAIAttempt("flex"), openAIAttempt("default")}
+				return []backendAttempt{openAIAttempt("flex"), openAIAttempt("default"), orAtt}
 			}
-			return []backendAttempt{openAIAttempt("flex")}
+			return []backendAttempt{openAIAttempt("flex"), orAtt}
 		}
-		return []backendAttempt{openAIAttempt(reqTier), ds}
-	case "deepseek":
+		return []backendAttempt{openAIAttempt(reqTier), orAtt}
+	case "openrouter", "or":
 		if !allowFallback {
-			return []backendAttempt{ds}
+			return []backendAttempt{orAtt}
 		}
 		if reqTier == "flex" && flexFB {
-			return []backendAttempt{ds, openAIAttempt("flex"), openAIAttempt("default")}
+			return []backendAttempt{orAtt, openAIAttempt("flex"), openAIAttempt("default")}
 		}
-		return []backendAttempt{ds, openAIAttempt(reqTier)}
+		return []backendAttempt{orAtt, openAIAttempt(reqTier)}
 	default:
 		return []backendAttempt{openAIAttempt(reqTier)}
 	}
@@ -775,8 +878,8 @@ func backendHasKey(provider string) bool {
 	switch provider {
 	case "openai":
 		return GetAPIKey("OPENAI_API_KEY") != ""
-	case "deepseek":
-		return GetAPIKey("DEEPSEEK_API_KEY") != ""
+	case "openrouter":
+		return GetAPIKey("OPENROUTER_API_KEY") != ""
 	default:
 		return false
 	}
@@ -795,7 +898,7 @@ func callAttemptWithHeartbeat(
 		if att.provider == "openai" {
 			return callOpenAIWithTier(ctx, userContent, overhead, mode, att.serviceTier, false)
 		}
-		return CallDeepSeek(ctx, userContent, overhead)
+		return CallOpenRouter(ctx, userContent, overhead, mode)
 	}
 	if hbInterval <= 0 || stderr == nil {
 		return invoke()

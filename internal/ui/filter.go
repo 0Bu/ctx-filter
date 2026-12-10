@@ -139,7 +139,7 @@ func (f WsFilter) Next() WsFilter {
 	return (f + 1) % wsFilterCount
 }
 
-var backendCycle = []string{"", "openai", "deepseek", "local"}
+var backendCycle = []string{"", "openai", "openrouter", "local", "deepseek"}
 
 func NextBackend(cur string) string {
 	for i, v := range backendCycle {

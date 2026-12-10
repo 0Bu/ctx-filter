@@ -223,6 +223,10 @@ func (m Model) renderCallTableRow(c data.CallEntry, availW int, cols callsTableC
 		tierFG := &m.styles.MutedColor
 		if c.Provider == "local" && c.Tier == "cache-hit" {
 			tierFG = &m.styles.GreenColor
+		} else if c.Provider == "openrouter" {
+			if c.Tier != "" && c.Tier != "-" {
+				tierFG = &m.styles.CyanColor
+			}
 		} else if c.Provider == "deepseek" {
 			if c.Tier == "Peak" {
 				tierFG = &m.styles.YellowColor

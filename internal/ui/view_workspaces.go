@@ -186,37 +186,68 @@ func (m Model) buildHealthLines(avail int) []string {
 	if m.snap.Providers.OpenAI.KeyOK {
 		oaKey = m.styles.Success.Render("aktiv")
 	}
-	dsKey := m.styles.Error.Render("fehlt")
-	if m.snap.Providers.DeepSeek.KeyOK {
-		dsKey = m.styles.Success.Render("aktiv")
+	orKey := m.styles.Error.Render("fehlt")
+	if m.snap.Providers.OpenRouter.KeyOK {
+		orKey = m.styles.Success.Render("aktiv")
 	}
-	lines = append(lines, fmt.Sprintf("API-Keys     DeepSeek %s · OpenAI %s", dsKey, oaKey))
+	lines = append(lines, fmt.Sprintf("API-Keys     OpenAI %s · OpenRouter %s", oaKey, orKey))
 
 	if m.balance != nil {
-		if m.balance.OK && m.balance.Total != nil {
-			top := "0.00"
-			if m.balance.ToppedUp != nil {
-				top = *m.balance.ToppedUp
+		if m.balance.OK {
+			switch m.balance.Mode {
+			case "credits":
+				tot := "0.00"
+				if m.balance.Total != nil {
+					tot = *m.balance.Total
+				}
+				lim := "0.00"
+				if m.balance.Limit != nil {
+					lim = *m.balance.Limit
+				}
+				usd := "0.00"
+				if m.balance.Usage != nil {
+					usd = *m.balance.Usage
+				}
+				lines = append(lines, fmt.Sprintf("OR-Credits   $%s %s (Ges %s · Used $%s)  [r]",
+					tot, m.balance.Currency, "$"+lim, usd))
+			case "key_limit":
+				tot := "0.00"
+				if m.balance.Total != nil {
+					tot = *m.balance.Total
+				}
+				day := "0.00"
+				if m.balance.UsageDaily != nil {
+					day = *m.balance.UsageDaily
+				}
+				used := "0.00"
+				if m.balance.Usage != nil {
+					used = *m.balance.Usage
+				}
+				lines = append(lines, fmt.Sprintf("OR-Balance   $%s %s (Heu $%s · Ges $%s)  [r]",
+					tot, m.balance.Currency, day, used))
+			default:
+				day := "0.00"
+				if m.balance.UsageDaily != nil {
+					day = *m.balance.UsageDaily
+				}
+				used := "0.00"
+				if m.balance.Usage != nil {
+					used = *m.balance.Usage
+				}
+				lines = append(lines, fmt.Sprintf("OR-Usage     Heu $%s · Ges $%s (kein Limit)  [r]", day, used))
 			}
-			gr := "0.00"
-			if m.balance.Granted != nil {
-				gr = *m.balance.Granted
-			}
-			prefix := "$"
-			if m.balance.Currency != "" && !strings.EqualFold(m.balance.Currency, "USD") {
-				prefix = ""
-			}
-			lines = append(lines, fmt.Sprintf("DS-Balance   %s%s %s (Top %s%s · Bonus %s%s)  [r]",
-				prefix, *m.balance.Total, m.balance.Currency, prefix, top, prefix, gr))
 		} else if m.balance.Error != nil {
-			lines = append(lines, "DS-Balance   "+m.styles.Warning.Render(*m.balance.Error)+"  [r]")
+			lines = append(lines, "OR-Balance   "+m.styles.Warning.Render(*m.balance.Error)+"  [r]")
 		}
 	} else {
-		lines = append(lines, m.styles.Muted.Render("DS-Balance   —  [r]"))
+		lines = append(lines, m.styles.Muted.Render("OR-Balance   —  [r]"))
 	}
 
 	sp := m.snap.Spool
-	spByProv := fmt.Sprintf("D:%d O:%d L:%d", sp.ByProvider["deepseek"], sp.ByProvider["openai"], sp.ByProvider["local"])
+	spByProv := fmt.Sprintf("O:%d OR:%d L:%d", sp.ByProvider["openai"], sp.ByProvider["openrouter"], sp.ByProvider["local"])
+	if dsSp := sp.ByProvider["deepseek"]; dsSp > 0 {
+		spByProv += fmt.Sprintf(" D:%d", dsSp)
+	}
 	if sp.Pending > 0 {
 		lines = append(lines, m.styles.Warning.Render(fmt.Sprintf("Spool        %d offen (%s)  [d] drain", sp.Pending, spByProv)))
 	} else {
@@ -225,8 +256,8 @@ func (m Model) buildHealthLines(avail int) []string {
 
 	cdText := m.styles.Success.Render("keine aktiv")
 	var cdList []string
-	if cd := m.snap.Providers.DeepSeek.Cooldown; cd != nil {
-		cdList = append(cdList, fmt.Sprintf("DS %s (%s)", cd.RemainingLabel, Truncate(cd.Reason, 16)))
+	if cd := m.snap.Providers.OpenRouter.Cooldown; cd != nil {
+		cdList = append(cdList, fmt.Sprintf("OR %s (%s)", cd.RemainingLabel, Truncate(cd.Reason, 16)))
 	}
 	if cd := m.snap.Providers.OpenAI.Cooldown; cd != nil {
 		cdList = append(cdList, fmt.Sprintf("OA %s (%s)", cd.RemainingLabel, Truncate(cd.Reason, 16)))

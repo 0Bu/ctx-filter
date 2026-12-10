@@ -30,7 +30,7 @@ func (c *DirectClient) FetchAudit(_ context.Context, days int) (data.AuditReport
 }
 
 func (c *DirectClient) FetchBalance(ctx context.Context) (data.Balance, error) {
-	return FetchDeepSeekBalanceDetailed(ctx, 8*time.Second), nil
+	return FetchOpenRouterBalanceDetailed(ctx, 8*time.Second), nil
 }
 
 func (c *DirectClient) FetchRepairLock(_ context.Context) (data.RepairLockStatus, error) {

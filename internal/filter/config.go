@@ -9,6 +9,7 @@ import (
 	"os/user"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,7 +18,7 @@ import (
 )
 
 const (
-	Version        = "3.1.0"
+	Version        = "3.2.0"
 	DefaultBackend = "openai"
 
 	DefaultQuotaCooldownS  = 1800.0
@@ -35,9 +36,10 @@ const (
 	OpenAIFlexMultiplier     = 0.5
 	DefaultOpenAIServiceTier = "default"
 
-	DeepSeekMissPerM = 0.30
-	DeepSeekHitPerM  = 0.006
-	DeepSeekOutPerM  = 1.20
+	DefaultOpenRouterBaseURL = "https://openrouter.ai/api/v1"
+	DefaultOpenRouterModel   = "deepseek/deepseek-v4.1-flash-1017"
+	OpenRouterHTTPReferer    = "https://github.com/0Bu/ctx-filter"
+	OpenRouterAppTitle       = "ctx-filter"
 
 	RunPassthroughMaxLines = 120
 	RunPassthroughMaxBytes = 6000
@@ -59,12 +61,13 @@ Regeln:
 - Nenne bei Diffs nur die semantischen Änderungen pro Datei und offensichtliche Risiken.
 - Antworte technisch präzise auf Deutsch (Code/Fehlermeldungen im Original belassen).`
 
-	UsageText = `Usage: ctx [--version] [--backend openai|flex|luna|deepseek] [--no-fallback] [tui|watch [--all] [--interval D] [--limit N] [--no-balance] | stats [--audit [--days N]] [--json [--balance-only] [--limit N]] [--all] [--no-balance] [--no-color|--color] [--drain-spool] [--clear-cooldown [openai|deepseek|all]] [--reset [deepseek|openai|local|all]] | repair-lock <acquire|heartbeat|release|wait|status|clear-cache> | map [<pfad>...] [--max-lines N] | run <cmd...> | read [-q "Frage"] <datei...> | hygiene | log [-q "Frage"] [<datei...>] | diff | commit | ask]` + "\n" +
-		`Standard-Backend: openai (gpt-6-luna Standard / Luna) mit automatischem Fallback auf deepseek (deepseek-flash); --backend flex bzw. CTX_OPENAI_SERVICE_TIER=flex aktiviert den 50 % Flex-Tarif (Fallback: Luna Standard).`
+	UsageText = `Usage: ctx [--version] [--backend openai|flex|luna|openrouter|or] [--no-fallback] [tui|watch [--all] [--interval D] [--limit N] [--no-balance] | stats [--audit [--days N]] [--json [--balance-only] [--limit N]] [--all] [--no-balance] [--no-color|--color] [--drain-spool] [--clear-cooldown [openai|openrouter|all]] [--reset [openai|openrouter|deepseek|local|all]] | repair-lock <acquire|heartbeat|release|wait|status|clear-cache> | map [<pfad>...] [--max-lines N] | run <cmd...> | read [-q "Frage"] <datei...> | hygiene | log [-q "Frage"] [<datei...>] | diff | commit | ask]` + "\n" +
+		`Standard-Backend: openai (gpt-6-luna Standard / Luna) mit automatischem Fallback auf openrouter (deepseek/deepseek-v4.1-flash-1017); --backend flex bzw. CTX_OPENAI_SERVICE_TIER=flex aktiviert den 50 % Flex-Tarif (3-stufiges Fallback: Flex → Luna Standard → OpenRouter).`
 )
 
 var (
-	StatsProviders = []string{"openai", "deepseek", "local"}
+	StatsProviders            = []string{"openai", "openrouter", "local"}
+	AllReadableStatsProviders = []string{"openai", "openrouter", "deepseek", "local"}
 
 	QuotaErrorMarkers = []string{
 		"insufficient_quota",
@@ -74,9 +77,26 @@ var (
 		"exceeded your current quota",
 		"insufficient balance",
 		"account balance is insufficient",
+		"insufficient credits",
+		"more credits",
+		"requires more credits",
+		"can only afford",
+		"credit limit",
+		"spend limit",
+		"key limit exceeded",
 	}
 
 	DefaultOpenAIReasoning = map[string]string{
+		"run":     "none",
+		"log":     "none",
+		"diff":    "none",
+		"commit":  "none",
+		"read":    "none",
+		"hygiene": "low",
+		"ask":     "low",
+	}
+
+	DefaultOpenRouterReasoning = map[string]string{
 		"run":     "none",
 		"log":     "none",
 		"diff":    "none",
@@ -179,8 +199,10 @@ func StatsPathFor(provider string) string {
 		return filepath.Join(root, "openai.jsonl")
 	case "local":
 		return filepath.Join(root, "local.jsonl")
-	default:
+	case "deepseek":
 		return filepath.Join(root, "deepseek.jsonl")
+	default:
+		return filepath.Join(root, "openrouter.jsonl")
 	}
 }
 
@@ -386,7 +408,7 @@ func loadLoginEnvKeys() map[string]string {
 		ctx,
 		"zsh",
 		"-lc",
-		`printf "%s\n%s" "${OPENAI_API_KEY:-}" "${DEEPSEEK_API_KEY:-}"`,
+		`printf "%s\n%s\n%s" "${OPENAI_API_KEY:-}" "${OPENROUTER_API_KEY:-}" "${OPENROUTER_MANAGEMENT_KEY:-}"`,
 	)
 	out, err := cmd.Output()
 	if err != nil {
@@ -397,7 +419,10 @@ func loadLoginEnvKeys() map[string]string {
 		loginEnvCache["OPENAI_API_KEY"] = strings.TrimSpace(lines[0])
 	}
 	if len(lines) >= 2 && strings.TrimSpace(lines[1]) != "" {
-		loginEnvCache["DEEPSEEK_API_KEY"] = strings.TrimSpace(lines[1])
+		loginEnvCache["OPENROUTER_API_KEY"] = strings.TrimSpace(lines[1])
+	}
+	if len(lines) >= 3 && strings.TrimSpace(lines[2]) != "" {
+		loginEnvCache["OPENROUTER_MANAGEMENT_KEY"] = strings.TrimSpace(lines[2])
 	}
 	return loginEnvCache
 }
@@ -430,6 +455,7 @@ func GetAPIKey(envName string) string {
 }
 
 // IsDeepSeekPeak returns true during DeepSeek Peak hours: Mon-Fri 01:00-04:00 and 06:00-10:00 UTC.
+// Retained exclusively for decoding legacy deepseek.jsonl entries without an explicit tier/cost adjustment.
 func IsDeepSeekPeak(utcTime time.Time) bool {
 	utcTime = utcTime.UTC()
 	wd := utcTime.Weekday()
@@ -581,12 +607,124 @@ func ResolveOpenAIModel() string {
 	return "gpt-6-luna"
 }
 
-// ResolveDeepSeekModel returns the configured DeepSeek model name.
-func ResolveDeepSeekModel() string {
-	if m := getEnvTrim("CTX_DEEPSEEK_MODEL"); m != "" {
+// ResolveOpenRouterBaseURL returns the OpenRouter API base URL without trailing slash.
+func ResolveOpenRouterBaseURL() string {
+	baseURL := strings.TrimRight(getEnvTrim("OPENROUTER_BASE_URL"), "/")
+	if baseURL == "" {
+		return DefaultOpenRouterBaseURL
+	}
+	return baseURL
+}
+
+// ResolveOpenRouterModel returns the configured OpenRouter model slug.
+func ResolveOpenRouterModel() string {
+	if m := getEnvTrim("CTX_OPENROUTER_MODEL"); m != "" {
 		return m
 	}
-	return "deepseek-flash"
+	return DefaultOpenRouterModel
+}
+
+// ShortOpenRouterModelLabel returns the model identifier after the provider slash for compact labels.
+func ShortOpenRouterModelLabel(model string) string {
+	m := strings.TrimSpace(model)
+	if idx := strings.LastIndex(m, "/"); idx >= 0 && idx+1 < len(m) {
+		return m[idx+1:]
+	}
+	return m
+}
+
+// OpenRouterBadgeLabel returns a compact display badge label for the active OpenRouter model.
+func OpenRouterBadgeLabel() string {
+	return ShortOpenRouterModelLabel(ResolveOpenRouterModel())
+}
+
+// ResolveOpenRouterReasoning returns the reasoning.effort for OpenRouter and whether it was set explicitly via env.
+func ResolveOpenRouterReasoning(mode string) (string, bool) {
+	if envVal := strings.ToLower(getEnvTrim("CTX_OPENROUTER_REASONING")); envVal != "" {
+		switch envVal {
+		case "off", "omit", "disabled", "false", "0":
+			return "", true
+		default:
+			return envVal, true
+		}
+	}
+	if eff, ok := DefaultOpenRouterReasoning[mode]; ok {
+		return eff, false
+	}
+	return "low", false
+}
+
+func parseCSVList(raw string) []string {
+	if raw == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		trimmed := strings.TrimSpace(p)
+		if trimmed != "" {
+			out = append(out, trimmed)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
+}
+
+// ResolveOpenRouterProviderConfig returns the optional OpenRouter `provider` routing object, or nil if unset.
+func ResolveOpenRouterProviderConfig() map[string]any {
+	cfg := map[string]any{}
+
+	if rawZDR := strings.ToLower(getEnvTrim("CTX_OPENROUTER_ZDR")); rawZDR != "" {
+		switch rawZDR {
+		case "1", "true", "yes", "on":
+			cfg["zdr"] = true
+		case "0", "false", "no", "off":
+			cfg["zdr"] = false
+		}
+	}
+	if rawDC := strings.ToLower(getEnvTrim("CTX_OPENROUTER_DATA_COLLECTION")); rawDC == "allow" || rawDC == "deny" {
+		cfg["data_collection"] = rawDC
+	}
+	if rawSort := strings.ToLower(getEnvTrim("CTX_OPENROUTER_PROVIDER_SORT")); rawSort != "" {
+		cfg["sort"] = rawSort
+	}
+	if order := parseCSVList(getEnvTrim("CTX_OPENROUTER_PROVIDER_ORDER")); len(order) > 0 {
+		cfg["order"] = order
+	}
+	if only := parseCSVList(getEnvTrim("CTX_OPENROUTER_PROVIDER_ONLY")); len(only) > 0 {
+		cfg["only"] = only
+	}
+	if len(cfg) == 0 {
+		return nil
+	}
+	return cfg
+}
+
+// OpenRouterRoutingCacheTag returns a deterministic canonical string of active OpenRouter routing settings for cache keys.
+func OpenRouterRoutingCacheTag() string {
+	cfg := ResolveOpenRouterProviderConfig()
+	if len(cfg) == 0 {
+		return ""
+	}
+	keys := make([]string, 0, len(cfg))
+	for k := range cfg {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	parts := make([]string, 0, len(keys))
+	for _, k := range keys {
+		switch v := cfg[k].(type) {
+		case bool:
+			parts = append(parts, k+"="+strconv.FormatBool(v))
+		case string:
+			parts = append(parts, k+"="+v)
+		case []string:
+			parts = append(parts, k+"="+strings.Join(v, ","))
+		}
+	}
+	return strings.Join(parts, ";")
 }
 
 // ResolveCacheEnabled reports whether the local SHA-256 response cache is enabled.

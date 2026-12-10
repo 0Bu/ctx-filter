@@ -65,9 +65,18 @@ func setupIsolatedFilterEnv(t *testing.T) (cfgDir, stateDir, repairDir string) {
 	t.Setenv("CTX_OPENAI_REASONING", "")
 	t.Setenv("CTX_OPENAI_SERVICE_TIER", "")
 	t.Setenv("CTX_OPENAI_FLEX_FALLBACK", "")
-	t.Setenv("CTX_DEEPSEEK_MODEL", "")
+	t.Setenv("CTX_OPENROUTER_MODEL", "")
+	t.Setenv("CTX_OPENROUTER_REASONING", "")
+	t.Setenv("CTX_OPENROUTER_ZDR", "")
+	t.Setenv("CTX_OPENROUTER_DATA_COLLECTION", "")
+	t.Setenv("CTX_OPENROUTER_PROVIDER_SORT", "")
+	t.Setenv("CTX_OPENROUTER_PROVIDER_ORDER", "")
+	t.Setenv("CTX_OPENROUTER_PROVIDER_ONLY", "")
 	t.Setenv("OPENAI_API_KEY", "")
-	t.Setenv("DEEPSEEK_API_KEY", "")
+	t.Setenv("OPENAI_BASE_URL", "")
+	t.Setenv("OPENROUTER_API_KEY", "")
+	t.Setenv("OPENROUTER_MANAGEMENT_KEY", "")
+	t.Setenv("OPENROUTER_BASE_URL", "")
 	t.Setenv("NO_COLOR", "1")
 
 	prev := disableLoginEnvFallback
@@ -88,9 +97,18 @@ func TestParseGlobalOptions(t *testing.T) {
 		t.Fatalf("unexpected default parse: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
 	}
 
-	b, fb, rest, err = ParseGlobalOptions([]string{"/home/user/.local/bin/ctx", "--backend=deepseek", "map", "."})
-	if err != nil || b != "deepseek" || !fb || len(rest) != 2 || rest[0] != "map" {
-		t.Fatalf("unexpected --backend=deepseek parse: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
+	b, fb, rest, err = ParseGlobalOptions([]string{"/home/user/.local/bin/ctx", "--backend=openrouter", "map", "."})
+	if err != nil || b != "openrouter" || !fb || len(rest) != 2 || rest[0] != "map" {
+		t.Fatalf("unexpected --backend=openrouter parse: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
+	}
+
+	b, fb, rest, err = ParseGlobalOptions([]string{"/home/user/.local/bin/ctx", "--backend=or", "map", "."})
+	if err != nil || b != "openrouter" || !fb || len(rest) != 2 || rest[0] != "map" {
+		t.Fatalf("unexpected --backend=or parse: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
+	}
+
+	if _, _, _, err := ParseGlobalOptions([]string{"ctx", "--backend=deepseek", "ask"}); err == nil || !strings.Contains(err.Error(), "openrouter") {
+		t.Fatalf("expected migration error for --backend=deepseek, got %v", err)
 	}
 
 	b, fb, rest, err = ParseGlobalOptions([]string{"ctx", "--backend=openai", "diff"})
@@ -135,11 +153,17 @@ func TestParseGlobalOptions(t *testing.T) {
 	}
 
 	// CTX_FILTER_BACKEND / CTX_FILTER_FALLBACK env overrides work cleanly
-	t.Setenv("CTX_FILTER_BACKEND", "deepseek")
+	t.Setenv("CTX_FILTER_BACKEND", "openrouter")
 	t.Setenv("CTX_FILTER_FALLBACK", "0")
 	b, fb, _, err = ParseGlobalOptions([]string{"ctx", "diff"})
-	if err != nil || b != "deepseek" || fb {
+	if err != nil || b != "openrouter" || fb {
 		t.Fatalf("expected CTX_FILTER_* env override, got b=%q fb=%v err=%v", b, fb, err)
+	}
+
+	t.Setenv("CTX_FILTER_BACKEND", "or")
+	b, _, _, err = ParseGlobalOptions([]string{"ctx", "diff"})
+	if err != nil || b != "openrouter" {
+		t.Fatalf("expected CTX_FILTER_BACKEND=or normalized to openrouter, got b=%q err=%v", b, err)
 	}
 }
 
@@ -269,9 +293,9 @@ func TestSpoolDrainDeduplicationAndStatsSnapshot(t *testing.T) {
 
 	var stderr bytes.Buffer
 	RecordStats("run", CallResult{
-		Provider:         "deepseek",
-		Backend:          "deepseek-flash",
-		Tier:             "Off-Peak",
+		Provider:         "openrouter",
+		Backend:          "deepseek/deepseek-v4.1-flash-1017",
+		Tier:             "DeepInfra/none",
 		ElapsedS:         1.2,
 		RawTokens:        1000,
 		FilteredTokens:   200,
@@ -281,7 +305,7 @@ func TestSpoolDrainDeduplicationAndStatsSnapshot(t *testing.T) {
 	}, 100, "/tmp/ws-alpha", &stderr)
 
 	entries, meta := LoadAllStatsWithMeta(false)
-	if len(entries) != 1 || meta.Pending != 1 || meta.ByProvider["deepseek"] != 1 || !entries[0].fromSpool {
+	if len(entries) != 1 || meta.Pending != 1 || meta.ByProvider["openrouter"] != 1 || !entries[0].fromSpool {
 		t.Fatalf("expected 1 spooled entry, got entries=%d meta=%+v", len(entries), meta)
 	}
 
@@ -304,7 +328,7 @@ func TestSpoolDrainDeduplicationAndStatsSnapshot(t *testing.T) {
 	if err := json.Unmarshal(rawJSON, &decoded); err != nil {
 		t.Fatalf("snapshot unmarshal error: %v", err)
 	}
-	if decoded.SchemaVersion != 1 || decoded.Totals.DeepSeek.Calls != 1 || len(decoded.Recent) != 1 {
+	if decoded.SchemaVersion != 1 || decoded.Totals.OpenRouter.Calls != 1 || len(decoded.Recent) != 1 {
 		t.Fatalf("unexpected snapshot: %+v", decoded)
 	}
 	if decoded.Recent[0].RawTokens != 1100 || decoded.Recent[0].SavedTokens != 900 {
@@ -315,10 +339,10 @@ func TestSpoolDrainDeduplicationAndStatsSnapshot(t *testing.T) {
 func TestCooldownAndRepairCache(t *testing.T) {
 	_, _, repairDir := setupIsolatedFilterEnv(t)
 
-	RecordQuotaCooldown("deepseek", "http_402_insufficient_balance")
-	cd := GetQuotaCooldown("deepseek")
+	RecordQuotaCooldown("openrouter", "http_402_insufficient_balance")
+	cd := GetQuotaCooldown("openrouter")
 	if cd == nil || cd.Reason != "http_402_insufficient_balance" {
-		t.Fatalf("expected active deepseek cooldown, got %+v", cd)
+		t.Fatalf("expected active openrouter cooldown, got %+v", cd)
 	}
 
 	if err := os.MkdirAll(repairDir, 0o700); err != nil {
@@ -333,26 +357,26 @@ func TestCooldownAndRepairCache(t *testing.T) {
 		t.Fatalf("expected unfixable cache to be removed, stat err=%v", err)
 	}
 
-	res, code := ClearCooldownReport("deepseek")
-	if code != 0 || !res.OK || GetQuotaCooldown("deepseek") != nil {
+	res, code := ClearCooldownReport("openrouter")
+	if code != 0 || !res.OK || GetQuotaCooldown("openrouter") != nil {
 		t.Fatalf("expected cooldown cleared, res=%+v code=%d", res, code)
 	}
 }
 
 func TestBackendsAndFallbackWithHTTPTest(t *testing.T) {
 	setupIsolatedFilterEnv(t)
-	t.Setenv("DEEPSEEK_API_KEY", "ds-test-key")
+	t.Setenv("OPENROUTER_API_KEY", "or-test-key")
 	t.Setenv("OPENAI_API_KEY", "oa-test-key")
 
-	var dsCalls, oaCalls atomic.Int32
+	var orCalls, oaCalls atomic.Int32
 	prevTransport := httpTransport
 	httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Host == "deepseek.test" {
-			if r.URL.Path == "/user/balance" {
-				return makeJSONResponse(http.StatusOK, `{"balance_infos":[{"currency":"USD","total_balance":"4.20","topped_up_balance":"4.00","granted_balance":"0.20"}]}`), nil
+		if r.URL.Host == "openrouter.test" {
+			if r.URL.Path == "/api/v1/key" {
+				return makeJSONResponse(http.StatusOK, `{"data":{"limit":10.0,"limit_remaining":4.20,"usage":5.80,"usage_daily":0.15,"is_free_tier":false}}`), nil
 			}
-			dsCalls.Add(1)
-			return makeJSONResponse(http.StatusPaymentRequired, `{"error":{"message":"Insufficient Balance"}}`), nil
+			orCalls.Add(1)
+			return makeJSONResponse(http.StatusPaymentRequired, `{"error":{"message":"Insufficient credits"}}`), nil
 		}
 		if r.URL.Host == "openai.test" {
 			oaCalls.Add(1)
@@ -365,11 +389,11 @@ func TestBackendsAndFallbackWithHTTPTest(t *testing.T) {
 	})
 	t.Cleanup(func() { httpTransport = prevTransport })
 
-	t.Setenv("DEEPSEEK_BASE_URL", "https://deepseek.test")
+	t.Setenv("OPENROUTER_BASE_URL", "https://openrouter.test/api/v1")
 	t.Setenv("OPENAI_BASE_URL", "https://openai.test")
 
-	bal := FetchDeepSeekBalanceDetailed(context.Background(), 3*time.Second)
-	if !bal.OK || bal.Total == nil || *bal.Total != "4.20" {
+	bal := FetchOpenRouterBalanceDetailed(context.Background(), 3*time.Second)
+	if !bal.OK || bal.Mode != "key_limit" || bal.Total == nil || *bal.Total != "4.20" {
 		errText := ""
 		if bal.Error != nil {
 			errText = *bal.Error
@@ -378,24 +402,24 @@ func TestBackendsAndFallbackWithHTTPTest(t *testing.T) {
 	}
 
 	var stderr bytes.Buffer
-	res, reason := InvokeWithFallback(context.Background(), "deepseek", true, "großer text", 50, "run", &stderr)
+	res, reason := InvokeWithFallback(context.Background(), "openrouter", true, "großer text", 50, "run", &stderr)
 	if res == nil || reason != "" {
 		t.Fatalf("expected fallback to succeed, got res=%v reason=%q stderr=%s", res, reason, stderr.String())
 	}
 	if res.Provider != "openai" || res.Content != "Kompakte Zusammenfassung" {
 		t.Fatalf("unexpected fallback result: %+v", res)
 	}
-	if dsCalls.Load() != 1 || oaCalls.Load() != 1 {
-		t.Fatalf("expected 1 ds call and 1 oa call, got ds=%d oa=%d", dsCalls.Load(), oaCalls.Load())
+	if orCalls.Load() != 1 || oaCalls.Load() != 1 {
+		t.Fatalf("expected 1 or call and 1 oa call, got or=%d oa=%d", orCalls.Load(), oaCalls.Load())
 	}
-	if GetQuotaCooldown("deepseek") == nil {
-		t.Fatal("expected deepseek quota cooldown recorded after 402")
+	if GetQuotaCooldown("openrouter") == nil {
+		t.Fatal("expected openrouter quota cooldown recorded after 402")
 	}
 
 	// Put OpenAI in cooldown too -> immediate failure with 0 HTTP calls
 	RecordQuotaCooldown("openai", "insufficient_quota")
 	beforeOA := oaCalls.Load()
-	res2, reason2 := InvokeWithFallback(context.Background(), "deepseek", true, "noch ein text", 50, "run", &stderr)
+	res2, reason2 := InvokeWithFallback(context.Background(), "openrouter", true, "noch ein text", 50, "run", &stderr)
 	if res2 != nil || !strings.Contains(reason2, "Beide Backends im Quota-/Budget-Cooldown") || oaCalls.Load() != beforeOA {
 		t.Fatalf("expected immediate dual-cooldown abort, got res=%v reason=%q", res2, reason2)
 	}
@@ -551,8 +575,8 @@ func TestLogModeFilesAndPTYFailFast(t *testing.T) {
 	// 5. File + -q calls backend cleanly
 	t.Setenv("OPENAI_API_KEY", "oa-test-key")
 	t.Setenv("OPENAI_BASE_URL", "https://openai.test")
-	t.Setenv("DEEPSEEK_API_KEY", "ds-test-key")
-	t.Setenv("DEEPSEEK_BASE_URL", "https://deepseek.test")
+	t.Setenv("OPENROUTER_API_KEY", "or-test-key")
+	t.Setenv("OPENROUTER_BASE_URL", "https://openrouter.test/api/v1")
 	prevTransport := httpTransport
 	var capturedPrompt string
 	httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
@@ -626,18 +650,18 @@ func TestRunModeProgressHeartbeat(t *testing.T) {
 
 func TestPrimaryTimeoutTriggersFallback(t *testing.T) {
 	setupIsolatedFilterEnv(t)
-	t.Setenv("DEEPSEEK_API_KEY", "ds-test-key")
+	t.Setenv("OPENROUTER_API_KEY", "or-test-key")
 	t.Setenv("OPENAI_API_KEY", "oa-test-key")
 	t.Setenv("CTX_FILTER_TIMEOUT_S", "0.15")
 	t.Setenv("CTX_FILTER_HEARTBEAT_S", "0")
-	t.Setenv("DEEPSEEK_BASE_URL", "https://deepseek.test")
+	t.Setenv("OPENROUTER_BASE_URL", "https://openrouter.test/api/v1")
 	t.Setenv("OPENAI_BASE_URL", "https://openai.test")
 
-	var dsCalls, oaCalls atomic.Int32
+	var orCalls, oaCalls atomic.Int32
 	prevTransport := httpTransport
 	httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Host == "deepseek.test" {
-			dsCalls.Add(1)
+		if r.URL.Host == "openrouter.test" {
+			orCalls.Add(1)
 			<-r.Context().Done()
 			return nil, r.Context().Err()
 		}
@@ -654,17 +678,17 @@ func TestPrimaryTimeoutTriggersFallback(t *testing.T) {
 
 	var stderr bytes.Buffer
 	t0 := time.Now()
-	res, reason := InvokeWithFallback(context.Background(), "deepseek", true, "großer input", 40, "run", &stderr)
+	res, reason := InvokeWithFallback(context.Background(), "openrouter", true, "großer input", 40, "run", &stderr)
 	elapsed := time.Since(t0)
 
 	if res == nil || reason != "" {
-		t.Fatalf("expected fallback to succeed after primary timeout, got res=%v reason=%q stderr=%q", res, reason, stderr.String())
+		t.Fatalf("expected fallback to succeed after primary timeout, got res=%v reason=%q stderr=%s", res, reason, stderr.String())
 	}
 	if res.Provider != "openai" || res.Content != "OpenAI Fallback Erfolg" {
 		t.Fatalf("unexpected fallback result: %+v", res)
 	}
-	if dsCalls.Load() != 1 || oaCalls.Load() != 1 || elapsed > 2*time.Second {
-		t.Fatalf("unexpected calls/elapsed: ds=%d oa=%d elapsed=%v", dsCalls.Load(), oaCalls.Load(), elapsed)
+	if orCalls.Load() != 1 || oaCalls.Load() != 1 || elapsed > 2*time.Second {
+		t.Fatalf("unexpected calls/elapsed: or=%d oa=%d elapsed=%v", orCalls.Load(), oaCalls.Load(), elapsed)
 	}
 }
 
@@ -926,9 +950,9 @@ func TestOpenAIFlexServiceTierAndFallback(t *testing.T) {
 func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 	setupIsolatedFilterEnv(t)
 	t.Setenv("OPENAI_API_KEY", "oa-test-key")
-	t.Setenv("DEEPSEEK_API_KEY", "ds-test-key")
+	t.Setenv("OPENROUTER_API_KEY", "or-test-key")
 	t.Setenv("OPENAI_BASE_URL", "https://openai.test")
-	t.Setenv("DEEPSEEK_BASE_URL", "https://deepseek.test")
+	t.Setenv("OPENROUTER_BASE_URL", "https://openrouter.test/api/v1")
 	t.Setenv("CTX_FILTER_HEARTBEAT_S", "0")
 
 	assertCostClose := func(got, want float64) {
@@ -938,15 +962,19 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 		}
 	}
 
-	var oaCalls, dsCalls atomic.Int32
+	var oaCalls, orCalls atomic.Int32
 	var seenServiceTiers []any
 	var oaHandler func(r *http.Request, body map[string]any) (*http.Response, error)
+	var orHandler func(r *http.Request) (*http.Response, error)
 
 	prevTransport := httpTransport
 	httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Host == "deepseek.test" {
-			dsCalls.Add(1)
-			return makeJSONResponse(http.StatusInternalServerError, `{"error":{"message":"should not call deepseek"}}`), nil
+		if r.URL.Host == "openrouter.test" {
+			orCalls.Add(1)
+			if orHandler != nil {
+				return orHandler(r)
+			}
+			return makeJSONResponse(http.StatusInternalServerError, `{"error":{"message":"should not call openrouter"}}`), nil
 		}
 		if r.URL.Host == "openai.test" {
 			oaCalls.Add(1)
@@ -966,7 +994,7 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 
 	resetLog := func() {
 		oaCalls.Store(0)
-		dsCalls.Store(0)
+		orCalls.Store(0)
 		seenServiceTiers = nil
 	}
 
@@ -978,46 +1006,41 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 		}`), nil
 	}
 	var stderr bytes.Buffer
-	// 1a. Default (DefaultBackend="openai", unset CTX_OPENAI_SERVICE_TIER, allowFallback=true) -> Luna Standard primary, 100% cost, 0 deepseek calls
+	// 1a. Default (DefaultBackend="openai", unset CTX_OPENAI_SERVICE_TIER, allowFallback=true) -> Luna Standard primary, 100% cost, 0 openrouter calls
 	resetLog()
 	res, reason := InvokeWithFallback(context.Background(), DefaultBackend, true, "hello", 0, "run", &stderr)
 	if res == nil || reason != "" {
 		t.Fatalf("expected default Luna Standard primary to succeed, got res=%v reason=%q stderr=%s", res, reason, stderr.String())
 	}
-	if oaCalls.Load() != 1 || dsCalls.Load() != 0 || len(seenServiceTiers) != 1 || seenServiceTiers[0] != nil {
-		t.Fatalf("unexpected default calls/tiers: oa=%d ds=%d tiers=%v", oaCalls.Load(), dsCalls.Load(), seenServiceTiers)
+	if oaCalls.Load() != 1 || orCalls.Load() != 0 || len(seenServiceTiers) != 1 || seenServiceTiers[0] != nil {
+		t.Fatalf("unexpected default calls/tiers: oa=%d or=%d tiers=%v", oaCalls.Load(), orCalls.Load(), seenServiceTiers)
 	}
 	if res.Tier != "std/none" {
 		t.Fatalf("expected Tier=std/none, got %q", res.Tier)
 	}
 	assertCostClose(res.CostUSD, 0.132)
 
-	// 1b. Default Luna Standard HTTP 500 -> falls back to DeepSeek (1 oa call + 1 ds call)
-	prevTransportDefault := httpTransport
-	var dsFallbackCalls atomic.Int32
-	httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if r.URL.Host == "openai.test" {
-			oaCalls.Add(1)
-			return makeJSONResponse(http.StatusInternalServerError, `{"error":{"message":"server error"}}`), nil
-		}
-		if r.URL.Host == "deepseek.test" {
-			dsFallbackCalls.Add(1)
-			return makeJSONResponse(http.StatusOK, `{
-				"choices":[{"message":{"content":"DeepSeek Fallback OK"}}],
-				"usage":{"prompt_tokens":100,"completion_tokens":10}
-			}`), nil
-		}
-		return makeJSONResponse(http.StatusNotFound, `{}`), nil
-	})
-	oaCalls.Store(0)
+	// 1b. Default Luna Standard HTTP 500 -> falls back to OpenRouter (1 oa call + 1 or call)
+	resetLog()
+	oaHandler = func(r *http.Request, body map[string]any) (*http.Response, error) {
+		return makeJSONResponse(http.StatusInternalServerError, `{"error":{"message":"server error"}}`), nil
+	}
+	orHandler = func(r *http.Request) (*http.Response, error) {
+		return makeJSONResponse(http.StatusOK, `{
+			"model":"deepseek/deepseek-v4.1-flash-1017",
+			"provider":"DeepInfra",
+			"choices":[{"message":{"content":"OpenRouter Fallback OK"}}],
+			"usage":{"prompt_tokens":100,"completion_tokens":10,"cost":0.00012}
+		}`), nil
+	}
 	stderr.Reset()
 	res, reason = InvokeWithFallback(context.Background(), DefaultBackend, true, "hello", 0, "run", &stderr)
-	httpTransport = prevTransportDefault
-	if res == nil || reason != "" || res.Provider != "deepseek" || oaCalls.Load() != 1 || dsFallbackCalls.Load() != 1 {
-		t.Fatalf("expected OpenAI Standard 500 to fall back to DeepSeek, res=%+v reason=%q oa=%d ds=%d", res, reason, oaCalls.Load(), dsFallbackCalls.Load())
+	if res == nil || reason != "" || res.Provider != "openrouter" || oaCalls.Load() != 1 || orCalls.Load() != 1 {
+		t.Fatalf("expected OpenAI Standard 500 to fall back to OpenRouter, res=%+v reason=%q oa=%d or=%d", res, reason, oaCalls.Load(), orCalls.Load())
 	}
+	orHandler = nil
 
-	// 1c. Explicit backend="flex" (allowFallback=true) -> Flex primary, 50% cost, 0 deepseek calls
+	// 1c. Explicit backend="flex" (allowFallback=true) -> Flex primary, 50% cost, 0 openrouter calls
 	resetLog()
 	stderr.Reset()
 	oaHandler = func(r *http.Request, body map[string]any) (*http.Response, error) {
@@ -1031,8 +1054,8 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 	if res == nil || reason != "" {
 		t.Fatalf("expected flex primary to succeed, got res=%v reason=%q stderr=%s", res, reason, stderr.String())
 	}
-	if oaCalls.Load() != 1 || dsCalls.Load() != 0 || len(seenServiceTiers) != 1 || seenServiceTiers[0] != "flex" {
-		t.Fatalf("unexpected calls/tiers: oa=%d ds=%d tiers=%v", oaCalls.Load(), dsCalls.Load(), seenServiceTiers)
+	if oaCalls.Load() != 1 || orCalls.Load() != 0 || len(seenServiceTiers) != 1 || seenServiceTiers[0] != "flex" {
+		t.Fatalf("unexpected calls/tiers: oa=%d or=%d tiers=%v", oaCalls.Load(), orCalls.Load(), seenServiceTiers)
 	}
 	if res.Tier != "flex/none" {
 		t.Fatalf("expected Tier=flex/none, got %q", res.Tier)
@@ -1056,8 +1079,8 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 	if res == nil || reason != "" {
 		t.Fatalf("expected flex 429 fallback to succeed, got res=%v reason=%q stderr=%s", res, reason, stderr.String())
 	}
-	if oaCalls.Load() != 2 || dsCalls.Load() != 0 || len(seenServiceTiers) != 2 || seenServiceTiers[0] != "flex" || seenServiceTiers[1] != nil {
-		t.Fatalf("expected 2 oa calls [flex, nil], 0 ds calls, got oa=%d ds=%d tiers=%v", oaCalls.Load(), dsCalls.Load(), seenServiceTiers)
+	if oaCalls.Load() != 2 || orCalls.Load() != 0 || len(seenServiceTiers) != 2 || seenServiceTiers[0] != "flex" || seenServiceTiers[1] != nil {
+		t.Fatalf("expected 2 oa calls [flex, nil], 0 or calls, got oa=%d or=%d tiers=%v", oaCalls.Load(), orCalls.Load(), seenServiceTiers)
 	}
 	if !strings.Contains(stderr.String(), "Fallback auf openai (std)") {
 		t.Fatalf("expected stderr to mention 'Fallback auf openai (std)', got %q", stderr.String())
@@ -1067,7 +1090,30 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 	}
 	assertCostClose(res.CostUSD, 0.132)
 
+	// 2b. 3-stage flex fallback: Flex 429 -> Luna Std 500 -> OpenRouter OK
+	resetLog()
+	stderr.Reset()
+	oaHandler = func(r *http.Request, body map[string]any) (*http.Response, error) {
+		if _, has := body["service_tier"]; has {
+			return makeJSONResponse(http.StatusTooManyRequests, `{"error":{"code":"flex_unavailable","message":"Resource unavailable"}}`), nil
+		}
+		return makeJSONResponse(http.StatusInternalServerError, `{"error":{"message":"std 500"}}`), nil
+	}
+	orHandler = func(r *http.Request) (*http.Response, error) {
+		return makeJSONResponse(http.StatusOK, `{
+			"model":"deepseek/deepseek-v4.1-flash-1017",
+			"provider":"DeepSeek",
+			"choices":[{"message":{"content":"3-Stage OpenRouter OK"}}],
+			"usage":{"prompt_tokens":200,"completion_tokens":20,"cost":0.00002}
+		}`), nil
+	}
+	res, reason = InvokeWithFallback(context.Background(), "flex", true, "hello", 0, "run", &stderr)
+	if res == nil || reason != "" || res.Provider != "openrouter" || oaCalls.Load() != 2 || orCalls.Load() != 1 {
+		t.Fatalf("expected 3-stage flex->std->openrouter fallback, res=%+v reason=%q oa=%d or=%d", res, reason, oaCalls.Load(), orCalls.Load())
+	}
+
 	// 3. Flex timeout -> falls back to Luna Standard, 100% cost
+	orHandler = nil
 	t.Setenv("CTX_FILTER_TIMEOUT_S", "0.15")
 	resetLog()
 	stderr.Reset()
@@ -1086,13 +1132,13 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 	if res == nil || reason != "" {
 		t.Fatalf("expected flex timeout fallback to succeed, got res=%v reason=%q stderr=%s", res, reason, stderr.String())
 	}
-	if oaCalls.Load() != 2 || dsCalls.Load() != 0 || res.Tier != "std/none" {
-		t.Fatalf("unexpected timeout fallback result: oa=%d ds=%d res=%+v", oaCalls.Load(), dsCalls.Load(), res)
+	if oaCalls.Load() != 2 || orCalls.Load() != 0 || res.Tier != "std/none" {
+		t.Fatalf("unexpected timeout fallback result: oa=%d or=%d res=%+v", oaCalls.Load(), orCalls.Load(), res)
 	}
 	assertCostClose(res.CostUSD, 0.132)
 	t.Setenv("CTX_FILTER_TIMEOUT_S", "")
 
-	// 4. Flex quota errors (429 insufficient_quota & 402) do NOT retry Luna Standard and record cooldown
+	// 4. Flex quota errors (429 insufficient_quota & 402) skip Luna Standard (only 1 oa call) and fall back to OpenRouter
 	for _, tc := range []struct {
 		name   string
 		status int
@@ -1103,41 +1149,71 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ClearQuotaCooldown("openai")
+			ClearQuotaCooldown("openrouter")
 			resetLog()
 			stderr.Reset()
 			oaHandler = func(r *http.Request, body map[string]any) (*http.Response, error) {
 				return makeJSONResponse(tc.status, tc.body), nil
 			}
-			got, rsn := InvokeWithFallback(context.Background(), "flex", true, "hello", 0, "run", &stderr)
-			if got != nil || rsn == "" {
-				t.Fatalf("%s: expected failure, got res=%v reason=%q", tc.name, got, rsn)
+			orHandler = func(r *http.Request) (*http.Response, error) {
+				return makeJSONResponse(http.StatusOK, `{
+					"model":"deepseek/deepseek-v4.1-flash-1017",
+					"provider":"DeepInfra",
+					"choices":[{"message":{"content":"OpenRouter Saved Quota"}}],
+					"usage":{"prompt_tokens":100,"completion_tokens":10,"cost":0.00001}
+				}`), nil
 			}
-			if oaCalls.Load() != 1 || dsCalls.Load() != 0 {
-				t.Fatalf("%s: expected 1 oa call & 0 ds calls, got oa=%d ds=%d", tc.name, oaCalls.Load(), dsCalls.Load())
+			got, rsn := InvokeWithFallback(context.Background(), "flex", true, "hello", 0, "run", &stderr)
+			if got == nil || rsn != "" || got.Provider != "openrouter" {
+				t.Fatalf("%s: expected flex quota to skip std and succeed via openrouter, got res=%v reason=%q", tc.name, got, rsn)
+			}
+			if oaCalls.Load() != 1 || orCalls.Load() != 1 {
+				t.Fatalf("%s: expected 1 oa call (skipped std) & 1 or call, got oa=%d or=%d", tc.name, oaCalls.Load(), orCalls.Load())
 			}
 			if GetQuotaCooldown("openai") == nil {
 				t.Fatalf("%s: expected openai cooldown recorded", tc.name)
 			}
-			// Subsequent call aborts with 0 HTTP calls
-			beforeOA := oaCalls.Load()
+			// If OpenRouter is also cooled down, subsequent call aborts with 0 HTTP calls
+			RecordQuotaCooldown("openrouter", "http_402")
+			beforeOA, beforeOR := oaCalls.Load(), orCalls.Load()
 			got2, rsn2 := InvokeWithFallback(context.Background(), "flex", true, "hello", 0, "run", &stderr)
-			if got2 != nil || !strings.Contains(rsn2, "Quota-/Budget-Cooldown") || oaCalls.Load() != beforeOA {
-				t.Fatalf("%s: expected cooldown abort with 0 HTTP calls, got res=%v reason=%q oa=%d", tc.name, got2, rsn2, oaCalls.Load())
+			if got2 != nil || !strings.Contains(rsn2, "Quota-/Budget-Cooldown") || oaCalls.Load() != beforeOA || orCalls.Load() != beforeOR {
+				t.Fatalf("%s: expected dual cooldown abort with 0 HTTP calls, got res=%v reason=%q oa=%d or=%d", tc.name, got2, rsn2, oaCalls.Load(), orCalls.Load())
 			}
 		})
 	}
 	ClearQuotaCooldown("openai")
+	ClearQuotaCooldown("openrouter")
+	orHandler = nil
 
-	// 5. Flex HTTP 401 does NOT retry Luna Standard
+	// 5. Flex HTTP 401 does NOT retry Luna Standard (skips std; fails in 1 oa call if openrouter disabled)
+	t.Setenv("OPENROUTER_API_KEY", "")
 	resetLog()
 	stderr.Reset()
 	oaHandler = func(r *http.Request, body map[string]any) (*http.Response, error) {
 		return makeJSONResponse(http.StatusUnauthorized, `{"error":{"message":"Invalid API key"}}`), nil
 	}
-	res, reason = InvokeWithFallback(context.Background(), "flex", true, "hello", 0, "run", &stderr)
-	if res != nil || reason == "" || oaCalls.Load() != 1 || dsCalls.Load() != 0 {
-		t.Fatalf("expected 401 to fail in 1 oa call without std/ds retry, res=%v reason=%q oa=%d ds=%d", res, reason, oaCalls.Load(), dsCalls.Load())
+	res, reason = InvokeWithFallback(context.Background(), "flex", false, "hello", 0, "run", &stderr)
+	if res != nil || reason == "" || oaCalls.Load() != 1 || orCalls.Load() != 0 {
+		t.Fatalf("expected 401 with --no-fallback to fail in 1 oa call, res=%v reason=%q oa=%d or=%d", res, reason, oaCalls.Load(), orCalls.Load())
 	}
+	// With fallback enabled, 401 skips std (1 oa call) and tries openrouter
+	t.Setenv("OPENROUTER_API_KEY", "or-test-key")
+	resetLog()
+	stderr.Reset()
+	orHandler = func(r *http.Request) (*http.Response, error) {
+		return makeJSONResponse(http.StatusOK, `{
+			"model":"deepseek/deepseek-v4.1-flash-1017",
+			"provider":"DeepInfra",
+			"choices":[{"message":{"content":"OR on 401"}}],
+			"usage":{"prompt_tokens":100,"completion_tokens":10,"cost":0.00001}
+		}`), nil
+	}
+	res, reason = InvokeWithFallback(context.Background(), "flex", true, "hello", 0, "run", &stderr)
+	if res == nil || reason != "" || oaCalls.Load() != 1 || orCalls.Load() != 1 {
+		t.Fatalf("expected 401 with fallback to skip std and hit openrouter, res=%+v reason=%q oa=%d or=%d", res, reason, oaCalls.Load(), orCalls.Load())
+	}
+	orHandler = nil
 
 	// 6. allowFallback=false (--no-fallback) prevents Flex->Luna Standard fallback
 	resetLog()
@@ -1146,8 +1222,8 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 		return makeJSONResponse(http.StatusTooManyRequests, `{"error":{"code":"flex_unavailable","message":"Resource unavailable"}}`), nil
 	}
 	res, reason = InvokeWithFallback(context.Background(), "flex", false, "hello", 0, "run", &stderr)
-	if res != nil || reason == "" || oaCalls.Load() != 1 || dsCalls.Load() != 0 {
-		t.Fatalf("expected --no-fallback to skip std retry, res=%v reason=%q oa=%d ds=%d", res, reason, oaCalls.Load(), dsCalls.Load())
+	if res != nil || reason == "" || oaCalls.Load() != 1 || orCalls.Load() != 0 {
+		t.Fatalf("expected --no-fallback to skip std & openrouter retry, res=%v reason=%q oa=%d or=%d", res, reason, oaCalls.Load(), orCalls.Load())
 	}
 
 	// 7. backend="luna" with allowFallback=false omits service_tier, returns Tier="std/none", 100% cost
@@ -1163,8 +1239,8 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 	if res == nil || reason != "" {
 		t.Fatalf("expected luna direct to succeed, got res=%v reason=%q", res, reason)
 	}
-	if oaCalls.Load() != 1 || dsCalls.Load() != 0 || len(seenServiceTiers) != 1 || seenServiceTiers[0] != nil {
-		t.Fatalf("expected 1 oa call with service_tier omitted, got oa=%d ds=%d tiers=%v", oaCalls.Load(), dsCalls.Load(), seenServiceTiers)
+	if oaCalls.Load() != 1 || orCalls.Load() != 0 || len(seenServiceTiers) != 1 || seenServiceTiers[0] != nil {
+		t.Fatalf("expected 1 oa call with service_tier omitted, got oa=%d or=%d tiers=%v", oaCalls.Load(), orCalls.Load(), seenServiceTiers)
 	}
 	if res.Tier != "std/none" {
 		t.Fatalf("expected Tier=std/none, got %q", res.Tier)
@@ -2076,28 +2152,42 @@ func TestAuditFixesRegressionSuite(t *testing.T) {
 	if !appendPrimaryStats("openai", negEntry) || !appendPrimaryStats("local", cacheEntry) {
 		t.Fatal("failed to seed primary stats")
 	}
-	rendered := RenderStats(true, &data.Balance{OK: true, Currency: "CNY", Total: strPtr("50.00")}, true)
+	rendered := RenderStats(true, &data.Balance{OK: true, Mode: "credits", Currency: "USD", Total: strPtr("50.00"), Limit: strPtr("60.00"), Usage: strPtr("10.00")}, true)
 	if !strings.Contains(rendered, "cache-hit: 1") {
 		t.Fatalf("expected cache-hit: 1 in RenderStats, got:\n%s", rendered)
 	}
-	if strings.Contains(rendered, "$50.00 CNY") || !strings.Contains(rendered, "50.00 CNY") {
-		t.Fatalf("expected non-USD balance without $, got:\n%s", rendered)
+	if !strings.Contains(rendered, "$50.00 USD") || !strings.Contains(rendered, "Credits:") {
+		t.Fatalf("expected OpenRouter credits balance in RenderStats, got:\n%s", rendered)
 	}
 	if !strings.Contains(rendered, "\033[1;31m") && !strings.Contains(rendered, "\033[31m") {
 		t.Fatalf("expected red ANSI color for negative Net5x in RenderStats")
 	}
 
-	// 6. FetchDeepSeekBalanceDetailed prefers USD entry
+	// 6. FetchOpenRouterBalanceDetailed handles key_limit, key_usage, and management credits
 	prevTransport := httpTransport
 	httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		return makeJSONResponse(200, `{"balance_infos":[{"currency":"CNY","total_balance":"100.00"},{"currency":"USD","total_balance":"12.34","topped_up_balance":"12.34","granted_balance":"0.00"}]}`), nil
+		switch r.URL.Path {
+		case "/api/v1/key":
+			return makeJSONResponse(200, `{"data":{"limit":25.0,"limit_remaining":12.34,"usage":12.66,"usage_daily":0.05,"is_free_tier":false}}`), nil
+		case "/api/v1/credits":
+			return makeJSONResponse(200, `{"data":{"total_credits":50.0,"total_usage":14.25}}`), nil
+		default:
+			return makeJSONResponse(404, `{}`), nil
+		}
 	})
 	t.Cleanup(func() { httpTransport = prevTransport })
-	t.Setenv("DEEPSEEK_API_KEY", "ds-test-key")
-	bal := FetchDeepSeekBalanceDetailed(context.Background(), 2*time.Second)
-	if !bal.OK || bal.Currency != "USD" || bal.Total == nil || *bal.Total != "12.34" {
-		t.Fatalf("expected FetchDeepSeekBalanceDetailed to prefer USD entry, got %+v", bal)
+	t.Setenv("OPENROUTER_BASE_URL", "https://openrouter.test/api/v1")
+	t.Setenv("OPENROUTER_API_KEY", "or-test-key")
+	bal := FetchOpenRouterBalanceDetailed(context.Background(), 2*time.Second)
+	if !bal.OK || bal.Mode != "key_limit" || bal.Total == nil || *bal.Total != "12.34" {
+		t.Fatalf("expected FetchOpenRouterBalanceDetailed key_limit 12.34, got %+v", bal)
 	}
+	t.Setenv("OPENROUTER_MANAGEMENT_KEY", "or-mgmt-key")
+	balMgmt := FetchOpenRouterBalanceDetailed(context.Background(), 2*time.Second)
+	if !balMgmt.OK || balMgmt.Mode != "credits" || balMgmt.Total == nil || *balMgmt.Total != "35.75" {
+		t.Fatalf("expected FetchOpenRouterBalanceDetailed credits 35.75, got %+v", balMgmt)
+	}
+	t.Setenv("OPENROUTER_MANAGEMENT_KEY", "")
 
 	// 7. BuildAgentUsageAudit counts PTY stdin failure event
 	tRoot := TranscriptsDir()
@@ -2293,5 +2383,240 @@ func TestDetectUnwrappedHeavyGitShowMetadata(t *testing.T) {
 		if got := detectUnwrappedHeavyPattern(cmd); got != "git show" {
 			t.Fatalf("expected patch/file %q to match \"git show\", got %q", cmd, got)
 		}
+	}
+}
+
+func TestOpenRouterBackendRoutingReasoningCostAndBalance(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	t.Setenv("OPENROUTER_API_KEY", "or-test-key")
+	t.Setenv("OPENROUTER_BASE_URL", "https://openrouter.test/api/v1")
+	t.Setenv("CTX_FILTER_HEARTBEAT_S", "0")
+
+	var calls atomic.Int32
+	var seenHeaders []http.Header
+	var seenBodies []map[string]any
+	var handler func(r *http.Request, body map[string]any) (*http.Response, error)
+
+	prevTransport := httpTransport
+	httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		calls.Add(1)
+		seenHeaders = append(seenHeaders, r.Header.Clone())
+		var body map[string]any
+		if r.Body != nil {
+			raw, _ := io.ReadAll(r.Body)
+			if len(raw) > 0 {
+				_ = json.Unmarshal(raw, &body)
+			}
+		}
+		seenBodies = append(seenBodies, body)
+		return handler(r, body)
+	})
+	t.Cleanup(func() { httpTransport = prevTransport })
+
+	reset := func() {
+		calls.Store(0)
+		seenHeaders = nil
+		seenBodies = nil
+	}
+
+	// 1. Default model sends reasoning.effort="none" on run, omits provider, captures exact usage.cost & upstream provider
+	handler = func(r *http.Request, body map[string]any) (*http.Response, error) {
+		return makeJSONResponse(http.StatusOK, `{
+			"model":"deepseek/deepseek-v4.1-flash-1017",
+			"provider":"DeepInfra",
+			"choices":[{"message":{"content":"OR Run OK"}}],
+			"usage":{
+				"prompt_tokens":1000,
+				"completion_tokens":100,
+				"cost":0.000123,
+				"prompt_tokens_details":{"cached_tokens":400},
+				"completion_tokens_details":{"reasoning_tokens":10}
+			}
+		}`), nil
+	}
+	res, err := CallOpenRouter(context.Background(), "hello log", 20, "run")
+	if err != nil {
+		t.Fatalf("CallOpenRouter run failed: %v", err)
+	}
+	if res.Provider != "openrouter" || res.Backend != "deepseek/deepseek-v4.1-flash-1017" || res.Tier != "DeepInfra/none" {
+		t.Fatalf("unexpected CallResult metadata: %+v", res)
+	}
+	if math.Abs(res.CostUSD-0.000123) > 1e-12 || res.CacheHitTokens != 400 || res.ReasoningTokens != 10 {
+		t.Fatalf("unexpected cost/tokens: %+v", res)
+	}
+	if seenHeaders[0].Get("HTTP-Referer") != OpenRouterHTTPReferer || seenHeaders[0].Get("X-Title") != OpenRouterAppTitle {
+		t.Fatalf("missing OpenRouter attribution headers: %+v", seenHeaders[0])
+	}
+	if _, hasProv := seenBodies[0]["provider"]; hasProv {
+		t.Fatalf("expected provider object omitted by default, got %+v", seenBodies[0]["provider"])
+	}
+	rObj, _ := seenBodies[0]["reasoning"].(map[string]any)
+	if rObj == nil || rObj["effort"] != "none" {
+		t.Fatalf("expected reasoning.effort=none on run, got %+v", seenBodies[0]["reasoning"])
+	}
+
+	// 2. hygiene mode sends reasoning.effort="low", and :free / zero cost + cost_details fallback works
+	reset()
+	handler = func(r *http.Request, body map[string]any) (*http.Response, error) {
+		return makeJSONResponse(http.StatusOK, `{
+			"model":"qwen/qwen3-coder:free",
+			"provider":"Qwen",
+			"choices":[{"message":{"content":"CLEAN"}}],
+			"usage":{"prompt_tokens":500,"completion_tokens":5,"cost":0}
+		}`), nil
+	}
+	t.Setenv("CTX_OPENROUTER_MODEL", "qwen/qwen3-coder:free")
+	res, err = CallOpenRouter(context.Background(), "diff text", 10, "hygiene")
+	if err != nil {
+		t.Fatalf("CallOpenRouter hygiene failed: %v", err)
+	}
+	if res.CostUSD != 0 || res.Tier != "Qwen/low" {
+		t.Fatalf("expected zero cost and Tier=Qwen/low, got %+v", res)
+	}
+	rObj, _ = seenBodies[0]["reasoning"].(map[string]any)
+	if rObj == nil || rObj["effort"] != "low" {
+		t.Fatalf("expected reasoning.effort=low on hygiene, got %+v", seenBodies[0]["reasoning"])
+	}
+
+	// 3. Auto-retry once without reasoning on HTTP 400 mentioning reasoning (when CTX_OPENROUTER_REASONING unset)
+	reset()
+	handler = func(r *http.Request, body map[string]any) (*http.Response, error) {
+		if _, hasR := body["reasoning"]; hasR {
+			return makeJSONResponse(http.StatusBadRequest, `{"error":{"message":"Reasoning is mandatory and effort 'none' is not supported"}}`), nil
+		}
+		return makeJSONResponse(http.StatusOK, `{
+			"model":"deepseek/deepseek-r1",
+			"provider":"Fireworks",
+			"choices":[{"message":{"content":"Retry OK"}}],
+			"usage":{"prompt_tokens":100,"completion_tokens":10,"cost_details":{"upstream_inference_cost":0.00045}}
+		}`), nil
+	}
+	res, err = CallOpenRouter(context.Background(), "log", 0, "run")
+	if err != nil || calls.Load() != 2 || res.Tier != "Fireworks" || math.Abs(res.CostUSD-0.00045) > 1e-12 {
+		t.Fatalf("expected 1x auto-retry without reasoning and cost_details fallback, err=%v calls=%d res=%+v", err, calls.Load(), res)
+	}
+
+	// 4. Explicit CTX_OPENROUTER_REASONING=off omits reasoning from first call; explicit value does NOT auto-retry
+	t.Setenv("CTX_OPENROUTER_REASONING", "off")
+	reset()
+	handler = func(r *http.Request, body map[string]any) (*http.Response, error) {
+		return makeJSONResponse(http.StatusOK, `{"choices":[{"message":{"content":"No Reasoning"}}],"usage":{"prompt_tokens":50,"completion_tokens":5,"cost":0.00001}}`), nil
+	}
+	res, err = CallOpenRouter(context.Background(), "log", 0, "run")
+	if err != nil || calls.Load() != 1 {
+		t.Fatalf("expected single call when CTX_OPENROUTER_REASONING=off, err=%v calls=%d", err, calls.Load())
+	}
+	if _, hasR := seenBodies[0]["reasoning"]; hasR {
+		t.Fatalf("expected reasoning omitted when CTX_OPENROUTER_REASONING=off, got %+v", seenBodies[0]["reasoning"])
+	}
+
+	// 5. Provider routing env vars populate `provider` JSON object and affect cache key
+	t.Setenv("CTX_OPENROUTER_ZDR", "1")
+	t.Setenv("CTX_OPENROUTER_DATA_COLLECTION", "deny")
+	t.Setenv("CTX_OPENROUTER_PROVIDER_SORT", "price")
+	t.Setenv("CTX_OPENROUTER_PROVIDER_ORDER", "DeepInfra, Fireworks")
+	t.Setenv("CTX_OPENROUTER_PROVIDER_ONLY", "DeepInfra")
+	reset()
+	res, err = CallOpenRouter(context.Background(), "log", 0, "run")
+	if err != nil {
+		t.Fatalf("CallOpenRouter with routing env vars failed: %v", err)
+	}
+	provObj, _ := seenBodies[0]["provider"].(map[string]any)
+	if provObj == nil || provObj["zdr"] != true || provObj["data_collection"] != "deny" || provObj["sort"] != "price" {
+		t.Fatalf("unexpected provider routing object: %+v", provObj)
+	}
+	tag1 := OpenRouterRoutingCacheTag()
+	t.Setenv("CTX_OPENROUTER_PROVIDER_SORT", "latency")
+	tag2 := OpenRouterRoutingCacheTag()
+	if tag1 == "" || tag1 == tag2 {
+		t.Fatalf("expected routing cache tag to reflect sort change: tag1=%q tag2=%q", tag1, tag2)
+	}
+
+	// 6. Unlimited key (/api/v1/key with limit_remaining=null) returns OK:true Mode="key_usage"
+	reset()
+	handler = func(r *http.Request, body map[string]any) (*http.Response, error) {
+		return makeJSONResponse(http.StatusOK, `{"data":{"limit":null,"limit_remaining":null,"usage":2.5,"usage_daily":0.07,"is_free_tier":false}}`), nil
+	}
+	bal := FetchOpenRouterBalanceDetailed(context.Background(), 2*time.Second)
+	if !bal.OK || bal.Mode != "key_usage" || bal.Total != nil || bal.UsageDaily == nil || *bal.UsageDaily != "0.0700" {
+		t.Fatalf("expected key_usage balance with OK=true and Total=nil, got %+v", bal)
+	}
+
+	// 7. 429 "Requires more credits" triggers openrouter cooldown
+	t.Setenv("OPENAI_API_KEY", "")
+	ClearQuotaCooldown("openrouter")
+	handler = func(r *http.Request, body map[string]any) (*http.Response, error) {
+		return makeJSONResponse(http.StatusTooManyRequests, `{"error":{"message":"Requires more credits. You can only afford 10 tokens."}}`), nil
+	}
+	var stderr bytes.Buffer
+	gotRes, rsn := InvokeWithFallback(context.Background(), "openrouter", false, "hello", 0, "run", &stderr)
+	if gotRes != nil || rsn == "" || GetQuotaCooldown("openrouter") == nil {
+		t.Fatalf("expected openrouter 429 credit marker to trigger cooldown, res=%v rsn=%q cd=%v", gotRes, rsn, GetQuotaCooldown("openrouter"))
+	}
+}
+
+func TestLegacyDeepSeekStatsCompatibilityAndReset(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+
+	// ClassifyProvider must keep OpenRouter models (even deepseek/* or openai/*) under "openrouter",
+	// while classifying legacy deepseek.jsonl entries as "deepseek".
+	if p := ClassifyProvider(RawEntry{Backend: "deepseek/deepseek-v4.1-flash-1017"}, "openrouter"); p != "openrouter" {
+		t.Fatalf("expected deepseek/* from openrouter classified as openrouter, got %q", p)
+	}
+	if p := ClassifyProvider(RawEntry{Backend: "openai/gpt-5-mini"}, ""); p != "openrouter" {
+		t.Fatalf("expected slash model classified as openrouter, got %q", p)
+	}
+	if p := ClassifyProvider(RawEntry{Backend: "deepseek-flash"}, "deepseek"); p != "deepseek" {
+		t.Fatalf("expected legacy deepseek-flash classified as deepseek, got %q", p)
+	}
+
+	today := time.Now().Format("2006-01-02")
+	nowTS := time.Now().Format(time.RFC3339)
+	legacyTier := "Off-Peak"
+	if !appendPrimaryStats("deepseek", RawEntry{
+		TS: nowTS, Date: today, CWD: "/tmp/legacy-ws", Mode: "run",
+		Backend: "deepseek-flash", Tier: &legacyTier, ElapsedS: 1.5,
+		RawTokens: 2000, FilteredTokens: 200, CostUSD: 0.002,
+	}) {
+		t.Fatal("failed to seed legacy deepseek stats")
+	}
+	orTier := "DeepInfra/none"
+	if !appendPrimaryStats("openrouter", RawEntry{
+		TS: nowTS, Date: today, CWD: "/tmp/or-ws", Mode: "diff",
+		Backend: "deepseek/deepseek-v4.1-flash-1017", Tier: &orTier, ElapsedS: 1.0,
+		RawTokens: 3000, FilteredTokens: 300, CostUSD: 0.001,
+	}) {
+		t.Fatal("failed to seed openrouter stats")
+	}
+
+	snap := BuildStatsSnapshot(context.Background(), false, true, 50)
+	if snap.Totals.All.Calls != 2 || snap.Totals.OpenRouter.Calls != 1 || snap.Totals.DeepSeek.Calls != 1 {
+		t.Fatalf("expected legacy deepseek counted in All and DeepSeek alongside OpenRouter, got %+v", snap.Totals)
+	}
+	if len(snap.Recent) != 2 {
+		t.Fatalf("expected both entries in Recent, got %d", len(snap.Recent))
+	}
+
+	rep := BuildAuditReport(7)
+	if rep.WindowTotal.Calls != 2 || rep.WindowTotal.CloudCalls != 2 || rep.WindowTotal.OpenRouterCalls != 1 || rep.WindowTotal.DeepSeekCalls != 1 {
+		t.Fatalf("expected audit to count both openrouter and legacy deepseek cloud calls, got %+v", rep.WindowTotal)
+	}
+
+	rendered := RenderStats(false, nil, true)
+	if strings.Contains(rendered, "deepseek (flash)") {
+		t.Fatalf("did not expect separate deepseek overview row in RenderStats, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "openrouter (") || !strings.Contains(rendered, "GESAMT") {
+		t.Fatalf("expected openrouter and GESAMT rows in RenderStats, got:\n%s", rendered)
+	}
+
+	// ResetStats("deepseek") cleans up legacy deepseek.jsonl
+	var out, errBuf bytes.Buffer
+	code := ResetStats("deepseek", &out, &errBuf)
+	if code != 0 || !strings.Contains(out.String(), "DeepSeek-Statistik zurückgesetzt") {
+		t.Fatalf("expected ResetStats(deepseek) to clean legacy file, code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	if _, err := os.Stat(StatsPathFor("deepseek")); !os.IsNotExist(err) {
+		t.Fatalf("expected legacy deepseek.jsonl removed, stat err=%v", err)
 	}
 }

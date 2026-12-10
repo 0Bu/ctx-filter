@@ -8,7 +8,7 @@ If `ctx` is not on your `PATH`, replace `ctx` with its installed path (for examp
 ## Context Pre-Filter (`ctx`) Rules
 
 Use `ctx` as the standard pre-filter to keep large logs, diffs, and file contents out of the agent context window.
-Default backend is OpenAI (`gpt-6-luna` standard tier) with automatic fallback to DeepSeek (`deepseek-flash`). Identical `run`, `read`, `diff`, `hygiene`, `log`, and `commit` calls are cached locally for 20 minutes via SHA-256 (`CTX_FILTER_CACHE=0` bypasses the cache).
+Default backend is OpenAI (`gpt-6-luna` standard tier) with automatic fallback to OpenRouter (`deepseek/deepseek-v4.1-flash-1017`). Identical `run`, `read`, `diff`, `hygiene`, `log`, and `commit` calls are cached locally for 20 minutes via SHA-256 (`CTX_FILTER_CACHE=0` bypasses the cache).
 
 ### 1. Commands & Logs (`run`, `log`, `tee`)
 - Wrap verbose build, test, linter, analysis, and CI-log commands with `ctx run <cmd...>`:
@@ -32,8 +32,8 @@ Default backend is OpenAI (`gpt-6-luna` standard tier) with automatic fallback t
 
 ### 4. Backend Selection
 - Omit redundant `--backend openai` / `--backend luna` flags in normal operation (already the default).
-- Pass `--backend flex` for non-critical background or batch tasks (`hygiene`, `read`, batch checks) where 3–20s latency is acceptable (50% cheaper Flex tier with automatic 1× fallback to standard Luna).
-- Use `--backend deepseek` only when explicitly targeting DeepSeek as primary; omit `--no-fallback` unless fallback must be prevented.
+- Pass `--backend flex` for non-critical background or batch tasks (`hygiene`, `read`, batch checks) where 3–20s latency is acceptable (50% cheaper Flex tier with 3-stage fallback: Flex → standard Luna → OpenRouter).
+- Use `--backend openrouter` (`--backend or`) when explicitly targeting OpenRouter as primary; omit `--no-fallback` unless fallback must be prevented.
 
 ### 5. Exceptions & Security Guardrails
 - Never wrap `ctx` inside itself.

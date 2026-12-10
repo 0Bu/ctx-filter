@@ -78,57 +78,57 @@ func (m *mockClient) ClearRepairCache(_ context.Context) (data.ClearCacheResult,
 
 func sampleSnapshot() data.Snapshot {
 	tot := "20.18"
-	top := "20.18"
-	gr := "0.00"
+	lim := "25.00"
+	usg := "4.82"
+	day := "0.14"
 	ft := "16:00:00"
 	return data.Snapshot{
 		SchemaVersion:   1,
 		GeneratedLocal:  "16:00:00",
 		Date:            "2026-11-25",
-		DefaultBackend:  "deepseek",
+		DefaultBackend:  "openrouter",
 		FallbackEnabled: true,
 		Badges: data.Badges{
-			OpenAI:        "FLAT",
-			DeepSeekPeak:  false,
-			DeepSeekLabel: "OFF-PEAK (50%)",
-			Local:         "0-API",
+			OpenAI:     "FLAT",
+			OpenRouter: "deepseek-v4.1-flash-1017",
+			Local:      "0-API",
 		},
 		Totals: data.TotalsSection{
-			All:      data.Aggregate{Calls: 14, RawSum: 105104444, FilteredSum: 6255627, SavedDirect: 98848817, PctDirect: 94.05, CostSum: 16.7839, Net5x: 1465.9483},
-			DeepSeek: data.Aggregate{Calls: 8, RawSum: 83540615, FilteredSum: 3242589, SavedDirect: 80298026, PctDirect: 96.12, CostSum: 15.8522, Net5x: 1188.6181},
-			OpenAI:   data.Aggregate{Calls: 4, RawSum: 9943047, FilteredSum: 117106, SavedDirect: 9825941, PctDirect: 98.82, CostSum: 0.9317, Net5x: 146.4574},
-			Local:    data.Aggregate{Calls: 2, RawSum: 11620782, FilteredSum: 2895932, SavedDirect: 8724850, PctDirect: 75.08, Net5x: 130.8727},
+			All:        data.Aggregate{Calls: 14, RawSum: 105104444, FilteredSum: 6255627, SavedDirect: 98848817, PctDirect: 94.05, CostSum: 16.7839, Net5x: 1465.9483},
+			OpenRouter: data.Aggregate{Calls: 8, RawSum: 83540615, FilteredSum: 3242589, SavedDirect: 80298026, PctDirect: 96.12, CostSum: 15.8522, Net5x: 1188.6181},
+			OpenAI:     data.Aggregate{Calls: 4, RawSum: 9943047, FilteredSum: 117106, SavedDirect: 9825941, PctDirect: 98.82, CostSum: 0.9317, Net5x: 146.4574},
+			Local:      data.Aggregate{Calls: 2, RawSum: 11620782, FilteredSum: 2895932, SavedDirect: 8724850, PctDirect: 75.08, Net5x: 130.8727},
 		},
 		Today: data.TodaySection{
-			Date:     "2026-11-25",
-			All:      data.Aggregate{Calls: 4, RawSum: 15000, FilteredSum: 1500, PrestripSum: 300, SavedDirect: 13500, PctDirect: 90.0, CostSum: 0.012, Net5x: 0.1905},
-			DeepSeek: data.Aggregate{Calls: 2},
-			OpenAI:   data.Aggregate{Calls: 1},
-			Local:    data.Aggregate{Calls: 1},
+			Date:       "2026-11-25",
+			All:        data.Aggregate{Calls: 4, RawSum: 15000, FilteredSum: 1500, PrestripSum: 300, SavedDirect: 13500, PctDirect: 90.0, CostSum: 0.012, Net5x: 0.1905},
+			OpenRouter: data.Aggregate{Calls: 2},
+			OpenAI:     data.Aggregate{Calls: 1},
+			Local:      data.Aggregate{Calls: 1},
 		},
 		Last7d: data.TotalsSection{
-			All:      data.Aggregate{Calls: 10, RawSum: 500000, FilteredSum: 25000, SavedDirect: 475000, PctDirect: 95.0, CostSum: 0.42, Net5x: 6.705},
-			DeepSeek: data.Aggregate{Calls: 5, RawSum: 300000, FilteredSum: 15000, SavedDirect: 285000, PctDirect: 95.0, CostSum: 0.30, Net5x: 3.975},
-			OpenAI:   data.Aggregate{Calls: 3, RawSum: 180000, FilteredSum: 8000, SavedDirect: 172000, PctDirect: 95.6, CostSum: 0.12, Net5x: 2.46},
-			Local:    data.Aggregate{Calls: 2, RawSum: 20000, FilteredSum: 2000, SavedDirect: 18000, PctDirect: 90.0, Net5x: 0.27},
+			All:        data.Aggregate{Calls: 10, RawSum: 500000, FilteredSum: 25000, SavedDirect: 475000, PctDirect: 95.0, CostSum: 0.42, Net5x: 6.705},
+			OpenRouter: data.Aggregate{Calls: 5, RawSum: 300000, FilteredSum: 15000, SavedDirect: 285000, PctDirect: 95.0, CostSum: 0.30, Net5x: 3.975},
+			OpenAI:     data.Aggregate{Calls: 3, RawSum: 180000, FilteredSum: 8000, SavedDirect: 172000, PctDirect: 95.6, CostSum: 0.12, Net5x: 2.46},
+			Local:      data.Aggregate{Calls: 2, RawSum: 20000, FilteredSum: 2000, SavedDirect: 18000, PctDirect: 90.0, Net5x: 0.27},
 		},
 		LocalBreakdown: data.LocalBreakdown{Map: 2, PassStrip: 1, PassDirect: 1, CacheHit: 3, PrestripTotalTokens: 3000, PrestripTodayTokens: 300},
 		Providers: data.Providers{
 			OpenAI: data.ProviderStatus{KeyOK: true},
-			DeepSeek: data.ProviderStatus{
+			OpenRouter: data.ProviderStatus{
 				KeyOK: true,
 				Cooldown: &data.Cooldown{
-					Provider:       "deepseek",
+					Provider:       "openrouter",
 					RemainingS:     900,
 					RemainingLabel: "15m",
 					Reason:         "http_402",
 				},
-				Balance: &data.Balance{OK: true, Currency: "USD", Total: &tot, ToppedUp: &top, Granted: &gr, FetchedAt: &ft},
+				Balance: &data.Balance{OK: true, Mode: "key_limit", Currency: "USD", Total: &tot, Limit: &lim, Usage: &usg, UsageDaily: &day, FetchedAt: &ft},
 			},
 		},
-		Spool: data.SpoolInfo{Pending: 1, ByProvider: map[string]int{"deepseek": 1}},
+		Spool: data.SpoolInfo{Pending: 1, ByProvider: map[string]int{"openrouter": 1}},
 		Modes: []data.ModeStat{
-			{Mode: "run", Total: 3, DeepSeek: 2, Local: 1},
+			{Mode: "run", Total: 3, OpenRouter: 2, Local: 1},
 			{Mode: "diff", Total: 1, OpenAI: 1},
 		},
 		Workspaces: []data.WorkspaceStat{
@@ -136,9 +136,9 @@ func sampleSnapshot() data.Snapshot {
 			{Name: "beta-repo", Calls: 2, TodayCalls: 0, SavedDirect: 4500, PctDirect: 91.8, CostSum: 0.002, Net5x: 0.0655},
 		},
 		Recent: []data.CallEntry{
-			{TS: "2026-11-25T16:00:00+01:00", TSShort: "11-25 16:00:00", Provider: "deepseek", Backend: "deepseek-flash", Mode: "run", CmdSlug: "go_test", CWD: "/tmp/alpha-repo", Workspace: "alpha-repo", RawTokens: 7000, FilteredTokens: 600, SavedTokens: 6400, SavedPct: 91.4, PrestripSavedTokens: 400, PromptTokens: 6000, CompletionTokens: 600, ElapsedS: 2.1, Tier: "Off-Peak", CostUSD: 0.006, FromSpool: true},
+			{TS: "2026-11-25T16:00:00+01:00", TSShort: "11-25 16:00:00", Provider: "openrouter", Backend: "deepseek/deepseek-v4.1-flash-1017", Mode: "run", CmdSlug: "go_test", CWD: "/tmp/alpha-repo", Workspace: "alpha-repo", RawTokens: 7000, FilteredTokens: 600, SavedTokens: 6400, SavedPct: 91.4, PrestripSavedTokens: 400, PromptTokens: 6000, CompletionTokens: 600, ElapsedS: 2.1, Tier: "DeepInfra/none", CostUSD: 0.006, FromSpool: true},
 			{TS: "2026-11-25T15:55:00+01:00", TSShort: "11-25 15:55:00", Provider: "openai", Backend: "gpt-6-luna", Mode: "diff", CWD: "/tmp/beta-repo", Workspace: "beta-repo", RawTokens: 4900, FilteredTokens: 400, SavedTokens: 4500, SavedPct: 91.8, PromptTokens: 4500, CompletionTokens: 400, ElapsedS: 1.4, Tier: "none", CostUSD: 0.002},
-			{TS: "2026-11-25T15:50:00+01:00", TSShort: "11-25 15:50:00", Provider: "deepseek", Backend: "deepseek-flash", Mode: "run", CmdSlug: "pytest", CWD: "/tmp/alpha-repo", Workspace: "alpha-repo", RawTokens: 3000, FilteredTokens: 400, SavedTokens: 2600, SavedPct: 86.7, ElapsedS: 1.8, Tier: "Off-Peak", CostUSD: 0.004},
+			{TS: "2026-11-25T15:50:00+01:00", TSShort: "11-25 15:50:00", Provider: "openrouter", Backend: "deepseek/deepseek-v4.1-flash-1017", Mode: "run", CmdSlug: "pytest", CWD: "/tmp/alpha-repo", Workspace: "alpha-repo", RawTokens: 3000, FilteredTokens: 400, SavedTokens: 2600, SavedPct: 86.7, ElapsedS: 1.8, Tier: "DeepInfra/none", CostUSD: 0.004},
 			{TS: "2026-11-25T15:45:00+01:00", TSShort: "11-25 15:45:00", Provider: "local", Backend: "ctx (local)", Mode: "run", CWD: "/tmp/alpha-repo", Workspace: "alpha-repo", RawTokens: 100, FilteredTokens: 100, SavedTokens: 0, SavedPct: 0.0, ElapsedS: 0.1, Tier: "pass-direct", CostUSD: 0},
 		},
 	}
@@ -213,7 +213,7 @@ func newLoadedModel(t *testing.T) (Model, *mockClient) {
 	mc := &mockClient{
 		snap:  snap,
 		audit: sampleAuditReport(),
-		bal:   *snap.Providers.DeepSeek.Balance,
+		bal:   *snap.Providers.OpenRouter.Balance,
 		lock: data.RepairLockStatus{
 			StateDir:             "/tmp/repair-test",
 			UnfixableCacheActive: true,
@@ -279,9 +279,9 @@ func TestFormatAndVisualPrimitives(t *testing.T) {
 
 func TestFilterAndSortHelpers(t *testing.T) {
 	snap := sampleSnapshot()
-	res := FilterCalls(snap.Recent, "deepseek", "", "", "")
+	res := FilterCalls(snap.Recent, "openrouter", "", "", "")
 	if len(res) != 2 {
-		t.Fatalf("expected 2 deepseek calls, got %d", len(res))
+		t.Fatalf("expected 2 openrouter calls, got %d", len(res))
 	}
 	res = FilterCalls(snap.Recent, "", "diff", "", "")
 	if len(res) != 1 || res[0].Workspace != "beta-repo" {
@@ -426,14 +426,14 @@ func TestModelInteractionsAndModals(t *testing.T) {
 	m.callCursor = 0
 	m.syncSelectedCallKey()
 
-	// Backend filter cycling 'b' -> openai -> deepseek -> local -> ""
+	// Backend filter cycling 'b' -> openai -> openrouter -> local -> deepseek -> ""
 	m, _ = sendKey(m, runeKey('b'))
 	if m.callBackend != "openai" {
 		t.Fatalf("expected openai filter first, got %q", m.callBackend)
 	}
 	m, _ = sendKey(m, runeKey('b'))
-	if m.callBackend != "deepseek" || len(m.filteredCalls()) != 2 {
-		t.Fatalf("expected deepseek filter with 2 calls, got %s (%d)", m.callBackend, len(m.filteredCalls()))
+	if m.callBackend != "openrouter" || len(m.filteredCalls()) != 2 {
+		t.Fatalf("expected openrouter filter with 2 calls, got %s (%d)", m.callBackend, len(m.filteredCalls()))
 	}
 	// Esc resets filters
 	m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyEsc})
@@ -1284,5 +1284,59 @@ func TestModalMouseClickDismiss(t *testing.T) {
 	m, _ = sendMouse(m, 0, 0, tea.MouseActionPress, tea.MouseButtonLeft)
 	if m.modal != ModalDetail {
 		t.Fatalf("expected clicks ignored when mouseEnabled=false, got %v", m.modal)
+	}
+}
+
+func TestOpenRouterBalanceModesAndLegacyDeepSeekRendering(t *testing.T) {
+	m, _ := newLoadedModel(t)
+
+	// 1. key_usage (Total == nil) renders OR $.../d in header and OR-Usage in Health panel without Bal Err
+	day := "0.08"
+	totUsed := "3.42"
+	next, _ := m.Update(balanceFetchedMsg{bal: data.Balance{
+		OK: true, Mode: "key_usage", Currency: "USD", Total: nil, UsageDaily: &day, Usage: &totUsed,
+	}})
+	m = next.(Model)
+	m.activeTab = TabWorkspaces
+	view := m.View()
+	if strings.Contains(view, "Bal Err") {
+		t.Fatalf("expected no Bal Err for key_usage mode, got:\n%s", view)
+	}
+	if !strings.Contains(view, "OR $0.08/d") || !strings.Contains(view, "OR-Usage") || !strings.Contains(view, "kein Limit") {
+		t.Fatalf("expected OR $0.08/d badge and OR-Usage health line, got:\n%s", view)
+	}
+
+	// 2. credits mode renders Bal $... and OR-Credits in Health panel
+	rem := "18.50"
+	lim := "25.00"
+	used := "6.50"
+	next, _ = m.Update(balanceFetchedMsg{bal: data.Balance{
+		OK: true, Mode: "credits", Currency: "USD", Total: &rem, Limit: &lim, Usage: &used,
+	}})
+	m = next.(Model)
+	view = m.View()
+	if !strings.Contains(view, "Bal $18.50") || !strings.Contains(view, "OR-Credits") {
+		t.Fatalf("expected Bal $18.50 and OR-Credits in health panel, got:\n%s", view)
+	}
+
+	// 3. Legacy deepseek entry renders in TabCalls without breaking TabOverview 4-row table
+	snap := m.snap
+	snap.Recent = append(snap.Recent, data.CallEntry{
+		TS: "2026-11-24T12:00:00+01:00", TSShort: "11-24 12:00:00",
+		Provider: "deepseek", Backend: "deepseek-flash", Mode: "run",
+		Workspace: "legacy-repo", RawTokens: 2000, FilteredTokens: 200, SavedTokens: 1800, SavedPct: 90.0,
+		Tier: "Off-Peak", CostUSD: 0.002,
+	})
+	next, _ = m.Update(statsFetchedMsg{snap: snap, includePassDirect: false})
+	m = next.(Model)
+	m.activeTab = TabOverview
+	ov := m.View()
+	if strings.Contains(ov, "deepseek (flash)") {
+		t.Fatalf("did not expect separate deepseek row in Overview, got:\n%s", ov)
+	}
+	m.activeTab = TabCalls
+	callsView := m.View()
+	if !strings.Contains(callsView, "legacy-re") {
+		t.Fatalf("expected legacy deepseek call visible in TabCalls, got:\n%s", callsView)
 	}
 }

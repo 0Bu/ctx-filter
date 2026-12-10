@@ -124,7 +124,7 @@ func callsColsSpec(innerW int, inspectorOpen, hasScroll bool) callsTableCols {
 	}
 	c := callsTableCols{
 		tsW:        11,
-		provW:      8,
+		provW:      10,
 		slugW:      9,
 		wsW:        10,
 		savW:       7,

@@ -41,7 +41,7 @@ type AuditReport = data.AuditReport
 
 func checkPrimaryStatsReadable() (bool, []string) {
 	unreadable := make([]string, 0)
-	for _, prov := range StatsProviders {
+	for _, prov := range AllReadableStatsProviders {
 		p := StatsPathFor(prov)
 		f, err := os.Open(p)
 		if err != nil {
@@ -101,7 +101,7 @@ func isPassStripEntry(e RawEntry) bool {
 }
 
 func isCloudEntry(e RawEntry) bool {
-	return e.provider == "openai" || e.provider == "deepseek"
+	return e.provider == "openai" || e.provider == "openrouter" || e.provider == "deepseek"
 }
 
 func summarizeAuditEntries(entries []RawEntry) AuditSummary {
@@ -141,6 +141,11 @@ func summarizeAuditEntries(entries []RawEntry) AuditSummary {
 			sumCloud += e.ElapsedS
 			latOpenAI = append(latOpenAI, e.ElapsedS)
 			sumOpenAI += e.ElapsedS
+		case "openrouter":
+			s.CloudCalls++
+			s.OpenRouterCalls++
+			latCloud = append(latCloud, e.ElapsedS)
+			sumCloud += e.ElapsedS
 		case "deepseek":
 			s.CloudCalls++
 			s.DeepSeekCalls++
@@ -178,8 +183,8 @@ func summarizeAuditEntries(entries []RawEntry) AuditSummary {
 func resolveDefaultBackendLabel() string {
 	envBackend := strings.ToLower(getEnvTrim("CTX_FILTER_BACKEND"))
 	switch envBackend {
-	case "deepseek":
-		return "deepseek"
+	case "openrouter", "or":
+		return "openrouter"
 	case "openai", "flex", "openai-flex", "luna", "openai-std":
 		return "openai"
 	default:
@@ -490,8 +495,8 @@ func BuildAuditReport(days int) AuditReport {
 		TeeFiles:   listRecentTeeFiles(10),
 		Spool:      spoolMeta,
 		Cooldowns: map[string]*data.Cooldown{
-			"openai":   ToDataCooldown("openai", GetQuotaCooldown("openai")),
-			"deepseek": ToDataCooldown("deepseek", GetQuotaCooldown("deepseek")),
+			"openai":     ToDataCooldown("openai", GetQuotaCooldown("openai")),
+			"openrouter": ToDataCooldown("openrouter", GetQuotaCooldown("openrouter")),
 		},
 	}
 }

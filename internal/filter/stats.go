@@ -110,10 +110,16 @@ func ShortWorkspace(cwd string) string {
 	return base
 }
 
-// ClassifyProvider determines the canonical provider ("openai", "deepseek", "local") for an entry.
+// ClassifyProvider determines the canonical provider ("openai", "openrouter", "deepseek", "local") for an entry.
 func ClassifyProvider(e RawEntry, sourceProvider string) string {
 	if e.IsLocal || strings.Contains(e.Backend, "local") {
 		return "local"
+	}
+	if sourceProvider == "openrouter" {
+		return "openrouter"
+	}
+	if strings.Contains(e.Backend, "/") {
+		return "openrouter"
 	}
 	low := strings.ToLower(e.Backend)
 	if strings.Contains(low, "gpt-") || strings.Contains(low, "luna") || strings.Contains(low, "openai") {
@@ -444,7 +450,7 @@ func DrainSpool() {
 				return
 			}
 			defer func() { _ = syscall.Flock(int(lockF.Fd()), syscall.LOCK_UN) }()
-			for _, prov := range StatsProviders {
+			for _, prov := range AllReadableStatsProviders {
 				drainProviderInLockedDir(cand.Dir, prov)
 			}
 		}()
@@ -500,7 +506,7 @@ func loadUndrainedSpoolEntries() []RawEntry {
 			}
 		}
 
-		for _, prov := range StatsProviders {
+		for _, prov := range AllReadableStatsProviders {
 			active := prov + ".jsonl"
 			drainPref := prov + ".draining."
 			for _, n := range names {
@@ -524,9 +530,9 @@ func LoadAllStatsWithMeta(drain bool) ([]RawEntry, data.SpoolInfo) {
 		DrainSpool()
 	}
 	var primary []RawEntry
-	primary = append(primary, LoadStatsFile(StatsPathFor("openai"), "openai")...)
-	primary = append(primary, LoadStatsFile(StatsPathFor("deepseek"), "deepseek")...)
-	primary = append(primary, LoadStatsFile(StatsPathFor("local"), "local")...)
+	for _, prov := range AllReadableStatsProviders {
+		primary = append(primary, LoadStatsFile(StatsPathFor(prov), prov)...)
+	}
 
 	spooled := loadUndrainedSpoolEntries()
 	merged := make([]RawEntry, 0, len(primary)+len(spooled))
@@ -542,7 +548,7 @@ func LoadAllStatsWithMeta(drain bool) ([]RawEntry, data.SpoolInfo) {
 		merged = append(merged, e)
 	}
 
-	byProv := map[string]int{"openai": 0, "deepseek": 0, "local": 0}
+	byProv := map[string]int{"openai": 0, "openrouter": 0, "local": 0}
 	pending := 0
 	for _, e := range spooled {
 		if e.SpoolID != "" {
@@ -556,6 +562,8 @@ func LoadAllStatsWithMeta(drain bool) ([]RawEntry, data.SpoolInfo) {
 		pending++
 		if _, ok := byProv[e.provider]; ok {
 			byProv[e.provider]++
+		} else if e.provider == "deepseek" {
+			byProv["deepseek"]++
 		}
 	}
 
@@ -678,19 +686,18 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 	envBackend := strings.ToLower(getEnvTrim("CTX_FILTER_BACKEND"))
 	defaultBackend := DefaultBackend
 	switch envBackend {
-	case "deepseek":
-		defaultBackend = "deepseek"
+	case "openrouter", "or":
+		defaultBackend = "openrouter"
 	case "openai", "flex", "openai-flex", "luna", "openai-std":
 		defaultBackend = "openai"
 	}
 	fallbackEnabled := getEnvTrim("CTX_FILTER_FALLBACK") != "0"
-	peakNow := IsDeepSeekPeak(nowUTC)
 
-	byProv := map[string][]RawEntry{"openai": nil, "deepseek": nil, "local": nil}
+	byProv := map[string][]RawEntry{"openai": nil, "openrouter": nil, "deepseek": nil, "local": nil}
 	todayEntries := make([]RawEntry, 0)
-	todayByProv := map[string][]RawEntry{"openai": nil, "deepseek": nil, "local": nil}
+	todayByProv := map[string][]RawEntry{"openai": nil, "openrouter": nil, "deepseek": nil, "local": nil}
 	last7dEntries := make([]RawEntry, 0)
-	last7dByProv := map[string][]RawEntry{"openai": nil, "deepseek": nil, "local": nil}
+	last7dByProv := map[string][]RawEntry{"openai": nil, "openrouter": nil, "deepseek": nil, "local": nil}
 
 	for _, e := range entries {
 		byProv[e.provider] = append(byProv[e.provider], e)
@@ -706,6 +713,7 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 
 	totalsAll := AggregateEntries(entries)
 	totalsOA := AggregateEntries(byProv["openai"])
+	totalsOR := AggregateEntries(byProv["openrouter"])
 	totalsDS := AggregateEntries(byProv["deepseek"])
 	totalsLoc := AggregateEntries(byProv["local"])
 	todayAll := AggregateEntries(todayEntries)
@@ -744,6 +752,8 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 		switch e.provider {
 		case "openai":
 			mb.OpenAI++
+		case "openrouter":
+			mb.OpenRouter++
 		case "deepseek":
 			mb.DeepSeek++
 		case "local":
@@ -767,7 +777,7 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 	workspaces := make([]data.WorkspaceStat, 0, len(wsBuckets))
 	for wsName, bucket := range wsBuckets {
 		agg := AggregateEntries(bucket)
-		todayCalls, oaCnt, dsCnt, locCnt := 0, 0, 0, 0
+		todayCalls, oaCnt, orCnt, dsCnt, locCnt := 0, 0, 0, 0, 0
 		for _, e := range bucket {
 			if e.Date == today {
 				todayCalls++
@@ -775,6 +785,8 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 			switch e.provider {
 			case "openai":
 				oaCnt++
+			case "openrouter":
+				orCnt++
 			case "deepseek":
 				dsCnt++
 			case "local":
@@ -792,6 +804,7 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 			CostSum:     roundTo(agg.CostSum, 6),
 			Net5x:       roundTo(agg.Net5x, 6),
 			OpenAI:      oaCnt,
+			OpenRouter:  orCnt,
 			DeepSeek:    dsCnt,
 			Local:       locCnt,
 		})
@@ -804,10 +817,10 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 	})
 
 	oaCD := GetQuotaCooldown("openai")
-	dsCD := GetQuotaCooldown("deepseek")
+	orCD := GetQuotaCooldown("openrouter")
 	var balPtr *data.Balance
 	if withBalance {
-		bal := FetchDeepSeekBalanceDetailed(ctx, 4*time.Second)
+		bal := FetchOpenRouterBalanceDetailed(ctx, 4*time.Second)
 		balPtr = &bal
 	}
 
@@ -882,11 +895,6 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 		}
 	}
 
-	dsLabel := "OFF-PEAK (50%)"
-	if peakNow {
-		dsLabel = "PEAK"
-	}
-
 	return data.Snapshot{
 		SchemaVersion:     1,
 		GeneratedAt:       nowUTC.Format("2006-01-02T15:04:05Z"),
@@ -896,29 +904,31 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 		DefaultBackend:    defaultBackend,
 		FallbackEnabled:   fallbackEnabled,
 		Badges: data.Badges{
-			OpenAI:        OpenAIBadgeLabel(),
-			DeepSeekPeak:  peakNow,
-			DeepSeekLabel: dsLabel,
-			Local:         "0-API",
+			OpenAI:     OpenAIBadgeLabel(),
+			OpenRouter: OpenRouterBadgeLabel(),
+			Local:      "0-API",
 		},
 		Totals: data.TotalsSection{
-			All:      totalsAll,
-			OpenAI:   totalsOA,
-			DeepSeek: totalsDS,
-			Local:    totalsLoc,
+			All:        totalsAll,
+			OpenAI:     totalsOA,
+			OpenRouter: totalsOR,
+			DeepSeek:   totalsDS,
+			Local:      totalsLoc,
 		},
 		Today: data.TodaySection{
-			Date:     today,
-			All:      todayAll,
-			OpenAI:   AggregateEntries(todayByProv["openai"]),
-			DeepSeek: AggregateEntries(todayByProv["deepseek"]),
-			Local:    AggregateEntries(todayByProv["local"]),
+			Date:       today,
+			All:        todayAll,
+			OpenAI:     AggregateEntries(todayByProv["openai"]),
+			OpenRouter: AggregateEntries(todayByProv["openrouter"]),
+			DeepSeek:   AggregateEntries(todayByProv["deepseek"]),
+			Local:      AggregateEntries(todayByProv["local"]),
 		},
 		Last7d: data.TotalsSection{
-			All:      AggregateEntries(last7dEntries),
-			OpenAI:   AggregateEntries(last7dByProv["openai"]),
-			DeepSeek: AggregateEntries(last7dByProv["deepseek"]),
-			Local:    AggregateEntries(last7dByProv["local"]),
+			All:        AggregateEntries(last7dEntries),
+			OpenAI:     AggregateEntries(last7dByProv["openai"]),
+			OpenRouter: AggregateEntries(last7dByProv["openrouter"]),
+			DeepSeek:   AggregateEntries(last7dByProv["deepseek"]),
+			Local:      AggregateEntries(last7dByProv["local"]),
 		},
 		LocalBreakdown: data.LocalBreakdown{
 			Map:                 locMapN,
@@ -937,12 +947,12 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 				FrontierDirect: totalsOA.FrontierDirect,
 				Frontier5x:     totalsOA.Frontier5x,
 			},
-			DeepSeek: data.ProviderStatus{
-				KeyOK:          GetAPIKey("DEEPSEEK_API_KEY") != "",
-				Cooldown:       ToDataCooldown("deepseek", dsCD),
+			OpenRouter: data.ProviderStatus{
+				KeyOK:          GetAPIKey("OPENROUTER_API_KEY") != "",
+				Cooldown:       ToDataCooldown("openrouter", orCD),
 				Balance:        balPtr,
-				FrontierDirect: totalsDS.FrontierDirect,
-				Frontier5x:     totalsDS.Frontier5x,
+				FrontierDirect: totalsOR.FrontierDirect,
+				Frontier5x:     totalsOR.Frontier5x,
 			},
 		},
 		Spool:                   spoolMeta,
@@ -977,21 +987,21 @@ func DrainSpoolReport() data.DrainResult {
 	}
 }
 
-// ClearCooldownReport clears quota cooldowns for target ("openai", "deepseek", "all").
+// ClearCooldownReport clears quota cooldowns for target ("openai", "openrouter", "all").
 func ClearCooldownReport(target string) (data.ClearCooldownResult, int) {
 	t := strings.TrimSpace(strings.ToLower(target))
 	if t == "" {
 		t = "all"
 	}
-	if t != "openai" && t != "deepseek" && t != "all" {
+	if t != "openai" && t != "openrouter" && t != "deepseek" && t != "all" {
 		return data.ClearCooldownResult{
 			OK:    false,
-			Error: strPtr("Ungültiger Provider für --clear-cooldown (erlaubt: openai, deepseek, all)"),
+			Error: strPtr("Ungültiger Provider für --clear-cooldown (erlaubt: openai, openrouter, all)"),
 		}, 1
 	}
 	targets := []string{t}
 	if t == "all" {
-		targets = []string{"openai", "deepseek"}
+		targets = []string{"openai", "openrouter", "deepseek"}
 	}
 	for _, prov := range targets {
 		ClearQuotaCooldown(prov)
@@ -1000,8 +1010,8 @@ func ClearCooldownReport(target string) (data.ClearCooldownResult, int) {
 		OK:      true,
 		Cleared: t,
 		Cooldowns: map[string]*data.Cooldown{
-			"openai":   ToDataCooldown("openai", GetQuotaCooldown("openai")),
-			"deepseek": ToDataCooldown("deepseek", GetQuotaCooldown("deepseek")),
+			"openai":     ToDataCooldown("openai", GetQuotaCooldown("openai")),
+			"openrouter": ToDataCooldown("openrouter", GetQuotaCooldown("openrouter")),
 		},
 	}, 0
 }
@@ -1017,6 +1027,9 @@ func ResetStats(target string, stdout, stderr io.Writer) int {
 	if target == "openai" || target == "all" {
 		targets = append(targets, resetTarget{"OpenAI", "openai", StatsPathFor("openai")})
 	}
+	if target == "openrouter" || target == "all" {
+		targets = append(targets, resetTarget{"OpenRouter", "openrouter", StatsPathFor("openrouter")})
+	}
 	if target == "deepseek" || target == "all" {
 		targets = append(targets, resetTarget{"DeepSeek", "deepseek", StatsPathFor("deepseek")})
 	}
@@ -1024,7 +1037,7 @@ func ResetStats(target string, stdout, stderr io.Writer) int {
 		targets = append(targets, resetTarget{"Lokal", "local", StatsPathFor("local")})
 	}
 	if len(targets) == 0 {
-		fmt.Fprintln(stderr, "Usage: ctx stats --reset [deepseek|openai|local|all]")
+		fmt.Fprintln(stderr, "Usage: ctx stats --reset [openai|openrouter|deepseek|local|all]")
 		return 1
 	}
 
@@ -1098,30 +1111,30 @@ func FormatFooter(res CallResult, prestripSavedTokens int) string {
 		return line1
 	}
 	today := time.Now().Format("2006-01-02")
-	var todayEntries, oaToday, dsToday []RawEntry
+	var todayEntries, oaToday, orToday []RawEntry
 	for _, e := range entries {
 		if e.Date == today {
 			todayEntries = append(todayEntries, e)
 			switch e.provider {
 			case "openai":
 				oaToday = append(oaToday, e)
-			case "deepseek":
-				dsToday = append(dsToday, e)
+			case "openrouter":
+				orToday = append(orToday, e)
 			}
 		}
 	}
 	totalAgg := AggregateEntries(entries)
 	todayAgg := AggregateEntries(todayEntries)
 	oaAgg := AggregateEntries(oaToday)
-	dsAgg := AggregateEntries(dsToday)
+	orAgg := AggregateEntries(orToday)
 
 	label := "Aufrufe"
 	if todayAgg.Calls == 1 {
 		label = "Aufruf"
 	}
 	line2 := fmt.Sprintf(
-		"[Daily Cost: $%.4f (O: $%.4f / D: $%.4f, %d %s) | Heute gespart: %s Tok (~%s Tok ×5 Turns) | Netto (×5): $%+.4f",
-		todayAgg.CostSum, oaAgg.CostSum, dsAgg.CostSum, todayAgg.Calls, label,
+		"[Daily Cost: $%.4f (O: $%.4f / OR: $%.4f, %d %s) | Heute gespart: %s Tok (~%s Tok ×5 Turns) | Netto (×5): $%+.4f",
+		todayAgg.CostSum, oaAgg.CostSum, orAgg.CostSum, todayAgg.Calls, label,
 		formatSignedCommaInt64(todayAgg.SavedDirect), formatSignedCommaInt64(todayAgg.Saved5x), todayAgg.Net5x,
 	)
 	if totalAgg.Calls > todayAgg.Calls {
@@ -1156,6 +1169,88 @@ func providerStatusBadge(useColor bool, keyOK bool, cd *QuotaCooldown) string {
 	return ansiColor(useColor, "● Key fehlt", "1", "31")
 }
 
+func openRouterRowLabel(maxRunes int) string {
+	short := ShortOpenRouterModelLabel(ResolveOpenRouterModel())
+	full := "openrouter (" + short + ")"
+	runes := []rune(full)
+	if len(runes) <= maxRunes {
+		return full
+	}
+	if maxRunes <= 14 {
+		return "openrouter"
+	}
+	// Keep "openrouter (" + truncated model + "…)"
+	keep := maxRunes - len([]rune("openrouter (…)"))
+	if keep < 1 {
+		return string(runes[:maxRunes])
+	}
+	sRunes := []rune(short)
+	if len(sRunes) > keep {
+		short = string(sRunes[:keep])
+	}
+	return "openrouter (" + short + "…)"
+}
+
+func formatOpenRouterBalanceText(c func(string, ...string) string, bal *data.Balance) string {
+	if bal == nil || !bal.OK {
+		return c("· Balance nicht abgerufen", "90")
+	}
+	fetched := ""
+	if bal.FetchedAt != nil {
+		fetched = *bal.FetchedAt
+	}
+	switch bal.Mode {
+	case "credits":
+		tot := "0.00"
+		if bal.Total != nil {
+			tot = *bal.Total
+		}
+		lim := "0.00"
+		if bal.Limit != nil {
+			lim = *bal.Limit
+		}
+		usd := "0.00"
+		if bal.Usage != nil {
+			usd = *bal.Usage
+		}
+		return fmt.Sprintf("· Credits: %s %s",
+			c("$"+tot+" USD", "1", "96"),
+			c(fmt.Sprintf("(Stand %s · Gesamt: $%s · Used: $%s)", fetched, lim, usd), "90"))
+	case "key_limit":
+		tot := "0.00"
+		if bal.Total != nil {
+			tot = *bal.Total
+		}
+		lim := "0.00"
+		if bal.Limit != nil {
+			lim = *bal.Limit
+		}
+		day := "0.00"
+		if bal.UsageDaily != nil {
+			day = *bal.UsageDaily
+		}
+		used := "0.00"
+		if bal.Usage != nil {
+			used = *bal.Usage
+		}
+		return fmt.Sprintf("· Key-Limit: %s %s",
+			c("$"+tot+" USD", "1", "96"),
+			c(fmt.Sprintf("(Stand %s · Limit: $%s · Heute: $%s · Ges.: $%s)", fetched, lim, day, used), "90"))
+	default:
+		day := "0.00"
+		if bal.UsageDaily != nil {
+			day = *bal.UsageDaily
+		}
+		used := "0.00"
+		if bal.Usage != nil {
+			used = *bal.Usage
+		}
+		return fmt.Sprintf("· Usage: %s %s",
+			c("$"+day+" heute / $"+used+" ges.", "1", "96"),
+			c(fmt.Sprintf("(Stand %s · kein Key-Limit)", fetched), "90"))
+	}
+}
+
 // RenderStats renders the plain/ANSI text statistics table for `ctx stats` and non-TTY `watch`.
 func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) string {
 	c := func(text string, codes ...string) string {
@@ -1164,28 +1259,28 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 
 	entries, _ := LoadAllStatsWithMeta(false)
 	oaCD := GetQuotaCooldown("openai")
-	dsCD := GetQuotaCooldown("deepseek")
+	orCD := GetQuotaCooldown("openrouter")
 	if len(entries) == 0 {
-		msg := "Noch keine Vorfilter-Aufrufe (OpenAI / DeepSeek / Lokal) protokolliert."
+		msg := "Noch keine Vorfilter-Aufrufe (OpenAI / OpenRouter / Lokal) protokolliert."
 		var lines []string
 		lines = append(lines, msg)
 		if oaCD != nil {
 			lines = append(lines, "OpenAI API: "+providerStatusBadge(useColor, true, oaCD))
 		}
-		if dsCD != nil {
-			lines = append(lines, "DeepSeek API: "+providerStatusBadge(useColor, true, dsCD))
+		if orCD != nil {
+			lines = append(lines, "OpenRouter API: "+providerStatusBadge(useColor, true, orCD))
 		}
 		return strings.Join(lines, "\n")
 	}
 
 	var out []string
 	today := time.Now().Format("2006-01-02")
-	var todayEntries, oaEntries, dsEntries, locEntries []RawEntry
-	var oaToday, dsToday, locToday []RawEntry
+	var todayEntries, oaEntries, orEntries, locEntries []RawEntry
+	var oaToday, orToday, locToday []RawEntry
 	byMode := make(map[string]int)
 	byWS := make(map[string]int)
 	byModeOA := make(map[string]int)
-	byModeDS := make(map[string]int)
+	byModeOR := make(map[string]int)
 	byModeLoc := make(map[string]int)
 
 	for _, e := range entries {
@@ -1207,11 +1302,11 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 			if e.Date == today {
 				oaToday = append(oaToday, e)
 			}
-		case "deepseek":
-			dsEntries = append(dsEntries, e)
-			byModeDS[m]++
+		case "openrouter":
+			orEntries = append(orEntries, e)
+			byModeOR[m]++
 			if e.Date == today {
-				dsToday = append(dsToday, e)
+				orToday = append(orToday, e)
 			}
 		case "local":
 			locEntries = append(locEntries, e)
@@ -1225,11 +1320,7 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 	totalAgg := AggregateEntries(entries)
 	todayAgg := AggregateEntries(todayEntries)
 
-	peakNow := IsDeepSeekPeak(time.Now().UTC())
-	dsBadge := c("DeepSeek: OFF-PEAK (50%)", "1", "92")
-	if peakNow {
-		dsBadge = c("DeepSeek: PEAK", "1", "33")
-	}
+	orBadge := c("OpenRouter: "+OpenRouterBadgeLabel(), "1", "33")
 	oaBadge := c("OpenAI: "+OpenAIBadgeLabel(), "1", "96")
 	locBadge := c("Lokal: 0-API", "1", "90")
 
@@ -1238,7 +1329,7 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 		out = append(out, c(strings.Repeat("─", 124), "90"))
 	}
 
-	out = append(out, fmt.Sprintf("%s  [%s · %s · %s]", c("━━ ctx-filter Statistik (OpenAI + DeepSeek + Lokal) ━━", "1", "96"), oaBadge, dsBadge, locBadge))
+	out = append(out, fmt.Sprintf("%s  [%s · %s · %s]", c("━━ ctx-filter Statistik (OpenAI + OpenRouter + Lokal) ━━", "1", "96"), oaBadge, orBadge, locBadge))
 
 	section("1. Backend-Vergleich")
 	hdr := fmt.Sprintf("  %-21s │ %11s │ %19s │ %19s │ %6s │ %8s │ %8s │ %10s",
@@ -1287,13 +1378,14 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 			lblCol, pipe, callsStr, pipe, rfStr, pipe, savCol, pipe, avgStr, pipe, dailyStr, pipe, totalStr, pipe, netCol)
 	}
 
+	orRowLbl := openRouterRowLabel(21)
 	out = append(out, formatCompRow("openai (gpt-6-luna)", oaEntries, "96", false))
-	out = append(out, formatCompRow("deepseek (flash)", dsEntries, "33", false))
+	out = append(out, formatCompRow(orRowLbl, orEntries, "33", false))
 	out = append(out, formatCompRow("local (prestrip/map)", locEntries, "90", false))
 	out = append(out, sepRow)
 	out = append(out, formatCompRow("GESAMT", entries, "97", true))
 
-	section("2. Tagesbilanz & Kontext (OpenAI + DeepSeek + Lokal)")
+	section("2. Tagesbilanz & Kontext (OpenAI + OpenRouter + Lokal)")
 	tHdr := fmt.Sprintf("  %-21s │ %5s │ %18s │ %14s │ %11s │ %8s │ %10s",
 		"Heute / Backend", "Calls", "Gespart (direkt)", "Session (×5)", "Frontier ×5", "Heute $", "Netto (×5)")
 	out = append(out, c(tHdr, "2"))
@@ -1330,16 +1422,16 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 	}
 
 	out = append(out, formatTodayRow("openai (gpt-6-luna)", oaToday, "96", false))
-	out = append(out, formatTodayRow("deepseek (flash)", dsToday, "33", false))
+	out = append(out, formatTodayRow(orRowLbl, orToday, "33", false))
 	out = append(out, formatTodayRow("local (prestrip/map)", locToday, "90", false))
 	out = append(out, tSep)
 	out = append(out, formatTodayRow("GESAMT (Heute)", todayEntries, "97", true))
 
 	oaTot := AggregateEntries(oaEntries)
-	dsTot := AggregateEntries(dsEntries)
+	orTot := AggregateEntries(orEntries)
 	locTot := AggregateEntries(locEntries)
 	oaKeyOK := GetAPIKey("OPENAI_API_KEY") != ""
-	dsKeyOK := GetAPIKey("DEEPSEEK_API_KEY") != ""
+	orKeyOK := GetAPIKey("OPENROUTER_API_KEY") != ""
 
 	oaInfo := fmt.Sprintf("%s %s · Gesamt-Frontier: $%.4f direkt / $%.4f (×5)",
 		providerStatusBadge(useColor, oaKeyOK, oaCD),
@@ -1347,37 +1439,11 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 		oaTot.FrontierDirect, oaTot.Frontier5x,
 	)
 
-	var dsInfo string
-	dsStatus := providerStatusBadge(useColor, dsKeyOK, dsCD)
-	if balance != nil && balance.OK && balance.Total != nil {
-		balTxt := fmt.Sprintf("$%s %s", *balance.Total, balance.Currency)
-		if balance.Currency != "" && !strings.EqualFold(balance.Currency, "USD") {
-			balTxt = fmt.Sprintf("%s %s", *balance.Total, balance.Currency)
-		}
-		balVal := c(balTxt, "1", "96")
-		fetched := ""
-		if balance.FetchedAt != nil {
-			fetched = *balance.FetchedAt
-		}
-		toppedUp := "0.00"
-		if balance.ToppedUp != nil {
-			toppedUp = *balance.ToppedUp
-		}
-		granted := "0.00"
-		if balance.Granted != nil {
-			granted = *balance.Granted
-		}
-		dsInfo = fmt.Sprintf("%s · Balance: %s %s · Gesamt-Frontier: $%.4f direkt / $%.4f (×5)",
-			dsStatus, balVal,
-			c(fmt.Sprintf("(Stand %s · Top-up: $%s · Bonus: $%s)", fetched, toppedUp, granted), "90"),
-			dsTot.FrontierDirect, dsTot.Frontier5x,
-		)
-	} else {
-		dsInfo = fmt.Sprintf("%s %s · Gesamt-Frontier: $%.4f direkt / $%.4f (×5)",
-			dsStatus, c("· Balance nicht abgerufen", "90"),
-			dsTot.FrontierDirect, dsTot.Frontier5x,
-		)
-	}
+	orStatus := providerStatusBadge(useColor, orKeyOK, orCD)
+	orInfo := fmt.Sprintf("%s %s · Gesamt-Frontier: $%.4f direkt / $%.4f (×5)",
+		orStatus, formatOpenRouterBalanceText(c, balance),
+		orTot.FrontierDirect, orTot.Frontier5x,
+	)
 
 	locMapN, locPDN, locPSN, locCacheN := 0, 0, 0, 0
 	for _, e := range locEntries {
@@ -1423,7 +1489,7 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 	})
 	var modesParts []string
 	for _, mc := range modeList {
-		modesParts = append(modesParts, fmt.Sprintf("%s: %d (%d/%d/%d)", mc.name, mc.count, byModeOA[mc.name], byModeDS[mc.name], byModeLoc[mc.name]))
+		modesParts = append(modesParts, fmt.Sprintf("%s: %d (%d/%d/%d)", mc.name, mc.count, byModeOA[mc.name], byModeOR[mc.name], byModeLoc[mc.name]))
 	}
 
 	var wsList []kvCount
@@ -1447,10 +1513,10 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 	frontierSummary := fmt.Sprintf("$%.4f direkt · $%.4f (×5 Turns) @$%.2f/1M", totalAgg.FrontierDirect, totalAgg.Frontier5x, FrontierInputPricePerM)
 	for _, row := range [][2]string{
 		{"OpenAI API", oaInfo},
-		{"DeepSeek API", dsInfo},
+		{"OpenRouter API", orInfo},
 		{"Lokal / Prestrip", locInfo},
 		{"Frontier (Ges.)", frontierSummary},
-		{"Modi (O/D/L)", strings.Join(modesParts, " · ")},
+		{"Modi (O/OR/L)", strings.Join(modesParts, " · ")},
 		{"Workspaces", strings.Join(wsParts, " · ")},
 	} {
 		out = append(out, fmt.Sprintf("  %s %s %s", c(fmt.Sprintf("%-16s", row[0]), "2", "37"), pipe, row[1]))
@@ -1475,11 +1541,11 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 	}
 	section(sec3Title)
 
-	hdr2 := fmt.Sprintf("  %-14s │ %-8s │ %-7s │ %-22s │ %13s │ %6s │ %-11s │ %7s",
+	hdr2 := fmt.Sprintf("  %-14s │ %-10s │ %-7s │ %-22s │ %13s │ %6s │ %-11s │ %7s",
 		"Zeit", "Backend", "Modus", "Workspace", "Gespart", "Dauer", "Tier/Effort", "Cost")
 	out = append(out, c(hdr2, "2"))
 	sep2 := c(fmt.Sprintf("  %s─┼─%s─┼─%s─┼─%s─┼─%s─┼─%s─┼─%s─┼─%s",
-		strings.Repeat("─", 14), strings.Repeat("─", 8), strings.Repeat("─", 7),
+		strings.Repeat("─", 14), strings.Repeat("─", 10), strings.Repeat("─", 7),
 		strings.Repeat("─", 22), strings.Repeat("─", 13), strings.Repeat("─", 6),
 		strings.Repeat("─", 11), strings.Repeat("─", 7)), "90")
 	out = append(out, sep2)
@@ -1504,10 +1570,10 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 		provCode := "90"
 		if prov == "openai" {
 			provCode = "96"
-		} else if prov == "deepseek" {
+		} else if prov == "openrouter" {
 			provCode = "33"
 		}
-		provCol := c(fmt.Sprintf("%-8s", prov), provCode)
+		provCol := c(fmt.Sprintf("%-10s", prov), provCode)
 		ws := ShortWorkspace(e.CWD)
 		wsRunes := []rune(ws)
 		if len(wsRunes) > 22 {
@@ -1533,6 +1599,8 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 			} else {
 				tierCol = c(tierCol, "32")
 			}
+		} else if prov == "openrouter" && tier != "-" {
+			tierCol = c(tierCol, "36")
 		} else if prov == "openai" && strings.HasPrefix(tier, "flex") {
 			tierCol = c(tierCol, "32")
 		} else if tier != "-" {
@@ -1551,9 +1619,9 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 	}
 
 	out = append(out, fmt.Sprintf("\n%s  %s  %s",
-		c("Logs: ~/.local/state/ctx-filter/stats/{openai,deepseek,local}.jsonl", "90"),
+		c("Logs: ~/.local/state/ctx-filter/stats/{openai,openrouter,local}.jsonl", "90"),
 		c("·  --all inkl. pass-direct", "90"),
-		c("·  ctx stats --reset [openai|deepseek|local|all]", "90"),
+		c("·  ctx stats --reset [openai|openrouter|deepseek|local|all]", "90"),
 	))
 	return strings.Join(out, "\n")
 }

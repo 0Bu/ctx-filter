@@ -86,11 +86,18 @@ type TUIConfig struct {
 
 func isValidBackend(b string) bool {
 	switch b {
-	case "openai", "flex", "openai-flex", "luna", "openai-std", "deepseek":
+	case "openai", "flex", "openai-flex", "luna", "openai-std", "openrouter", "or":
 		return true
 	default:
 		return false
 	}
+}
+
+func normalizeBackendName(b string) string {
+	if b == "or" {
+		return "openrouter"
+	}
+	return b
 }
 
 // ParseGlobalOptions extracts global backend/fallback flags before and (for non-run modes) after the subcommand.
@@ -98,7 +105,7 @@ func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
 	defaultBackend := DefaultBackend
 	envBackend := strings.ToLower(getEnvTrim("CTX_FILTER_BACKEND"))
 	if isValidBackend(envBackend) {
-		defaultBackend = envBackend
+		defaultBackend = normalizeBackendName(envBackend)
 	}
 
 	allowFallback := getEnvTrim("CTX_FILTER_FALLBACK") != "0"
@@ -112,7 +119,7 @@ func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
 		arg := args[i]
 		if arg == "-b" || arg == "--backend" {
 			if i+1 >= len(args) {
-				return "", false, nil, errors.New("Option --backend erwartet 'openai', 'flex', 'luna' oder 'deepseek'")
+				return "", false, nil, errors.New("Option --backend erwartet 'openai', 'flex', 'luna' oder 'openrouter'")
 			}
 			defaultBackend = strings.TrimSpace(strings.ToLower(args[i+1]))
 			i += 2
@@ -141,7 +148,7 @@ func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
 				tok := rest[j]
 				if tok == "-b" || tok == "--backend" {
 					if j+1 >= len(rest) {
-						return "", false, nil, errors.New("Option --backend erwartet 'openai', 'flex', 'luna' oder 'deepseek'")
+						return "", false, nil, errors.New("Option --backend erwartet 'openai', 'flex', 'luna' oder 'openrouter'")
 					}
 					defaultBackend = strings.TrimSpace(strings.ToLower(rest[j+1]))
 					j += 2
@@ -164,10 +171,13 @@ func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
 		}
 	}
 
-	if !isValidBackend(defaultBackend) {
-		return "", false, nil, fmt.Errorf("Ungültiges Backend '%s' (erlaubt: openai, flex, luna, deepseek)", defaultBackend)
+	if defaultBackend == "deepseek" {
+		return "", false, nil, errors.New("Ungültiges Backend 'deepseek' — die direkte DeepSeek-API wurde durch 'openrouter' ersetzt (nutze --backend openrouter)")
 	}
-	return defaultBackend, allowFallback, rest, nil
+	if !isValidBackend(defaultBackend) {
+		return "", false, nil, fmt.Errorf("Ungültiges Backend '%s' (erlaubt: openai, flex, luna, openrouter)", defaultBackend)
+	}
+	return normalizeBackendName(defaultBackend), allowFallback, rest, nil
 }
 
 func runGitDiff(args []string, stderr io.Writer) []byte {
@@ -428,7 +438,7 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 			resp := data.BalanceOnlyResponse{
 				GeneratedAt:    nowUTC.Format("2006-01-02T15:04:05Z"),
 				GeneratedLocal: nowLocal.Format("15:04:05"),
-				Balance:        FetchDeepSeekBalanceDetailed(ctx, 4*time.Second),
+				Balance:        FetchOpenRouterBalanceDetailed(ctx, 4*time.Second),
 			}
 			b, _ := json.Marshal(resp)
 			fmt.Fprintln(stdout, string(b))
@@ -442,7 +452,7 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 
 	var bal *data.Balance
 	if withBalance {
-		bal = FetchDeepSeekBalance(ctx, 4*time.Second)
+		bal = FetchOpenRouterBalance(ctx, 4*time.Second)
 	}
 	fmt.Fprintln(stdout, RenderStats(ResolveColor(forceColor, stdoutIsTTY), bal, includePassDirect))
 	return 0
@@ -513,7 +523,7 @@ func RunCLI(
 		}
 		var bal *data.Balance
 		if !cfg.NoBalance {
-			bal = FetchDeepSeekBalance(ctx, 4*time.Second)
+			bal = FetchOpenRouterBalance(ctx, 4*time.Second)
 		}
 		fmt.Fprintln(stdout, RenderStats(ResolveColor(forceColor, stdoutIsTTY), bal, cfg.ShowPassDirect))
 		return 0
@@ -924,8 +934,9 @@ func RunCLI(
 		if cacheTTL := ResolveCacheTTL(); cacheTTL > 0 {
 			modelKey, tierKey, effortKey := ResolveOpenAIModel(), ResolveOpenAIServiceTier(), ResolveOpenAIEffort(mode)
 			switch backend {
-			case "deepseek":
-				modelKey, tierKey, effortKey = ResolveDeepSeekModel(), "", ""
+			case "openrouter", "or":
+				eff, _ := ResolveOpenRouterReasoning(mode)
+				modelKey, tierKey, effortKey = ResolveOpenRouterModel(), OpenRouterRoutingCacheTag(), eff
 			case "flex", "openai-flex":
 				tierKey = "flex"
 			case "luna", "openai-std":
