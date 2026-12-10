@@ -78,7 +78,7 @@ func (m Model) renderCallsTab() string {
 	filterBar = PadOrTruncateANSI(filterBar, m.width)
 
 	leftInnerW := maxInt(20, lay.callsLeftW-4)
-	cols := callsColsSpec(leftInnerW, inspOpen)
+	cols := callsColsSpec(leftInnerW, inspOpen, true)
 	cursor, scroll := clampCursorAndScroll(m.callCursor, m.callScroll, len(calls), lay.callsPage)
 
 	lines := make([]string, 0, lay.callsPage+1)
