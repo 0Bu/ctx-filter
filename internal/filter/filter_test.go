@@ -2895,7 +2895,7 @@ func TestRewriteAndHookPreToolSafetyMatrix(t *testing.T) {
 		want string
 		ok   bool
 	}{
-		{"go test", "go test -v ./...", "/Users/user/Projects/demo", "ctx run go test -v ./...", true},
+		{"go test", "go test -v ./...", "/tmp/projects/demo", "ctx run go test -v ./...", true},
 		{"pytest with env", `FOO="a b" pytest -k "unit"`, "/tmp/proj", `FOO="a b" ctx run pytest -k "unit"`, true},
 		{"check-local", "./scripts/check-local.sh --host-only", "/tmp/proj", "ctx run ./scripts/check-local.sh --host-only", true},
 		{"gh run view logs", "gh run view 12345 --log-failed", "/tmp/proj", "ctx run gh run view 12345 --log-failed", true},
@@ -2913,7 +2913,7 @@ func TestRewriteAndHookPreToolSafetyMatrix(t *testing.T) {
 		{"git push guarded", "git push origin main", "/tmp/proj", "git push origin main", false},
 		{"gh pr merge guarded", "gh pr merge 42 --squash", "/tmp/proj", "gh pr merge 42 --squash", false},
 		{"ota key hint", `OTA_SIGNING_KEY_FILE=/tmp/k.pem ./scripts/sign-ota.sh`, "/tmp/proj", `OTA_SIGNING_KEY_FILE=/tmp/k.pem ./scripts/sign-ota.sh`, false},
-		{"self repo cwd", "go test ./...", "/Users/user/Projects/ctx-filter", "go test ./...", false},
+		{"self repo cwd", "go test ./...", "/tmp/projects/ctx-filter", "go test ./...", false},
 		{"no rewrite env prefix", "CTX_FILTER_NO_REWRITE=1 go test ./...", "/tmp/proj", "CTX_FILTER_NO_REWRITE=1 go test ./...", false},
 		{"plain ls", "ls -la", "/tmp/proj", "ls -la", false},
 	}
@@ -2971,5 +2971,114 @@ func TestRewriteAndHookPreToolSafetyMatrix(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `"updatedInput":{"command":"ctx run pytest -q"}`) {
 		t.Fatalf("expected claude updatedInput payload, got %q", out.String())
+	}
+}
+
+func TestHeavyCommandRulesAndHookArgsCwdOverride(t *testing.T) {
+	scripts := []struct {
+		cmd   string
+		label string
+	}{
+		{"./scripts/matter-docker.sh test", "matter-docker.sh"},
+		{"./scripts/matter-ninja.sh build", "matter-ninja.sh"},
+		{"./scripts/run-local-release-checks.sh", "run-local-release-checks.sh"},
+		{"./scripts/run-runtime-integration-tests.sh", "run-runtime-integration-tests.sh"},
+		{"./scripts/run-sanitizer-tests.sh", "run-sanitizer-tests"},
+		{"./scripts/run-sanitizer-fuzz-tests.sh", "run-sanitizer-tests"},
+		{"python3 ./scripts/run-local-checks.py --fast", "run-local-checks.py"},
+		{"./scripts/local-ci.sh --only yaml", "local-ci.sh"},
+		{"make check", "make check"},
+	}
+	for _, tc := range scripts {
+		if got := detectUnwrappedHeavyPattern(tc.cmd); got != tc.label {
+			t.Fatalf("detectUnwrappedHeavyPattern(%q) = %q, want %q", tc.cmd, got, tc.label)
+		}
+		rewritten, changed := RewriteCommand(tc.cmd, "/tmp/other", "ctx")
+		if !changed || rewritten != "ctx run "+tc.cmd {
+			t.Fatalf("RewriteCommand(%q) = (%q, %v), want (%q, true)", tc.cmd, rewritten, changed, "ctx run "+tc.cmd)
+		}
+	}
+
+	var out, errBuf bytes.Buffer
+	// args.Cwd pointing at ctx-filter MUST prevent rewriting even if top-level cwd is /tmp/other
+	inSelfOverride := `{"cwd":"/tmp/other","toolCall":{"name":"run_command","args":{"CommandLine":"go test ./...","Cwd":"/tmp/projects/ctx-filter"}}}`
+	if code := RunCLI([]string{"ctx", "hook", "pre-tool", "--bin", "ctx"}, strings.NewReader(inSelfOverride), false, &out, false, &errBuf, nil); code != 0 || strings.TrimSpace(out.String()) != `{"decision":"allow"}` {
+		t.Fatalf("expected args.Cwd self-repo override to suppress rewrite, code=%d out=%q", code, out.String())
+	}
+
+	// args.Cwd pointing at another repo MUST allow rewriting even when workspacePaths includes ctx-filter
+	out.Reset()
+	inExternalOverride := `{"cwd":"/tmp/other","workspacePaths":["/tmp/projects/ctx-filter"],"toolCall":{"name":"run_command","args":{"CommandLine":"make check","Cwd":"/tmp/infra"}}}`
+	if code := RunCLI([]string{"ctx", "hook", "pre-tool", "--bin", "ctx"}, strings.NewReader(inExternalOverride), false, &out, false, &errBuf, nil); code != 0 || !strings.Contains(out.String(), `"CommandLine":"ctx run make check"`) {
+		t.Fatalf("expected args.Cwd external override to rewrite, code=%d out=%q", code, out.String())
+	}
+}
+
+func TestAgentDocsParityContract(t *testing.T) {
+	readRepoDoc := func(rel string) string {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join("..", "..", rel))
+		if err != nil {
+			t.Fatalf("failed reading %s: %v", rel, err)
+		}
+		return string(raw)
+	}
+
+	agentsDoc := readRepoDoc("docs/AGENTS.md")
+	refDoc := readRepoDoc("docs/REFERENCE.md")
+	readmeDoc := readRepoDoc("README.md")
+
+	subcommands := []string{
+		"run", "read", "map", "log", "diff", "hygiene", "commit", "stats",
+		"tee", "rewrite", "hook", "repair-lock",
+	}
+	for _, sub := range subcommands {
+		if !strings.Contains(UsageText, sub) {
+			t.Fatalf("UsageText missing subcommand %q", sub)
+		}
+		if !strings.Contains(agentsDoc, sub) {
+			t.Fatalf("docs/AGENTS.md missing subcommand %q", sub)
+		}
+		if !strings.Contains(refDoc, sub) {
+			t.Fatalf("docs/REFERENCE.md missing subcommand %q", sub)
+		}
+	}
+
+	requiredTokens := []string{
+		"openrouter",
+		"OPENROUTER_API_KEY",
+		"CTX_OPENROUTER_FALLBACK_MODELS",
+		"--backend flex",
+		"tee list",
+		"tee search",
+		"[Roh-Log-Anker:",
+		"CTX_FILTER_NO_REWRITE",
+	}
+	for _, tok := range requiredTokens {
+		if !strings.Contains(agentsDoc, tok) {
+			t.Fatalf("docs/AGENTS.md missing required token %q", tok)
+		}
+		if !strings.Contains(refDoc, tok) {
+			t.Fatalf("docs/REFERENCE.md missing required token %q", tok)
+		}
+	}
+
+	if !strings.Contains(readmeDoc, "tee search") || !strings.Contains(readmeDoc, "rewrite") {
+		t.Fatalf("README.md missing tee search or rewrite quickstart entries")
+	}
+
+	forbiddenStale := []string{
+		"--backend deepseek",
+		"DEEPSEEK_API_KEY",
+		"CTX_DEEPSEEK_",
+		"deepseek-flash",
+	}
+	for _, bad := range forbiddenStale {
+		if strings.Contains(agentsDoc, bad) {
+			t.Fatalf("docs/AGENTS.md contains stale DeepSeek token %q", bad)
+		}
+		if strings.Contains(readmeDoc, bad) {
+			t.Fatalf("README.md contains stale DeepSeek token %q", bad)
+		}
 	}
 }

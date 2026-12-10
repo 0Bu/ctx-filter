@@ -367,10 +367,10 @@ type chatCompletionResponse struct {
 		} `json:"message"`
 	} `json:"choices"`
 	Usage *struct {
-		PromptTokens           int      `json:"prompt_tokens"`
-		CompletionTokens       int      `json:"completion_tokens"`
-		Cost                   *float64 `json:"cost"`
-		CostDetails            *struct {
+		PromptTokens     int      `json:"prompt_tokens"`
+		CompletionTokens int      `json:"completion_tokens"`
+		Cost             *float64 `json:"cost"`
+		CostDetails      *struct {
 			UpstreamInferenceCost *float64 `json:"upstream_inference_cost"`
 		} `json:"cost_details"`
 		PromptCacheHitTokens   int  `json:"prompt_cache_hit_tokens"`

@@ -59,7 +59,7 @@ var (
 			`|\s*ok\s+\d+\s+-\s+` +
 			`|\s*ℹ\s+(?:tests|suites|pass|fail 0|cancelled 0|skipped 0|todo 0|duration_ms)\b)`,
 	)
-	reGHRunLine = regexp.MustCompile("^([^\t]+)\t([^\t]+)\t\ufeff?\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z ?(.*)$")
+	reGHRunLine     = regexp.MustCompile("^([^\t]+)\t([^\t]+)\t\ufeff?\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z ?(.*)$")
 	reGHRunnerNoise = regexp.MustCompile(
 		`^(?:Current runner version:|Runner name:|Runner group name:|Machine name:|Secret source:|Cache mode:|` +
 			`Prepare workflow directory|Prepare all required actions|Getting action download info|Download action repository|` +
@@ -75,7 +75,7 @@ var (
 			`Syncing repository|Setting up Git)\b`,
 	)
 	reGHBoilerplateStep = regexp.MustCompile(`^(?:Set up job|Complete job|Post Run actions/checkout)\b`)
-	reLogSignal = regexp.MustCompile(
+	reLogSignal         = regexp.MustCompile(
 		`(?i)(?::\d+:\d*:\s*(?:error|warning|note):|\b(?:error|warning|failed|failure|fatal|panic|` +
 			`assert(?:ion)?|exception|traceback|undefined reference|multiple definition|` +
 			`cannot find|no such file|segmentation fault|coredump|ninja: build stopped|fail)\b` +
