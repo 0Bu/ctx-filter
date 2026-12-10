@@ -98,14 +98,22 @@ func (m Model) renderAuditDailyPanel(outerW, outerH, page int, active bool) stri
 	innerW := maxInt(20, outerW-4)
 	avail := maxInt(16, innerW-2)
 
+	dateW, callsW, cldW, pctW, p90W, costW := 10, 6, 7, 6, 6, 8
+	if extra := avail - 50; extra > 0 {
+		addCld := minInt(2, extra)
+		cldW += addCld
+		extra -= addCld
+		distributeExtra(extra, &dateW, &callsW, &cldW, &pctW, &p90W, &costW)
+	}
+
 	var lines []string
 	hdr := fmt.Sprintf("  %s %s %s %s %s %s",
-		PadRight("DATUM", 10),
-		PadLeft("CALLS", 6),
-		PadLeft("CLD/CA", 7),
-		PadLeft("ERSP", 6),
-		PadLeft("P90", 6),
-		PadLeft("KOSTEN", 8),
+		PadRight("DATUM", dateW),
+		PadLeft("CALLS", callsW),
+		PadLeft("CLD/CA", cldW),
+		PadLeft("ERSP", pctW),
+		PadLeft("P90", p90W),
+		PadLeft("KOSTEN", costW),
 	)
 	lines = append(lines, m.styles.TableHeaderRow.Render(PadOrTruncateANSI(hdr, avail))+" ")
 
@@ -136,12 +144,12 @@ func (m Model) renderAuditDailyPanel(outerW, outerH, page int, active bool) stri
 		d := daily[rev[idx]]
 		cldCa := fmt.Sprintf("%d/%d", d.CloudCalls, d.CacheHits)
 		cells := []styledCell{
-			{text: d.Date, fg: &m.styles.MutedColor, w: 10},
-			{text: fmt.Sprintf("%d", d.Calls), bold: true, align: 1, w: 6},
-			{text: cldCa, fg: &m.styles.CyanColor, align: 1, w: 7},
-			{text: FormatPct(d.SavedPct), fg: m.savingsColor(d.SavedPct), align: 1, w: 6},
-			{text: FormatDurationSmart(d.P90ElapsedS), fg: m.latencyColor(d.P90ElapsedS), align: 1, w: 6},
-			{text: FormatUSDAdaptive(d.CostUSD), align: 1, w: 8},
+			{text: d.Date, fg: &m.styles.MutedColor, w: dateW},
+			{text: fmt.Sprintf("%d", d.Calls), bold: true, align: 1, w: callsW},
+			{text: cldCa, fg: &m.styles.CyanColor, align: 1, w: cldW},
+			{text: FormatPct(d.SavedPct), fg: m.savingsColor(d.SavedPct), align: 1, w: pctW},
+			{text: FormatDurationSmart(d.P90ElapsedS), fg: m.latencyColor(d.P90ElapsedS), align: 1, w: p90W},
+			{text: FormatUSDAdaptive(d.CostUSD), align: 1, w: costW},
 		}
 		row := m.renderStyledRow(cells, avail, active && idx == cursor)
 		lines = append(lines, row+" "+sb[rowIdx])
@@ -161,9 +169,9 @@ func (m Model) renderAuditDriversPanel(outerW, outerH, page int, active bool) st
 
 	showBar := avail >= 54
 	barW := 6
-	keyW := maxInt(12, avail-30)
+	keyW := maxInt(12, avail-25)
 	if showBar {
-		keyW = maxInt(12, avail-37)
+		keyW = maxInt(12, avail-32)
 	}
 
 	var hdr string
@@ -260,7 +268,7 @@ func (m Model) renderDriverRowWithBar(key string, calls int, p90, cost, maxCost 
 func (m Model) renderAuditAnomaliesPanel(outerW, outerH, page int, active bool) string {
 	innerW := maxInt(20, outerW-4)
 	avail := maxInt(16, innerW-2)
-	slugW := maxInt(10, avail-34)
+	slugW := maxInt(10, avail-32)
 
 	hdr := fmt.Sprintf("  %s %s %s %s %s",
 		PadRight("TYP", 5),

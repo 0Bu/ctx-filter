@@ -859,3 +859,143 @@ func TestHelpModalContentAndScrolling(t *testing.T) {
 		t.Fatalf("expected modal closed and helpScroll reset on Esc")
 	}
 }
+
+func TestTableFullWidthExpansion(t *testing.T) {
+	// 1. callsColsSpec fills full available width across sizes and inspector/scrollbar modes
+	widths := []int{56, 68, 74, 80, 96, 114, 124, 136, 160, 184, 220}
+	for _, iw := range widths {
+		for _, insp := range []bool{false, true} {
+			for _, hasScroll := range []bool{false, true} {
+				cols := callsColsSpec(iw, insp, hasScroll)
+				if cols.contentMax >= 53 && cols.totalWidth() != cols.contentMax {
+					t.Fatalf("callsColsSpec(%d, insp=%v, scroll=%v): totalWidth()=%d != contentMax=%d (%+v)",
+						iw, insp, hasScroll, cols.totalWidth(), cols.contentMax, cols)
+				}
+			}
+		}
+	}
+	wideCols := callsColsSpec(184, false, false)
+	if wideCols.slugW < 40 || wideCols.wsW < 40 || wideCols.tierW < 12 {
+		t.Fatalf("expected wide callsColsSpec(184) to expand slugW/wsW/tierW, got slugW=%d wsW=%d tierW=%d",
+			wideCols.slugW, wideCols.wsW, wideCols.tierW)
+	}
+
+	// 2. Render TabOverview & TabCalls at 188x40 with long slugs/workspaces/tiers untruncated
+	m, _ := newLoadedModel(t)
+	m.showPassDirect = true
+	m.snap.Recent = append([]data.CallEntry{
+		{
+			TS: "2026-12-10T01:24:15+01:00", TSShort: "12-10 01:24:15",
+			Provider: "openai", Backend: "gpt-6-luna", Mode: "run", CmdSlug: "run-contract-tests_sh",
+			Workspace: "daikin-altherma-esp32", RawTokens: 2540, FilteredTokens: 151,
+			SavedTokens: 2390, SavedPct: 94.1, ElapsedS: 1.7, Tier: "std/none", CostUSD: 0.0003,
+		},
+		{
+			TS: "2026-12-10T01:20:00+01:00", TSShort: "12-10 01:20:00",
+			Provider: "local", Backend: "ctx (local)", Mode: "map",
+			Workspace: "issue185_implementation", RawTokens: 72000, FilteredTokens: 4040,
+			SavedTokens: 67960, SavedPct: 94.4, ElapsedS: 0.0, Tier: "map (0-API)", CostUSD: 0.0,
+		},
+		{
+			TS: "2026-12-10T01:15:00+01:00", TSShort: "12-10 01:15:00",
+			Provider: "local", Backend: "ctx (local)", Mode: "run", CmdSlug: "echo",
+			Workspace: "alpha-repo", RawTokens: 100, FilteredTokens: 100,
+			SavedTokens: 0, SavedPct: 0.0, ElapsedS: 0.1, Tier: "pass-direct", CostUSD: 0.0,
+		},
+	}, m.snap.Recent...)
+
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 188, Height: 40})
+	m = next.(Model)
+
+	needles := []string{
+		"run:run-contract-tests_sh",
+		"daikin-altherma-esp32",
+		"issue185_implementation",
+		"map (0-API)",
+		"pass-direct",
+	}
+
+	m.activeTab = TabOverview
+	ovWide := m.View()
+	if lipgloss.Width(ovWide) > 188 || lipgloss.Height(ovWide) > 40 {
+		t.Fatalf("TabOverview exceeded 188x40: %dx%d", lipgloss.Width(ovWide), lipgloss.Height(ovWide))
+	}
+	for _, needle := range needles {
+		if !strings.Contains(ovWide, needle) {
+			t.Fatalf("expected %q untruncated in TabOverview at 188x40, got:\n%s", needle, ovWide)
+		}
+	}
+
+	m.activeTab = TabCalls
+	m.inspectorPref = -1
+	callsNoInsp := m.View()
+	if lipgloss.Width(callsNoInsp) > 188 || lipgloss.Height(callsNoInsp) > 40 {
+		t.Fatalf("TabCalls (no insp) exceeded 188x40: %dx%d", lipgloss.Width(callsNoInsp), lipgloss.Height(callsNoInsp))
+	}
+	for _, needle := range needles {
+		if !strings.Contains(callsNoInsp, needle) {
+			t.Fatalf("expected %q untruncated in TabCalls (no insp) at 188x40, got:\n%s", needle, callsNoInsp)
+		}
+	}
+
+	m.inspectorPref = 1
+	callsWithInsp := m.View()
+	if lipgloss.Width(callsWithInsp) > 188 || lipgloss.Height(callsWithInsp) > 40 {
+		t.Fatalf("TabCalls (with insp) exceeded 188x40: %dx%d", lipgloss.Width(callsWithInsp), lipgloss.Height(callsWithInsp))
+	}
+
+	// 3. Backend-Vergleich at 100x30 (default mode, innerW=96) renders full backend names untruncated
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = next.(Model)
+	m.activeTab = TabOverview
+	ov100 := m.View()
+	for _, label := range []string{"openai (gpt-6-luna)", "local (prestrip/map)"} {
+		if !strings.Contains(ov100, label) {
+			t.Fatalf("expected %q untruncated in Backend-Vergleich at 100x30, got:\n%s", label, ov100)
+		}
+	}
+
+	// 4. TabWorkspaces at 120x35 and 188x40 renders +$1,465.95 untruncated
+	m.activeTab = TabWorkspaces
+	for _, sz := range []struct{ w, h int }{{120, 35}, {188, 40}} {
+		next, _ = m.Update(tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
+		m = next.(Model)
+		wsView := m.View()
+		if lipgloss.Width(wsView) > sz.w || lipgloss.Height(wsView) > sz.h {
+			t.Fatalf("TabWorkspaces exceeded %dx%d: %dx%d", sz.w, sz.h, lipgloss.Width(wsView), lipgloss.Height(wsView))
+		}
+		if !strings.Contains(wsView, "+$1,465.95") {
+			t.Fatalf("expected +$1,465.95 untruncated in TabWorkspaces at %dx%d, got:\n%s", sz.w, sz.h, wsView)
+		}
+	}
+
+	// 5. Clicking every sortable column header in wide TabCalls (200x40, inspector off) sorts accordingly
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 200, Height: 40})
+	m = next.(Model)
+	m.activeTab = TabCalls
+	m.inspectorPref = -1
+	lay := m.computeLayout()
+	expectedSorts := map[CallSort]bool{
+		SortTime:      false,
+		SortWorkspace: false,
+		SortSaved:     false,
+		SortDuration:  false,
+		SortCost:      false,
+		SortRaw:       false,
+	}
+	for _, ch := range lay.callsColHits {
+		cs := CallSort(ch.sortKey)
+		if _, ok := expectedSorts[cs]; ok {
+			expectedSorts[cs] = true
+			m, _ = sendMouse(m, ch.startX+1, lay.callsHeaderY, tea.MouseActionPress, tea.MouseButtonLeft)
+			if m.callSort != cs {
+				t.Fatalf("expected click at x=%d (col %v) to set callSort=%v, got %v", ch.startX+1, cs, cs, m.callSort)
+			}
+		}
+	}
+	for cs, seen := range expectedSorts {
+		if !seen {
+			t.Fatalf("expected sortable column hit for %v at 200x40", cs)
+		}
+	}
+}

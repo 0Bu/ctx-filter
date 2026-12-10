@@ -82,22 +82,59 @@ type callsTableCols struct {
 	contentMax int
 }
 
-func callsColsSpec(innerW int, inspectorOpen bool) callsTableCols {
-	// Reserve 1 char on the right for scrollbar + 1 space gap
-	avail := maxInt(20, innerW-2)
+func distributeExtra(extra int, cols ...*int) {
+	if extra <= 0 || len(cols) == 0 {
+		return
+	}
+	base := extra / len(cols)
+	rem := extra % len(cols)
+	for i, c := range cols {
+		*c += base
+		if i < rem {
+			*c++
+		}
+	}
+}
+
+func (c callsTableCols) totalWidth() int {
+	w := 2 + c.tsW + 1 + c.provW + 1 + c.slugW + 1 + c.savW + 1 + c.pctW + 1 + c.durW
+	if c.showWS {
+		w += 1 + c.wsW
+	}
+	if c.showCost {
+		w += 1 + c.costW
+	}
+	if c.showTier {
+		w += 1 + c.tierW
+	}
+	if c.showRF {
+		w += 1 + c.rfW
+	}
+	if c.showSpool {
+		w += 1 + 2
+	}
+	return w
+}
+
+func callsColsSpec(innerW int, inspectorOpen, hasScroll bool) callsTableCols {
+	avail := maxInt(20, innerW)
+	if hasScroll {
+		// Reserve 1 char on the right for scrollbar + 1 space gap
+		avail = maxInt(16, innerW-2)
+	}
 	c := callsTableCols{
 		tsW:        11,
 		provW:      8,
-		slugW:      12,
-		wsW:        12,
-		savW:       8,
+		slugW:      9,
+		wsW:        10,
+		savW:       7,
 		pctW:       6,
 		durW:       5,
 		costW:      7,
-		tierW:      10,
+		tierW:      11,
 		rfW:        13,
 		compactTS:  true,
-		hasScroll:  true,
+		hasScroll:  hasScroll,
 		contentMax: avail,
 	}
 	if avail >= 68 {
@@ -105,22 +142,14 @@ func callsColsSpec(innerW int, inspectorOpen bool) callsTableCols {
 	}
 	if avail >= 73 {
 		c.showCost = true
-		if avail < 78 {
-			c.slugW = 11
-			c.wsW = 10
-			c.savW = 7
-		}
 	}
-	if avail >= 92 && !inspectorOpen {
+	if avail >= 80 {
+		c.savW = 8
+		c.durW = 6
+	}
+	if avail >= 92 && (!inspectorOpen || avail >= 112) {
 		c.tsW = 14
 		c.compactTS = false
-		c.slugW = 16
-		c.wsW = 16
-		c.savW = 9
-		c.durW = 6
-	} else if avail >= 86 {
-		c.slugW = 15
-		c.wsW = 15
 		c.savW = 9
 	}
 	if avail >= 108 {
@@ -128,12 +157,46 @@ func callsColsSpec(innerW int, inspectorOpen bool) callsTableCols {
 	}
 	if avail >= 124 {
 		c.showRF = true
-		c.wsW = 18
-		c.slugW = 18
 	}
 	if avail >= 136 {
 		c.showSpool = true
-		c.wsW = 20
+	}
+
+	extra := avail - c.totalWidth()
+	if extra < 0 {
+		c.slugW = maxInt(4, c.slugW+extra)
+		return c
+	}
+	if extra > 0 {
+		if c.showTier && extra >= 16 {
+			c.tierW++
+			extra--
+		}
+		if c.showCost && extra >= 26 {
+			c.costW++
+			extra--
+		}
+		if c.showRF && extra >= 26 {
+			c.rfW++
+			extra--
+		}
+		if c.showTier && extra >= 34 {
+			add := minInt(2, extra)
+			c.tierW += add
+			extra -= add
+		}
+	}
+	if extra > 0 {
+		if c.showWS {
+			diff := minInt(extra, c.wsW-c.slugW)
+			if diff > 0 {
+				c.slugW += diff
+				extra -= diff
+			}
+			distributeExtra(extra, &c.slugW, &c.wsW)
+		} else {
+			c.slugW += extra
+		}
 	}
 	return c
 }
@@ -178,7 +241,7 @@ func wsColsSpec(innerW int) wsTableCols {
 		c.showBar = true
 		fixed += 1 + c.barW + 1 + c.pctW
 	}
-	c.nameW = maxInt(10, avail-fixed-1)
+	c.nameW = maxInt(10, avail-fixed-3)
 	return c
 }
 
@@ -367,7 +430,7 @@ func (m Model) computeLayout() layoutMetrics {
 }
 
 func computeCallsColHits(innerW int, inspectorOpen bool) []colHit {
-	cols := callsColsSpec(innerW, inspectorOpen)
+	cols := callsColsSpec(innerW, inspectorOpen, true)
 	// Prefix of 2 chars ("▌ " or "  ") inside panel content starting at X=2
 	x := 4
 	hits := make([]colHit, 0, 6)

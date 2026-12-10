@@ -52,40 +52,55 @@ func (m Model) renderOverviewCompPanel(outerW, innerW, outerH int) string {
 	wide := innerW >= 106
 	ultraNarrow := innerW < 66
 
-	var hdr string
+	var (
+		backendW, callsW, rfW, savW, pctW, durW, costW, netW int
+		hdr                                                  string
+	)
 	switch {
 	case wide:
+		backendW, callsW, rfW, savW, pctW, durW, costW, netW = 21, 12, 17, 9, 6, 7, 9, 11
+		distributeExtra(innerW-101, &backendW, &callsW, &rfW, &savW, &pctW, &durW, &costW, &netW)
 		callsHdr := "CALLS"
 		if m.overviewScope == ScopeAll {
 			callsHdr = "CALLS (HEU)"
 		}
 		hdr = fmt.Sprintf("  %s %s %s %s %s %s %s %s",
-			PadRight("BACKEND", 21),
-			PadLeft(callsHdr, 12),
-			PadLeft("ROH → FILTER", 17),
-			PadLeft("GESPART", 9),
-			PadLeft("%", 6),
-			PadLeft("Ø ZEIT", 7),
-			PadLeft("KOSTEN", 9),
-			PadLeft("NETTO ×5", 11),
+			PadRight("BACKEND", backendW),
+			PadLeft(callsHdr, callsW),
+			PadLeft("ROH → FILTER", rfW),
+			PadLeft("GESPART", savW),
+			PadLeft("%", pctW),
+			PadLeft("Ø ZEIT", durW),
+			PadLeft("KOSTEN", costW),
+			PadLeft("NETTO ×5", netW),
 		)
 	case ultraNarrow:
+		backendW, callsW, savW, pctW, costW, netW = 9, 7, 8, 5, 7, 10
+		distributeExtra(innerW-53, &backendW, &callsW, &savW, &pctW, &costW, &netW)
 		hdr = fmt.Sprintf("  %s %s %s %s %s %s",
-			PadRight("BACKEND", 9),
-			PadLeft("CALLS", 7),
-			PadLeft("GESPART", 8),
-			PadLeft("%", 5),
-			PadLeft("KOSTEN", 7),
-			PadLeft("NETTO×5", 10),
+			PadRight("BACKEND", backendW),
+			PadLeft("CALLS", callsW),
+			PadLeft("GESPART", savW),
+			PadLeft("%", pctW),
+			PadLeft("KOSTEN", costW),
+			PadLeft("NETTO×5", netW),
 		)
 	default:
+		backendW, callsW, savW, pctW, costW, netW = 15, 9, 9, 6, 8, 11
+		extra := innerW - 65
+		if extra > 0 {
+			addBackend := minInt(6, extra)
+			backendW += addBackend
+			extra -= addBackend
+			distributeExtra(extra, &backendW, &callsW, &savW, &pctW, &costW, &netW)
+		}
 		hdr = fmt.Sprintf("  %s %s %s %s %s %s",
-			PadRight("BACKEND", 15),
-			PadLeft("CALLS", 9),
-			PadLeft("GESPART", 9),
-			PadLeft("%", 6),
-			PadLeft("KOSTEN", 8),
-			PadLeft("NETTO×5", 11),
+			PadRight("BACKEND", backendW),
+			PadLeft("CALLS", callsW),
+			PadLeft("GESPART", savW),
+			PadLeft("%", pctW),
+			PadLeft("KOSTEN", costW),
+			PadLeft("NETTO×5", netW),
 		)
 	}
 
@@ -120,38 +135,38 @@ func (m Model) renderOverviewCompPanel(outerW, innerW, outerH int) string {
 		case wide:
 			rohFilt := fmt.Sprintf("%s→%s", FormatCompactTokens(r.agg.RawSum), FormatCompactTokens(r.agg.FilteredSum))
 			cells := []styledCell{
-				{text: r.label, fg: m.providerColor(r.prov), bold: r.bold, w: 21},
-				{text: callsTxt, bold: r.bold, align: 1, w: 12},
-				{text: rohFilt, fg: &m.styles.MutedColor, bold: r.bold, align: 1, w: 17},
-				{text: savTxt, fg: m.signedColor(float64(r.agg.SavedDirect)), bold: r.bold, align: 1, w: 9},
-				{text: pctTxt, fg: m.savingsColor(r.agg.PctDirect), bold: r.bold, align: 1, w: 6},
-				{text: FormatDurationSmart(r.agg.AvgElapsedS), fg: m.latencyColor(r.agg.AvgElapsedS), bold: r.bold, align: 1, w: 7},
-				{text: costTxt, bold: r.bold, align: 1, w: 9},
-				{text: netTxt, fg: m.signedColor(r.agg.Net5x), bold: true, align: 1, w: 11},
+				{text: r.label, fg: m.providerColor(r.prov), bold: r.bold, w: backendW},
+				{text: callsTxt, bold: r.bold, align: 1, w: callsW},
+				{text: rohFilt, fg: &m.styles.MutedColor, bold: r.bold, align: 1, w: rfW},
+				{text: savTxt, fg: m.signedColor(float64(r.agg.SavedDirect)), bold: r.bold, align: 1, w: savW},
+				{text: pctTxt, fg: m.savingsColor(r.agg.PctDirect), bold: r.bold, align: 1, w: pctW},
+				{text: FormatDurationSmart(r.agg.AvgElapsedS), fg: m.latencyColor(r.agg.AvgElapsedS), bold: r.bold, align: 1, w: durW},
+				{text: costTxt, bold: r.bold, align: 1, w: costW},
+				{text: netTxt, fg: m.signedColor(r.agg.Net5x), bold: true, align: 1, w: netW},
 			}
 			lines = append(lines, m.renderStyledRow(cells, innerW, false))
 		case ultraNarrow:
 			narrowCalls := FormatCompactTokens(int64(r.agg.Calls))
-			if m.overviewScope == ScopeAll && len(fmt.Sprintf("%d(%d)", r.agg.Calls, r.tod.Calls)) <= 7 {
+			if m.overviewScope == ScopeAll && len(fmt.Sprintf("%d(%d)", r.agg.Calls, r.tod.Calls)) <= callsW {
 				narrowCalls = fmt.Sprintf("%d(%d)", r.agg.Calls, r.tod.Calls)
 			}
 			cells := []styledCell{
-				{text: r.shortLabel, fg: m.providerColor(r.prov), bold: r.bold, w: 9},
-				{text: narrowCalls, bold: r.bold, align: 1, w: 7},
-				{text: savTxt, fg: m.signedColor(float64(r.agg.SavedDirect)), bold: r.bold, align: 1, w: 8},
-				{text: pctTxt, fg: m.savingsColor(r.agg.PctDirect), bold: r.bold, align: 1, w: 5},
-				{text: costTxt, bold: r.bold, align: 1, w: 7},
-				{text: netTxt, fg: m.signedColor(r.agg.Net5x), bold: true, align: 1, w: 10},
+				{text: r.shortLabel, fg: m.providerColor(r.prov), bold: r.bold, w: backendW},
+				{text: narrowCalls, bold: r.bold, align: 1, w: callsW},
+				{text: savTxt, fg: m.signedColor(float64(r.agg.SavedDirect)), bold: r.bold, align: 1, w: savW},
+				{text: pctTxt, fg: m.savingsColor(r.agg.PctDirect), bold: r.bold, align: 1, w: pctW},
+				{text: costTxt, bold: r.bold, align: 1, w: costW},
+				{text: netTxt, fg: m.signedColor(r.agg.Net5x), bold: true, align: 1, w: netW},
 			}
 			lines = append(lines, m.renderStyledRow(cells, innerW, false))
 		default:
 			cells := []styledCell{
-				{text: r.label, fg: m.providerColor(r.prov), bold: r.bold, w: 15},
-				{text: callsTxt, bold: r.bold, align: 1, w: 9},
-				{text: savTxt, fg: m.signedColor(float64(r.agg.SavedDirect)), bold: r.bold, align: 1, w: 9},
-				{text: pctTxt, fg: m.savingsColor(r.agg.PctDirect), bold: r.bold, align: 1, w: 6},
-				{text: costTxt, bold: r.bold, align: 1, w: 8},
-				{text: netTxt, fg: m.signedColor(r.agg.Net5x), bold: true, align: 1, w: 11},
+				{text: r.label, fg: m.providerColor(r.prov), bold: r.bold, w: backendW},
+				{text: callsTxt, bold: r.bold, align: 1, w: callsW},
+				{text: savTxt, fg: m.signedColor(float64(r.agg.SavedDirect)), bold: r.bold, align: 1, w: savW},
+				{text: pctTxt, fg: m.savingsColor(r.agg.PctDirect), bold: r.bold, align: 1, w: pctW},
+				{text: costTxt, bold: r.bold, align: 1, w: costW},
+				{text: netTxt, fg: m.signedColor(r.agg.Net5x), bold: true, align: 1, w: netW},
 			}
 			lines = append(lines, m.renderStyledRow(cells, innerW, false))
 		}
@@ -322,14 +337,14 @@ func (m Model) renderOverviewPreviewPanel(outerW, innerW, outerH, page int) stri
 	limit := minInt(page, len(calls))
 
 	lines := make([]string, 0, page+1)
-	cols := callsColsSpec(innerW, false)
-	lines = append(lines, m.renderCallsTableHeader(innerW, cols, false))
+	cols := callsColsSpec(innerW, false, false)
+	lines = append(lines, m.renderCallsTableHeader(cols.contentMax, cols, false))
 
 	if len(calls) == 0 {
 		lines = append(lines, m.styles.Muted.Render("  (keine gefilterten Aufrufe — [p] für pass-direct)"))
 	} else {
 		for i := 0; i < limit; i++ {
-			lines = append(lines, m.renderCallTableRow(calls[i], innerW, cols, i == m.overviewCursor))
+			lines = append(lines, m.renderCallTableRow(calls[i], cols.contentMax, cols, i == m.overviewCursor))
 		}
 	}
 
