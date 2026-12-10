@@ -1,6 +1,7 @@
 package filter
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -242,18 +243,34 @@ func resolveTeeTargetFile(spec string) (string, error) {
 	if IsSensitivePath(expanded) {
 		return "", fmt.Errorf("Zugriff verweigert (sensible Datei): %s", spec)
 	}
+	candPath := expanded
 	if !strings.ContainsRune(expanded, filepath.Separator) {
 		for _, cand := range CandidateTeeDirs() {
 			p := filepath.Join(cand.Dir, expanded)
-			if st, err := os.Stat(p); err == nil && !st.IsDir() {
-				return p, nil
+			if st, err := os.Lstat(p); err == nil && !st.IsDir() {
+				candPath = p
+				break
 			}
 		}
 	}
-	if st, err := os.Stat(expanded); err != nil || st.IsDir() {
+	target, err := filepath.EvalSymlinks(candPath)
+	if errors.Is(err, os.ErrNotExist) {
 		return "", fmt.Errorf("Tee-Log nicht gefunden: %s", spec)
 	}
-	return expanded, nil
+	if err != nil {
+		return "", err
+	}
+	if IsSensitivePath(target) {
+		return "", fmt.Errorf("Zugriff verweigert (sensible Datei): %s", spec)
+	}
+	st, err := os.Stat(target)
+	if err != nil {
+		return "", fmt.Errorf("Tee-Log nicht gefunden: %s", spec)
+	}
+	if !st.Mode().IsRegular() {
+		return "", fmt.Errorf("Keine reguläre Datei: %s", spec)
+	}
+	return target, nil
 }
 
 // RunTeeCLI handles `ctx tee <list|search>` subcommands locally without any LLM API call.
@@ -357,7 +374,7 @@ func RunTeeCLI(rest []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "[ctx] %v\n", err)
 			return 1
 		}
-		raw, err := os.ReadFile(targetPath)
+		raw, _, err := readFilterFile(targetPath, MaxCaptureBytes, true)
 		if err != nil {
 			fmt.Fprintf(stderr, "[ctx] Fehler beim Lesen von %s: %v\n", targetPath, err)
 			return 1

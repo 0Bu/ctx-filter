@@ -15,13 +15,15 @@ import (
 	"sync"
 	"syscall"
 	"time"
+	"unicode/utf8"
 
 	"github.com/0Bu/ctx-filter/internal/data"
 )
 
 type lockedCountBuffer struct {
 	mu           sync.Mutex
-	buf          bytes.Buffer
+	buf          []byte
+	start        int
 	bytesWritten int64
 	linesWritten int64
 }
@@ -31,7 +33,19 @@ func (b *lockedCountBuffer) Write(p []byte) (int, error) {
 	defer b.mu.Unlock()
 	b.bytesWritten += int64(len(p))
 	b.linesWritten += int64(bytes.Count(p, []byte{'\n'}))
-	return b.buf.Write(p)
+	tail := p
+	if len(tail) > MaxCaptureBytes {
+		tail = tail[len(tail)-MaxCaptureBytes:]
+	}
+	if len(b.buf) < MaxCaptureBytes {
+		n := minInt(len(tail), MaxCaptureBytes-len(b.buf))
+		b.buf = append(b.buf, tail[:n]...)
+		tail = tail[n:]
+	}
+	n := copy(b.buf[b.start:], tail)
+	copy(b.buf, tail[n:])
+	b.start = (b.start + len(tail)) % MaxCaptureBytes
+	return len(p), nil
 }
 
 func (b *lockedCountBuffer) Stats() (bytesWritten, linesWritten int64) {
@@ -43,8 +57,20 @@ func (b *lockedCountBuffer) Stats() (bytesWritten, linesWritten int64) {
 func (b *lockedCountBuffer) Bytes() []byte {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	out := make([]byte, b.buf.Len())
-	copy(out, b.buf.Bytes())
+	var out []byte
+	if omitted := b.bytesWritten - int64(len(b.buf)); omitted > 0 {
+		out = fmt.Appendf(out, "[... %d Bytes am Anfang gekürzt ...]\n", omitted)
+	}
+	prefixLen := len(out)
+	out = append(out, b.buf[b.start:]...)
+	out = append(out, b.buf[:b.start]...)
+	if prefixLen > 0 {
+		start := prefixLen
+		for start < len(out) && !utf8.RuneStart(out[start]) {
+			start++
+		}
+		out = append(out[:prefixLen], out[start:]...)
+	}
 	return out
 }
 
@@ -180,17 +206,37 @@ func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
 	return normalizeBackendName(defaultBackend), allowFallback, rest, nil
 }
 
-func runGitDiff(args []string, stderr io.Writer) []byte {
+func runGitDiff(ctx context.Context, args []string, stderr io.Writer) ([]byte, error) {
 	gitArgs := append([]string{"diff"}, args...)
-	cmd := exec.Command("git", gitArgs...)
-	var outBuf, errBuf bytes.Buffer
-	cmd.Stdout = &outBuf
-	cmd.Stderr = &errBuf
+	cmd := exec.CommandContext(ctx, "git", gitArgs...)
+	var output lockedCountBuffer
+	cmd.Stdout = &output
+	cmd.Stderr = stderr
 	err := cmd.Run()
-	if err != nil && errBuf.Len() > 0 && stderr != nil {
-		_, _ = stderr.Write(errBuf.Bytes())
+	n, _ := output.Stats()
+	if err != nil {
+		var exitErr *exec.ExitError
+		diffFound := n > 0 && errors.As(err, &exitErr) && exitErr.ExitCode() == 1 &&
+			(hasFlag(args, "--exit-code") || hasFlag(args, "--no-index"))
+		if !diffFound {
+			return nil, fmt.Errorf("git diff: %w", err)
+		}
 	}
-	return outBuf.Bytes()
+	if n > MaxCaptureBytes {
+		return nil, fmt.Errorf("Git-Diff überschreitet das Eingabelimit (%d Bytes)", MaxCaptureBytes)
+	}
+	return output.Bytes(), nil
+}
+
+func readDiffInput(stdin io.Reader) ([]byte, error) {
+	if stdin == nil {
+		return nil, nil
+	}
+	raw, err := io.ReadAll(io.LimitReader(stdin, MaxCaptureBytes+1))
+	if err == nil && len(raw) > MaxCaptureBytes {
+		return nil, fmt.Errorf("Diff überschreitet das Eingabelimit (%d Bytes)", MaxCaptureBytes)
+	}
+	return raw, err
 }
 
 func parseStatsLimit(rest []string, def int) (int, error) {
@@ -426,7 +472,7 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 		return 0
 	}
 
-	if hasJSON {
+	if hasJSON || hasFlag(rest, "--balance-only") {
 		limit, err := parseStatsLimit(rest, 500)
 		if err != nil {
 			fmt.Fprintf(stderr, "[ctx] %v\n", err)
@@ -572,17 +618,17 @@ func RunCLI(
 	exitCode := 0
 	inferredCWD := SafeGetcwd()
 
-	writeTeeHint := func(slug string, origRaw []byte, ensureLeadingNewline bool, prevOutput []byte) {
+	writeTeeHint := func(w io.Writer, slug string, origRaw []byte, ensureLeadingNewline bool, prevOutput []byte) {
 		teePath, anchors := SaveTeeRawLogWithAnchors(slug, origRaw)
-		if teePath == "" {
+		if teePath == "" || w == nil {
 			return
 		}
 		if ensureLeadingNewline && len(prevOutput) > 0 && prevOutput[len(prevOutput)-1] != '\n' {
-			fmt.Fprintln(stdout)
+			fmt.Fprintln(w)
 		}
-		fmt.Fprintf(stdout, "[Roh-Log: %s]\n", teePath)
+		fmt.Fprintf(w, "[Roh-Log: %s]\n", teePath)
 		if len(anchors) > 0 {
-			fmt.Fprintf(stdout, "[Roh-Log-Anker: %s | Suche: ctx tee search latest \"<muster>\"]\n", strings.Join(anchors, ", "))
+			fmt.Fprintf(w, "[Roh-Log-Anker: %s | Suche: ctx tee search latest \"<muster>\"]\n", strings.Join(anchors, ", "))
 		}
 	}
 
@@ -590,7 +636,7 @@ func RunCLI(
 		if !teeEligible || len(teeRawBytes) == 0 {
 			return
 		}
-		writeTeeHint(teeSlug, teeRawBytes, false, nil)
+		writeTeeHint(stdout, teeSlug, teeRawBytes, false, nil)
 	}
 
 	switch mode {
@@ -616,6 +662,10 @@ func RunCLI(
 		}
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		var outBuf lockedCountBuffer
+		// A separate process group cannot read directly from the controlling terminal.
+		if !stdinIsTTY {
+			cmd.Stdin = stdin
+		}
 		cmd.Stdout = &outBuf
 		cmd.Stderr = &outBuf
 		if startErr := cmd.Start(); startErr != nil {
@@ -677,6 +727,9 @@ func RunCLI(
 					fmt.Fprintln(stdout, strings.Join(tailLines, "\n"))
 				}
 				fmt.Fprintf(stdout, "\n[ctx: COMMAND_TIMEOUT nach %ds — Prozessgruppe beendet | Exit-Code: 124]\n", timeoutS)
+				if bytes.IndexByte(tailBytes[:min(4096, len(tailBytes))], 0) < 0 {
+					writeTeeHint(stderr, BuildTeeSlug(rest), tailBytes, false, nil)
+				}
 				return 124
 			case <-ctx.Done():
 				pid := cmd.Process.Pid
@@ -692,6 +745,9 @@ func RunCLI(
 			var exitErr *exec.ExitError
 			if errors.As(runErr, &exitErr) {
 				exitCode = exitErr.ExitCode()
+				if status, ok := exitErr.Sys().(syscall.WaitStatus); ok && status.Signaled() {
+					exitCode = 128 + int(status.Signal())
+				}
 			} else if errors.Is(runErr, exec.ErrNotFound) || errors.Is(runErr, os.ErrNotExist) {
 				fmt.Fprintf(stderr, "[ctx] Befehl nicht gefunden: %v\n", runErr)
 				return 127
@@ -718,6 +774,9 @@ func RunCLI(
 		if FitsPassthrough(rawBytes) {
 			RecordLocalStatsWithSlug("run", len(rawBytes), len(rawBytes), time.Since(tRun).Seconds(), "pass-direct", inferredCWD, runSlug, stderr)
 			_, _ = stdout.Write(rawBytes)
+			if exitCode != 0 {
+				writeTeeHint(stderr, runSlug, rawBytes, false, rawBytes)
+			}
 			return exitCode
 		}
 
@@ -736,8 +795,8 @@ func RunCLI(
 			}
 			RecordLocalStatsWithSlug("run", inLen, len(rawBytes), time.Since(tRun).Seconds(), tierName, inferredCWD, runSlug, stderr)
 			_, _ = stdout.Write(rawBytes)
-			if tierName == "pass-strip" && (exitCode != 0 || origLen >= TeeMinArchiveBytes) {
-				writeTeeHint(runSlug, origRawBytes, true, rawBytes)
+			if exitCode != 0 || (tierName == "pass-strip" && origLen >= TeeMinArchiveBytes) {
+				writeTeeHint(stdout, runSlug, origRawBytes, true, rawBytes)
 			}
 			return exitCode
 		}
@@ -779,24 +838,28 @@ func RunCLI(
 			"Nenne exakt Datei:Zeile pro Befund oder 'CLEAN', falls unauffällig."
 		tHyg := time.Now()
 		if stdinIsTTY || len(rest) > 0 {
-			rawBytes = runGitDiff(rest, stderr)
-			if len(bytes.TrimSpace(rawBytes)) == 0 && len(rest) == 0 {
-				rawBytes = runGitDiff([]string{"--staged"}, stderr)
+			rawBytes, err = runGitDiff(ctx, rest, stderr)
+			if err == nil && len(bytes.TrimSpace(rawBytes)) == 0 && len(rest) == 0 {
+				rawBytes, err = runGitDiff(ctx, []string{"--staged"}, stderr)
 			}
 		} else {
-			rawBytes, _ = io.ReadAll(stdin)
+			rawBytes, err = readDiffInput(stdin)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "[ctx] %v\n", err)
+			return 1
 		}
 		if len(bytes.TrimSpace(rawBytes)) == 0 {
 			fmt.Fprintln(stdout, "Kein Diff für Hygiene-Prüfung gefunden.")
 			return 0
 		}
 		origLen := len(rawBytes)
-		var hadSensitive bool
-		rawBytes, hadSensitive = PrestripDiff(rawBytes, true)
+		var onlyGenerated bool
+		rawBytes, _, onlyGenerated = prestripDiff(rawBytes, true)
 		if origLen > len(rawBytes) {
 			prestripSavedTokens = (origLen - len(rawBytes)) / 4
 		}
-		if !HasRemainingDiffHunks(rawBytes) && !hadSensitive {
+		if onlyGenerated {
 			msg := "CLEAN (nur generierte/Lockfile-Dateien im Diff; lokal übersprungen)"
 			fmt.Fprintln(stdout, msg)
 			if prestripSavedTokens > 0 {
@@ -856,7 +919,7 @@ func RunCLI(
 			RecordLocalStats("log", inLen, len(rawBytes), time.Since(tLog).Seconds(), tierName, inferredCWD, stderr)
 			_, _ = stdout.Write(rawBytes)
 			if tierName == "pass-strip" && logFromStdin && origLen >= TeeMinArchiveBytes {
-				writeTeeHint("log_stdin", origRawBytes, true, rawBytes)
+				writeTeeHint(stdout, "log_stdin", origRawBytes, true, rawBytes)
 			}
 			return 0
 		}
@@ -870,9 +933,13 @@ func RunCLI(
 		tDiff := time.Now()
 		taskPrompt = "Fasse die Änderungen dieses Git-Diffs kompakt pro Datei zusammen und nenne potenzielle Risiken oder Fehler."
 		if stdinIsTTY || len(rest) > 0 {
-			rawBytes = runGitDiff(rest, stderr)
+			rawBytes, err = runGitDiff(ctx, rest, stderr)
 		} else {
-			rawBytes, _ = io.ReadAll(stdin)
+			rawBytes, err = readDiffInput(stdin)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "[ctx] %v\n", err)
+			return 1
 		}
 		if len(bytes.TrimSpace(rawBytes)) == 0 {
 			fmt.Fprintln(stdout, "Kein Diff vorhanden.")
@@ -902,9 +969,13 @@ func RunCLI(
 
 	case "commit":
 		taskPrompt = "Erstelle eine präzise Conventional-Commit-Message (1 Titelzeile + max. 5 Bullet-Points) für diesen Diff."
-		rawBytes = runGitDiff([]string{"--staged"}, stderr)
-		if len(bytes.TrimSpace(rawBytes)) == 0 {
-			rawBytes = runGitDiff(nil, stderr)
+		rawBytes, err = runGitDiff(ctx, []string{"--staged"}, stderr)
+		if err == nil && len(bytes.TrimSpace(rawBytes)) == 0 {
+			rawBytes, err = runGitDiff(ctx, nil, stderr)
+		}
+		if err != nil {
+			fmt.Fprintf(stderr, "[ctx] %v\n", err)
+			return 1
 		}
 		if len(bytes.TrimSpace(rawBytes)) == 0 {
 			fmt.Fprintln(stdout, "Keine Änderungen für Commit-Entwurf gefunden.")
@@ -924,7 +995,11 @@ func RunCLI(
 		if stdinIsTTY {
 			hasRawInput = false
 		} else {
-			rawBytes, _ = io.ReadAll(stdin)
+			rawBytes, err = readLogStream(stdin)
+			if err != nil {
+				fmt.Fprintf(stderr, "[ctx] %v\n", err)
+				return 1
+			}
 			if len(bytes.TrimSpace(rawBytes)) == 0 {
 				hasRawInput = false
 			}
@@ -947,12 +1022,16 @@ func RunCLI(
 	if ResolveCacheEnabled() && IsCacheableMode(mode) {
 		if cacheTTL := ResolveCacheTTL(); cacheTTL > 0 {
 			providerKey := "openai"
-			modelKey, routingTag, effortKey := ResolveOpenAIModel(), "", ResolveOpenAIEffort(mode)
+			modelKey, routingTag, effortKey := ResolveOpenAIModel(), ResolveOpenAIBaseURL(), ResolveOpenAIEffort(mode)
 			switch backend {
 			case "openrouter", "or":
 				eff, _ := ResolveOpenRouterReasoning(mode)
 				providerKey = "openrouter"
-				modelKey, routingTag, effortKey = ResolveOpenRouterModel(), OpenRouterRoutingCacheTag(), eff
+				modelKey, routingTag, effortKey = ResolveOpenRouterModel(), ResolveOpenRouterBaseURL()+"\x00"+OpenRouterRoutingCacheTag(), eff
+			}
+			if allowFallback {
+				routingTag += "\x00fallback\x00" + ResolveOpenAIBaseURL() + "\x00" + ResolveOpenAIModel() +
+					"\x00" + ResolveOpenRouterBaseURL() + "\x00" + ResolveOpenRouterModel() + "\x00" + OpenRouterRoutingCacheTag()
 			}
 			cacheInput := RedactSecrets(userContent)
 			switch {

@@ -4,7 +4,7 @@ Single-binary Go pre-filter CLI and Bubble Tea TUI for AI coding agents. Compres
 
 ## Install
 
-Requires Go 1.24.2+:
+Requires Go 1.24.2+ and a Unix-like system. CI runs on Linux. Windows users can build and run it inside WSL.
 
 ```bash
 go build -o ~/.local/bin/ctx ./cmd/ctx

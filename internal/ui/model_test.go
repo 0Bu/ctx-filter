@@ -1488,3 +1488,13 @@ func TestComprehensiveDisplayLayoutAndAuditFixes(t *testing.T) {
 		t.Fatalf("expected Tier and Spool preserved in ModalDetail at 60x16, got:\n%s", md60)
 	}
 }
+
+func TestPausedBalanceTickOnlyReschedules(t *testing.T) {
+	model := NewModel(&mockClient{}, Config{})
+	model.paused = true
+	model.balanceInFlight = false
+	updated, cmd := model.Update(tickBalanceMsg{})
+	if updated.(Model).balanceInFlight || cmd == nil {
+		t.Fatal("paused balance tick should reschedule without starting a fetch")
+	}
+}
