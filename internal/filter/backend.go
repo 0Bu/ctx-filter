@@ -626,6 +626,7 @@ func CallOpenRouter(ctx context.Context, userContent string, systemOverheadToken
 	}
 
 	model := ResolveOpenRouterModel()
+	fallbackModels := ResolveOpenRouterFallbackModels()
 	baseURL := ResolveOpenRouterBaseURL()
 	effort, explicitEffort := ResolveOpenRouterReasoning(mode)
 	provCfg := ResolveOpenRouterProviderConfig()
@@ -637,6 +638,21 @@ func CallOpenRouter(ctx context.Context, userContent string, systemOverheadToken
 			{"role": "system", "content": SystemPrompt},
 			{"role": "user", "content": sanitized},
 		},
+	}
+	if len(fallbackModels) > 0 {
+		models := make([]string, 0, 1+len(fallbackModels))
+		seen := map[string]bool{model: true}
+		models = append(models, model)
+		for _, fb := range fallbackModels {
+			if fb == "" || seen[fb] {
+				continue
+			}
+			seen[fb] = true
+			models = append(models, fb)
+		}
+		if len(models) > 1 {
+			body["models"] = models
+		}
 	}
 	if effort == "" || effort == "none" {
 		body["temperature"] = 0.1

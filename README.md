@@ -20,6 +20,9 @@ ctx run go test -v ./...         # filter command output (preserves exit code)
 ctx --backend flex run pytest -q # use 50% cheaper Flex tier with standard fallback
 ctx map ./internal               # zero-token symbol map
 ctx read -q "Why did this fail?" build.log
+ctx tee list                     # list archived raw-log tee files
+ctx tee search latest "error:"   # search archived tee log locally (0 API tokens)
+ctx rewrite "go test ./..."      # check/rewrite single heavy shell command
 ctx diff                         # summarize working-tree diff
 ctx hygiene --staged             # screen staged changes for secrets/bugs
 ctx commit                       # draft Conventional Commit message

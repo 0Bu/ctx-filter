@@ -541,6 +541,18 @@ func RunCLI(
 		return RunMapMode(rest, stdout, stderr)
 	}
 
+	if mode == "tee" {
+		return RunTeeCLI(rest, stdout, stderr)
+	}
+
+	if mode == "rewrite" {
+		return RunRewriteCLI(rest, stdout, stderr)
+	}
+
+	if mode == "hook" {
+		return RunHookCLI(rest, stdin, stdout, stderr)
+	}
+
 	switch mode {
 	case "log", "diff", "commit", "ask", "run", "read", "hygiene":
 	default:
@@ -560,13 +572,25 @@ func RunCLI(
 	exitCode := 0
 	inferredCWD := SafeGetcwd()
 
+	writeTeeHint := func(slug string, origRaw []byte, ensureLeadingNewline bool, prevOutput []byte) {
+		teePath, anchors := SaveTeeRawLogWithAnchors(slug, origRaw)
+		if teePath == "" {
+			return
+		}
+		if ensureLeadingNewline && len(prevOutput) > 0 && prevOutput[len(prevOutput)-1] != '\n' {
+			fmt.Fprintln(stdout)
+		}
+		fmt.Fprintf(stdout, "[Roh-Log: %s]\n", teePath)
+		if len(anchors) > 0 {
+			fmt.Fprintf(stdout, "[Roh-Log-Anker: %s | Suche: ctx tee search latest \"<muster>\"]\n", strings.Join(anchors, ", "))
+		}
+	}
+
 	emitTeeHint := func() {
 		if !teeEligible || len(teeRawBytes) == 0 {
 			return
 		}
-		if teePath := SaveTeeRawLog(teeSlug, teeRawBytes); teePath != "" {
-			fmt.Fprintf(stdout, "[Roh-Log: %s]\n", teePath)
-		}
+		writeTeeHint(teeSlug, teeRawBytes, false, nil)
 	}
 
 	switch mode {
@@ -713,12 +737,7 @@ func RunCLI(
 			RecordLocalStatsWithSlug("run", inLen, len(rawBytes), time.Since(tRun).Seconds(), tierName, inferredCWD, runSlug, stderr)
 			_, _ = stdout.Write(rawBytes)
 			if tierName == "pass-strip" && (exitCode != 0 || origLen >= TeeMinArchiveBytes) {
-				if teePath := SaveTeeRawLog(runSlug, origRawBytes); teePath != "" {
-					if len(rawBytes) > 0 && rawBytes[len(rawBytes)-1] != '\n' {
-						fmt.Fprintln(stdout)
-					}
-					fmt.Fprintf(stdout, "[Roh-Log: %s]\n", teePath)
-				}
+				writeTeeHint(runSlug, origRawBytes, true, rawBytes)
 			}
 			return exitCode
 		}
@@ -837,12 +856,7 @@ func RunCLI(
 			RecordLocalStats("log", inLen, len(rawBytes), time.Since(tLog).Seconds(), tierName, inferredCWD, stderr)
 			_, _ = stdout.Write(rawBytes)
 			if tierName == "pass-strip" && logFromStdin && origLen >= TeeMinArchiveBytes {
-				if teePath := SaveTeeRawLog("log_stdin", origRawBytes); teePath != "" {
-					if len(rawBytes) > 0 && rawBytes[len(rawBytes)-1] != '\n' {
-						fmt.Fprintln(stdout)
-					}
-					fmt.Fprintf(stdout, "[Roh-Log: %s]\n", teePath)
-				}
+				writeTeeHint("log_stdin", origRawBytes, true, rawBytes)
 			}
 			return 0
 		}
@@ -943,8 +957,11 @@ func RunCLI(
 				tierKey = "default"
 			}
 			cacheInput := RedactSecrets(userContent)
-			if mode == "run" && exitCode == 0 {
-				cacheInput = NormalizeCacheKeyContent(cacheInput)
+			switch {
+			case mode == "run" && exitCode == 0:
+				cacheInput = NormalizeCacheKeyVolatile(cacheInput, true)
+			case mode == "log":
+				cacheInput = NormalizeCacheKeyVolatile(cacheInput, true)
 			}
 			cacheKey = ComputeResponseCacheKey(mode, backend, tierKey, modelKey, effortKey, cacheInput)
 			tCache := time.Now()

@@ -2,9 +2,12 @@ package filter
 
 import (
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -61,15 +64,68 @@ func BuildTeeSlug(cmdArgs []string) string {
 	return slug
 }
 
-// SaveTeeRawLog archives a tail-trimmed, ANSI-stripped, secret-redacted copy of origRawBytes
-// into the bounded tee ringbuffer directory and returns its path (or "" if disabled/unwritable).
-func SaveTeeRawLog(slug string, origRawBytes []byte) string {
+// ExtractTeeSignalAnchors scans 1-indexed lines for real error/signal lines, merges nearby hits
+// within 15 lines into compact L<start>-L<end> ranges, and returns up to maxAnchors formatted anchors.
+func ExtractTeeSignalAnchors(cleaned string, maxAnchors int) []string {
+	if strings.TrimSpace(cleaned) == "" {
+		return nil
+	}
+	if maxAnchors <= 0 {
+		maxAnchors = 5
+	}
+	lines := splitLinesLikePython(cleaned)
+	type span struct {
+		start int
+		end   int
+	}
+	var spans []span
+	for idx, ln := range lines {
+		trimmed := strings.TrimSpace(ln)
+		if !isRealLogSignal(trimmed) {
+			continue
+		}
+		lineNo := idx + 1
+		if len(spans) > 0 && lineNo-spans[len(spans)-1].end <= 15 {
+			spans[len(spans)-1].end = lineNo
+		} else {
+			spans = append(spans, span{start: lineNo, end: lineNo})
+		}
+	}
+	if len(spans) == 0 {
+		return nil
+	}
+	if len(spans) > maxAnchors {
+		head := 2
+		if maxAnchors <= 2 {
+			head = maxAnchors
+		}
+		kept := make([]span, 0, maxAnchors)
+		kept = append(kept, spans[:head]...)
+		if rem := maxAnchors - head; rem > 0 {
+			kept = append(kept, spans[len(spans)-rem:]...)
+		}
+		spans = kept
+	}
+	out := make([]string, 0, len(spans))
+	for _, sp := range spans {
+		if sp.start == sp.end {
+			out = append(out, fmt.Sprintf("L%d", sp.start))
+		} else {
+			out = append(out, fmt.Sprintf("L%d-L%d", sp.start, sp.end))
+		}
+	}
+	return out
+}
+
+// SaveTeeRawLogWithAnchors archives a tail-trimmed, ANSI-stripped, secret-redacted copy of origRawBytes
+// into the bounded tee ringbuffer directory and returns (path, signalAnchors).
+func SaveTeeRawLogWithAnchors(slug string, origRawBytes []byte) (string, []string) {
 	if !ResolveTeeEnabled() || len(origRawBytes) == 0 {
-		return ""
+		return "", nil
 	}
 	maxFiles := ResolveTeeMaxFiles()
 	if maxFiles <= 0 {
-		return ""
+		return "", nil
 	}
 	if strings.TrimSpace(slug) == "" {
 		slug = "run"
@@ -77,7 +133,7 @@ func SaveTeeRawLog(slug string, origRawBytes []byte) string {
 
 	cleaned := RedactSecrets(StripANSI(TrimBytes(origRawBytes, DefaultTeeMaxFileBytes, true)))
 	if strings.TrimSpace(cleaned) == "" {
-		return ""
+		return "", nil
 	}
 
 	now := time.Now()
@@ -85,6 +141,7 @@ func SaveTeeRawLog(slug string, origRawBytes []byte) string {
 	ts := strings.ReplaceAll(now.Format("20060102-150405.000"), ".", "-")
 	filename := fmt.Sprintf("%s-%d-%03d-%s.log", ts, os.Getpid(), seq%1000, slug)
 	payload := []byte(cleaned)
+	anchors := ExtractTeeSignalAnchors(cleaned, 5)
 
 	for _, cand := range CandidateTeeDirs() {
 		if !EnsurePrivateDir(cand.Dir, cand.IsTmp) {
@@ -101,9 +158,276 @@ func SaveTeeRawLog(slug string, origRawBytes []byte) string {
 			continue
 		}
 		pruneTeeDir(cand.Dir, maxFiles)
-		return target
+		return target, anchors
 	}
-	return ""
+	return "", nil
+}
+
+// SaveTeeRawLog archives a tail-trimmed, ANSI-stripped, secret-redacted copy of origRawBytes
+// into the bounded tee ringbuffer directory and returns its path (or "" if disabled/unwritable).
+func SaveTeeRawLog(slug string, origRawBytes []byte) string {
+	path, _ := SaveTeeRawLogWithAnchors(slug, origRawBytes)
+	return path
+}
+
+// TeeFileInfo describes an archived tee log file.
+type TeeFileInfo struct {
+	Path    string
+	Name    string
+	Size    int64
+	Lines   int
+	ModTime time.Time
+}
+
+// ListTeeFiles returns archived tee log files sorted newest-first across candidate tee directories.
+func ListTeeFiles(limit int) []TeeFileInfo {
+	seen := make(map[string]bool)
+	var files []TeeFileInfo
+	for _, cand := range CandidateTeeDirs() {
+		if cand.IsTmp && !isOwnedSafeDir(cand.Dir, true) {
+			continue
+		}
+		entries, err := os.ReadDir(cand.Dir)
+		if err != nil {
+			continue
+		}
+		for _, ent := range entries {
+			if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".log") {
+				continue
+			}
+			p := filepath.Join(cand.Dir, ent.Name())
+			if seen[p] {
+				continue
+			}
+			seen[p] = true
+			info, err := ent.Info()
+			if err != nil {
+				continue
+			}
+			lineCount := 0
+			if raw, err := os.ReadFile(p); err == nil {
+				lineCount = len(splitLinesLikePython(DecodeUTF8Replace(raw)))
+			}
+			files = append(files, TeeFileInfo{
+				Path:    p,
+				Name:    ent.Name(),
+				Size:    info.Size(),
+				Lines:   lineCount,
+				ModTime: info.ModTime(),
+			})
+		}
+	}
+	sort.Slice(files, func(i, j int) bool {
+		if !files[i].ModTime.Equal(files[j].ModTime) {
+			return files[i].ModTime.After(files[j].ModTime)
+		}
+		return files[i].Name > files[j].Name
+	})
+	if limit > 0 && len(files) > limit {
+		files = files[:limit]
+	}
+	return files
+}
+
+func resolveTeeTargetFile(spec string) (string, error) {
+	spec = strings.TrimSpace(spec)
+	if spec == "" || spec == "latest" {
+		files := ListTeeFiles(1)
+		if len(files) == 0 {
+			return "", fmt.Errorf("Keine archivierten Tee-Logs gefunden.")
+		}
+		return files[0].Path, nil
+	}
+	expanded := ExpandHome(spec)
+	if IsSensitivePath(expanded) {
+		return "", fmt.Errorf("Zugriff verweigert (sensible Datei): %s", spec)
+	}
+	if !strings.ContainsRune(expanded, filepath.Separator) {
+		for _, cand := range CandidateTeeDirs() {
+			p := filepath.Join(cand.Dir, expanded)
+			if st, err := os.Stat(p); err == nil && !st.IsDir() {
+				return p, nil
+			}
+		}
+	}
+	if st, err := os.Stat(expanded); err != nil || st.IsDir() {
+		return "", fmt.Errorf("Tee-Log nicht gefunden: %s", spec)
+	}
+	return expanded, nil
+}
+
+// RunTeeCLI handles `ctx tee <list|search>` subcommands locally without any LLM API call.
+func RunTeeCLI(rest []string, stdout, stderr io.Writer) int {
+	usage := "Usage: ctx tee <list [--limit N] | search [-C N] [-i] [-m MAX] [<datei>|latest] <muster>>"
+	if len(rest) == 0 || hasFlag(rest, "-h") || hasFlag(rest, "--help") {
+		fmt.Fprintln(stdout, usage)
+		return 0
+	}
+	sub := rest[0]
+	args := rest[1:]
+	switch sub {
+	case "list", "ls":
+		limit := 20
+		for i := 0; i < len(args); i++ {
+			if (args[i] == "--limit" || args[i] == "-n") && i+1 < len(args) {
+				if v, err := strconv.Atoi(args[i+1]); err == nil && v > 0 {
+					limit = v
+				}
+				i++
+			}
+		}
+		files := ListTeeFiles(limit)
+		if len(files) == 0 {
+			fmt.Fprintln(stdout, "Keine archivierten Tee-Logs vorhanden.")
+			return 0
+		}
+		fmt.Fprintf(stdout, "Archivierte Tee-Logs (%d):\n", len(files))
+		for _, f := range files {
+			fmt.Fprintf(stdout, "  %s  (%s, %d Zeilen)  %s\n",
+				f.ModTime.Format("2006-01-02 15:04:05"),
+				formatShortBytes(f.Size),
+				f.Lines,
+				f.Path,
+			)
+		}
+		return 0
+
+	case "search", "grep":
+		ctxLines := 3
+		maxMatches := 30
+		ignoreCase := false
+		var pos []string
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			switch {
+			case a == "-i" || a == "--ignore-case":
+				ignoreCase = true
+			case (a == "-C" || a == "--context") && i+1 < len(args):
+				if v, err := strconv.Atoi(args[i+1]); err == nil {
+					if v < 0 {
+						v = 0
+					} else if v > 20 {
+						v = 20
+					}
+					ctxLines = v
+				}
+				i++
+			case strings.HasPrefix(a, "--context="):
+				if v, err := strconv.Atoi(strings.SplitN(a, "=", 2)[1]); err == nil {
+					if v < 0 {
+						v = 0
+					} else if v > 20 {
+						v = 20
+					}
+					ctxLines = v
+				}
+			case (a == "-m" || a == "--max-matches") && i+1 < len(args):
+				if v, err := strconv.Atoi(args[i+1]); err == nil {
+					if v < 1 {
+						v = 1
+					} else if v > 200 {
+						v = 200
+					}
+					maxMatches = v
+				}
+				i++
+			case a == "--":
+				pos = append(pos, args[i+1:]...)
+				i = len(args)
+			default:
+				pos = append(pos, a)
+			}
+		}
+		if len(pos) == 0 || len(pos) > 2 {
+			fmt.Fprintln(stderr, usage)
+			return 1
+		}
+		fileSpec := "latest"
+		pattern := pos[0]
+		if len(pos) == 2 {
+			fileSpec = pos[0]
+			pattern = pos[1]
+		}
+		if pattern == "" {
+			fmt.Fprintln(stderr, "[ctx] Suchmuster darf nicht leer sein.")
+			return 1
+		}
+		targetPath, err := resolveTeeTargetFile(fileSpec)
+		if err != nil {
+			fmt.Fprintf(stderr, "[ctx] %v\n", err)
+			return 1
+		}
+		raw, err := os.ReadFile(targetPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "[ctx] Fehler beim Lesen von %s: %v\n", targetPath, err)
+			return 1
+		}
+		rePat := pattern
+		if ignoreCase {
+			rePat = "(?i)" + pattern
+		}
+		re, reErr := regexp.Compile(rePat)
+		if reErr != nil {
+			lit := regexp.QuoteMeta(pattern)
+			if ignoreCase {
+				lit = "(?i)" + lit
+			}
+			re = regexp.MustCompile(lit)
+		}
+
+		lines := splitLinesLikePython(RedactSecrets(StripANSI(DecodeUTF8Replace(raw))))
+		var matched []int
+		for idx, ln := range lines {
+			if re.MatchString(ln) {
+				matched = append(matched, idx)
+				if len(matched) >= maxMatches {
+					break
+				}
+			}
+		}
+		if len(matched) == 0 {
+			fmt.Fprintf(stdout, "[ctx tee: %s (%d Zeilen) | 0 Treffer für %q]\n", targetPath, len(lines), pattern)
+			return 1
+		}
+
+		isMatchLine := make([]bool, len(lines))
+		type hunk struct {
+			start int
+			end   int
+		}
+		var hunks []hunk
+		for _, idx := range matched {
+			isMatchLine[idx] = true
+			s := maxInt(0, idx-ctxLines)
+			e := minInt(len(lines)-1, idx+ctxLines)
+			if len(hunks) > 0 && s <= hunks[len(hunks)-1].end+1 {
+				if e > hunks[len(hunks)-1].end {
+					hunks[len(hunks)-1].end = e
+				}
+			} else {
+				hunks = append(hunks, hunk{start: s, end: e})
+			}
+		}
+
+		fmt.Fprintf(stdout, "[ctx tee: %s (%d Zeilen) | %d Treffer]\n", targetPath, len(lines), len(matched))
+		for hi, h := range hunks {
+			if hi > 0 {
+				fmt.Fprintln(stdout, "--")
+			}
+			for lnIdx := h.start; lnIdx <= h.end; lnIdx++ {
+				sep := ":"
+				if isMatchLine[lnIdx] {
+					sep = ">"
+				}
+				fmt.Fprintf(stdout, "%d%s %s\n", lnIdx+1, sep, lines[lnIdx])
+			}
+		}
+		return 0
+
+	default:
+		fmt.Fprintf(stderr, "[ctx] Unbekanntes tee-Unterkommando: %s\n%s\n", sub, usage)
+		return 1
+	}
 }
 
 func pruneTeeDir(dir string, maxFiles int) {

@@ -2,20 +2,22 @@
 
 ## Architecture & Capabilities
 
-- **Single Go binary (`ctx`):** Combines all filter modes (`run`, `read`, `map`, `log`, `diff`, `hygiene`, `commit`, `ask`), statistics/audit commands (`stats`), cross-session coordination (`repair-lock`), and the Bubble Tea TUI (`tui` / `watch`, or `ctx` without arguments in a terminal) in-process.
+- **Single Go binary (`ctx`):** Combines all filter modes (`run`, `read`, `map`, `log`, `diff`, `hygiene`, `commit`, `ask`), raw-log inspection (`tee list`, `tee search`), transparent PreToolUse command rewriting (`rewrite`, `hook pre-tool|claude`), statistics/audit commands (`stats`), cross-session coordination (`repair-lock`), and the Bubble Tea TUI (`tui` / `watch`, or `ctx` without arguments in a terminal) in-process.
 - **Backends & fallback:**
   - Default primary: OpenAI (`gpt-6-luna`, `default` tier) with automatic fallback to OpenRouter (`deepseek/deepseek-v4.1-flash-1017`).
   - Flex tier (`--backend flex` or `CTX_OPENAI_SERVICE_TIER=flex`): 50% lower API pricing with a 3-stage fallback: `openai (flex) → openai (std) → openrouter` (`CTX_OPENAI_FLEX_FALLBACK=1`, or directly `openai (flex) → openrouter` on quota/auth errors or when `CTX_OPENAI_FLEX_FALLBACK=0`).
-  - OpenRouter backend (`--backend openrouter` or `--backend or`): uses OpenRouter's OpenAI-compatible Chat Completions API with exact `usage.cost` accounting, mode-aware `reasoning.effort` defaults (`none` for `run`/`log`/`diff`/`commit`/`read`, `low` for `hygiene`/`ask`, with 1× auto-retry without `reasoning` if a model rejects it), optional provider routing (`provider` object omitted by default), and fallback to OpenAI.
+  - OpenRouter backend (`--backend openrouter` or `--backend or`): uses OpenRouter's OpenAI-compatible Chat Completions API with exact `usage.cost` accounting, mode-aware `reasoning.effort` defaults (`none` for `run`/`log`/`diff`/`commit`/`read`, `low` for `hygiene`/`ask`, with 1× auto-retry without `reasoning` if a model rejects it), optional server-side fallback model array (`CTX_OPENROUTER_FALLBACK_MODELS` → request `models: [...]`), optional provider routing (`provider` object omitted by default), and fallback to OpenAI.
   - Balance & usage (`ctx stats --balance-only` / TUI `[r]`): queries `GET /api/v1/key` with `OPENROUTER_API_KEY` (`key_limit` if a spending cap is set, otherwise `key_usage`), or `GET /api/v1/credits` when `OPENROUTER_MANAGEMENT_KEY` is configured.
   - API keys are resolved in order from: process environment (`OPENAI_API_KEY`, `OPENROUTER_API_KEY`, `OPENROUTER_MANAGEMENT_KEY`), a `zsh -lc` login-shell lookup, or `~/.dsh/.credentials.yaml` (`CTX_FILTER_CREDS_PATH`).
 - **Local pre-filtering (`prestrip` & `passthrough`):**
-  - Strips ANSI sequences, verbose compiler lines, Ninja/CMake/Docker/APT/esptool/ESP-IDF `NOTICE` noise, passing Go/pytest/CTest/unittest/Playwright/Unity test lines, and collapses repetitive log templates (Drain folding).
+  - Parses GitHub Actions `gh run view --log` streams (strips `<job>\t<step>\t<ISO-Z>` prefixes, emits lazy `=== <job> / <step> ===` headers, drops `Set up job` / `actions/checkout` / runner boilerplate groups unless containing a signal).
+  - Strips ANSI sequences, verbose compiler lines, Ninja/CMake/esptool (`Creating esp32* image...`, `Merged N ELF sections`)/Docker/APT/ESP-IDF `NOTICE` noise, passing Go/pytest/CTest/unittest/Playwright/Node `node --test`/Unity test lines (including passing test names containing `"error"`/`"fail"`/`"failed"`), and collapses repetitive timestamp/`key=value` log templates (Drain folding) while preserving `==> ` section headers.
   - Diff pre-stripping drops lockfiles (`go.sum`, `package-lock.json`, `uv.lock`, `bun.lock*`, `flake.lock`, etc.), generated files (`.pb.go`, `.snap`, `.svg`, `sdkconfig`), skips sensitive files, and caps oversized per-file hunks.
   - Compact payloads (`<= 120` lines and `<= 6000` bytes) pass through locally with zero API calls (`pass-direct` / `pass-strip`).
 - **Zero-token symbol map (`map`):** Scans source/doc files and extracts function/type/class/heading symbols with line numbers locally.
-- **Response cache:** Local SHA-256 cache (`max 128 entries`, default TTL `1200s`) for `run`, `read`, `diff`, `hygiene`, `log`, and `commit`. Normalizes ephemeral temp paths in `run` payloads to improve cache hit rates.
-- **Raw-log `tee` ringbuffer:** Archives sanitized, secret-redacted raw logs when `run` fails (`exit != 0`) or output exceeds `16384` bytes (`max 20 files`, `2 MB` per file cap) and prints `[Roh-Log: <path>]`.
+- **Response cache:** Local SHA-256 cache (`max 128 entries`, default TTL `1200s`) for `run`, `read`, `diff`, `hygiene`, `log`, and `commit`. Normalizes ephemeral temp paths, ISO/wall-clock timestamps, durations, and PIDs in passing `run` (`exit == 0`) and `log` payloads to maximize cache hit rates.
+- **Raw-log `tee` ringbuffer & local search:** Archives sanitized, secret-redacted raw logs when `run` fails (`exit != 0`) or output exceeds `16384` bytes (`max 20 files`, `2 MB` per file cap), prints `[Roh-Log: <path>]` plus error/signal line-range anchors (`[Roh-Log-Anker: L12-L18 | Suche: ctx tee search latest "<muster>"]`), and provides `ctx tee list` and `ctx tee search [-C N] [-i] [-m MAX] [<file>|latest] <pattern>` (0 API tokens).
+- **PreToolUse command rewriter (`rewrite` / `hook`):** `ctx rewrite [--check]` and `ctx hook <pre-tool|antigravity|claude>` transparently rewrite single unchained heavy commands (e.g. `go test`, `pytest`, `check-local.sh`, `gh run view --log`, `git show`) into `ctx run ...`, while strictly refusing chained/piped/redirected commands, already-wrapped calls, metadata-only `git show`/`gh run view --json`, hook-guarded commands (`espsecure`, `gh pr create`, `gh pr merge`, `git push`), signing-key hints, and commands inside `ctx-filter`.
 - **Secret redaction & guards:**
   - Redacts PEM private keys, OpenAI/GitHub/Google/AWS/Slack tokens, JWTs, URL credentials, and Bearer tokens before cloud upload or `tee` archiving.
   - Blocks reading sensitive files (`.pem`, `.key`, `.p12`, `.pfx`, `.kdbx`, `.env*`, `*credentials*`, `sdkconfig.local`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `wake-capture-*`, `*nvs*.bin`).
@@ -46,6 +48,8 @@
 | `CTX_FILTER_FALLBACK` | `1` | Set `0` to disable fallback to secondary provider |
 | `CTX_OPENAI_MODEL` | `gpt-6-luna` | OpenAI model name |
 | `CTX_OPENROUTER_MODEL` | `deepseek/deepseek-v4.1-flash-1017` | OpenRouter model slug |
+| `CTX_OPENROUTER_FALLBACK_MODELS` | — | Optional comma-separated server-side OpenRouter fallback model slugs (`models: [...]`) |
+| `CTX_FILTER_NO_REWRITE` | `0` | Set `1` to disable command rewriting in `ctx rewrite` / `ctx hook` |
 | `CTX_OPENAI_SERVICE_TIER` | `default` | OpenAI `service_tier` (`default`, `flex`, `auto`, `priority`) |
 | `CTX_OPENAI_FLEX_FALLBACK` | `1` | Auto-fallback from `flex` to `default` tier on transient errors (`0` disables) |
 | `CTX_OPENAI_REASONING` | mode-dependent | Override OpenAI `reasoning_effort` (`none` for `run`/`log`/`diff`/`commit`/`read`, `low` for `hygiene`/`ask`) |
