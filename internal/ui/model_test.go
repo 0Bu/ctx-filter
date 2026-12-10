@@ -8,6 +8,7 @@ import (
 
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 
 	"ctx-filter/internal/data"
 )
@@ -996,6 +997,149 @@ func TestTableFullWidthExpansion(t *testing.T) {
 	for cs, seen := range expectedSorts {
 		if !seen {
 			t.Fatalf("expected sortable column hit for %v at 200x40", cs)
+		}
+	}
+}
+
+func TestWindowResizeClearsScreenAndSettles(t *testing.T) {
+	mc := &mockClient{
+		snap: data.Snapshot{
+			Recent: []data.CallEntry{
+				{TS: "2026-12-10T01:24:15+01:00", TSShort: "12-10 01:24:15", Provider: "openai", Backend: "gpt-6-luna", Mode: "run", CmdSlug: "go_test", Workspace: "alpha-repo", RawTokens: 5000, FilteredTokens: 500, SavedTokens: 4500, SavedPct: 90.0, ElapsedS: 1.5, Tier: "std/none", CostUSD: 0.002},
+			},
+			Workspaces: []data.WorkspaceStat{
+				{Name: "alpha-repo", Calls: 8, TodayCalls: 3, SavedDirect: 9000, PctDirect: 90.0, CostSum: 0.01, Net5x: 12.34},
+			},
+		},
+	}
+	m := NewModel(mc, Config{Interval: 2 * time.Second, Limit: 500})
+
+	// Initial sizing (0x0 -> 100x30) should not emit ClearScreen/settle
+	next, cmd := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
+	m = next.(Model)
+	if m.width != 100 || m.height != 30 {
+		t.Fatalf("expected 100x30, got %dx%d", m.width, m.height)
+	}
+	if cmd != nil {
+		t.Fatalf("expected nil cmd on initial WindowSizeMsg, got non-nil")
+	}
+
+	// Subsequent resize clears screen and schedules settle seq=1
+	next, cmd = m.Update(tea.WindowSizeMsg{Width: 168, Height: 40})
+	m = next.(Model)
+	if m.resizeSeq != 1 || cmd == nil {
+		t.Fatalf("expected resizeSeq=1 and non-nil cmd on resize, got seq=%d cmd=%v", m.resizeSeq, cmd)
+	}
+	batch, ok := cmd().(tea.BatchMsg)
+	if !ok || len(batch) != 2 {
+		t.Fatalf("expected tea.BatchMsg of 2 cmds on resize, got %T (%d)", batch, len(batch))
+	}
+	if batch[0] == nil || batch[0]() != tea.ClearScreen() {
+		t.Fatalf("expected first batch cmd on resize to be tea.ClearScreen")
+	}
+
+	// Duplicate WindowSizeMsg with identical dimensions terminates without scheduling another settle
+	next, cmd = m.Update(tea.WindowSizeMsg{Width: 168, Height: 40})
+	m = next.(Model)
+	if m.resizeSeq != 1 || cmd != nil {
+		t.Fatalf("expected unchanged resizeSeq=1 and nil cmd on duplicate size, got seq=%d cmd=%v", m.resizeSeq, cmd)
+	}
+
+	// Second resize increments resizeSeq to 2
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 190, Height: 18})
+	m = next.(Model)
+	if m.resizeSeq != 2 {
+		t.Fatalf("expected resizeSeq=2, got %d", m.resizeSeq)
+	}
+
+	// Stale settle msg is ignored
+	next, cmd = m.Update(resizeSettleMsg{seq: 1})
+	m = next.(Model)
+	if cmd != nil {
+		t.Fatalf("expected stale resizeSettleMsg to return nil cmd")
+	}
+
+	// Current settle msg queries WindowSize and clears screen
+	next, cmd = m.Update(resizeSettleMsg{seq: 2})
+	m = next.(Model)
+	if cmd == nil {
+		t.Fatalf("expected non-nil cmd for current resizeSettleMsg")
+	}
+	settleBatch, ok := cmd().(tea.BatchMsg)
+	if !ok || len(settleBatch) != 2 {
+		t.Fatalf("expected tea.BatchMsg(2) on settle, got %T", settleBatch)
+	}
+	wantWin := tea.WindowSize()()
+	wantClr := tea.ClearScreen()
+	var gotWin, gotClr bool
+	for _, c := range settleBatch {
+		if c == nil {
+			continue
+		}
+		msg := c()
+		if msg == wantWin {
+			gotWin = true
+		}
+		if msg == wantClr {
+			gotClr = true
+		}
+	}
+	if !gotWin || !gotClr {
+		t.Fatalf("expected settle batch to contain WindowSize (%v) and ClearScreen (%v)", gotWin, gotClr)
+	}
+
+	// Ctrl+L also triggers WindowSize + ClearScreen
+	next, cmd = m.Update(tea.KeyMsg{Type: tea.KeyCtrlL})
+	m = next.(Model)
+	if cmd == nil {
+		t.Fatalf("expected non-nil cmd on Ctrl+L")
+	}
+	ctrlBatch, ok := cmd().(tea.BatchMsg)
+	if !ok || len(ctrlBatch) != 2 {
+		t.Fatalf("expected tea.BatchMsg(2) on Ctrl+L, got %T", ctrlBatch)
+	}
+	gotWin, gotClr = false, false
+	for _, c := range ctrlBatch {
+		if c == nil {
+			continue
+		}
+		msg := c()
+		if msg == wantWin {
+			gotWin = true
+		}
+		if msg == wantClr {
+			gotClr = true
+		}
+	}
+	if !gotWin || !gotClr {
+		t.Fatalf("expected Ctrl+L batch to contain WindowSize (%v) and ClearScreen (%v)", gotWin, gotClr)
+	}
+
+	// Per-line width & height invariant across resize transitions on all tabs
+	loaded, _ := newLoadedModel(t)
+	sizes := []struct{ w, h int }{
+		{190, 18},
+		{168, 40},
+		{171, 40},
+		{80, 24},
+		{60, 16},
+	}
+	tabs := []Tab{TabOverview, TabCalls, TabAudit, TabWorkspaces}
+	for _, sz := range sizes {
+		next, _ = loaded.Update(tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
+		loaded = next.(Model)
+		for _, tab := range tabs {
+			loaded.activeTab = tab
+			view := loaded.View()
+			lines := strings.Split(view, "\n")
+			if len(lines) != sz.h {
+				t.Fatalf("expected %d lines at %dx%d tab %v, got %d", sz.h, sz.w, sz.h, tab, len(lines))
+			}
+			for i, l := range lines {
+				if lw := ansi.StringWidth(l); lw > sz.w {
+					t.Fatalf("line %d width %d exceeds %d at %dx%d tab %v: %q", i, lw, sz.w, sz.w, sz.h, tab, l)
+				}
+			}
 		}
 	}
 }
