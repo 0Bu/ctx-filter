@@ -12,6 +12,7 @@ type Snapshot struct {
 	Badges                  Badges          `json:"badges"`
 	Totals                  TotalsSection   `json:"totals"`
 	Today                   TodaySection    `json:"today"`
+	Last7d                  TotalsSection   `json:"last_7d,omitempty"`
 	LocalBreakdown          LocalBreakdown  `json:"local_breakdown"`
 	Providers               Providers       `json:"providers"`
 	Spool                   SpoolInfo       `json:"spool"`
@@ -67,6 +68,7 @@ type LocalBreakdown struct {
 	Map                 int   `json:"map"`
 	PassStrip           int   `json:"pass_strip"`
 	PassDirect          int   `json:"pass_direct"`
+	CacheHit            int   `json:"cache_hit"`
 	LegacyLocal         int   `json:"legacy_local"`
 	LocalSavedTokens    int64 `json:"local_saved_tokens"`
 	PrestripTotalTokens int64 `json:"prestrip_total_tokens"`
@@ -145,6 +147,7 @@ type CallEntry struct {
 	Provider            string  `json:"provider"`
 	Backend             string  `json:"backend"`
 	Mode                string  `json:"mode"`
+	CmdSlug             string  `json:"cmd_slug,omitempty"`
 	CWD                 string  `json:"cwd"`
 	Workspace           string  `json:"workspace"`
 	RawTokens           int64   `json:"raw_tokens"`
@@ -152,6 +155,10 @@ type CallEntry struct {
 	SavedTokens         int64   `json:"saved_tokens"`
 	SavedPct            float64 `json:"saved_pct"`
 	PrestripSavedTokens int64   `json:"prestrip_saved_tokens"`
+	PromptTokens        int64   `json:"prompt_tokens,omitempty"`
+	CompletionTokens    int64   `json:"completion_tokens,omitempty"`
+	ReasoningTokens     int64   `json:"reasoning_tokens,omitempty"`
+	CacheHitTokens      int64   `json:"cache_hit_tokens,omitempty"`
 	ElapsedS            float64 `json:"elapsed_s"`
 	Tier                string  `json:"tier"`
 	CostUSD             float64 `json:"cost_usd"`
@@ -203,4 +210,160 @@ type ClearCooldownResult struct {
 
 type ClearCacheResult struct {
 	State string `json:"state"`
+}
+
+// AgentUsagePattern counts occurrences of a sanitized pattern category.
+type AgentUsagePattern struct {
+	Pattern string `json:"pattern"`
+	Count   int    `json:"count"`
+}
+
+// AgentUsageAudit summarizes 24h agent compliance with AGENTS.md filter rules.
+type AgentUsageAudit struct {
+	Readable               bool                `json:"readable"`
+	UnreadablePath         string              `json:"unreadable_path,omitempty"`
+	WindowHours            int                 `json:"window_hours"`
+	SessionsScanned        int                 `json:"sessions_scanned"`
+	SessionsUsingFilter    int                 `json:"sessions_using_filter"`
+	TotalRunCommands       int                 `json:"total_run_commands"`
+	FilterInvocations      int                 `json:"filter_invocations"`
+	FilterByMode           map[string]int      `json:"filter_by_mode"`
+	FlexInvocations        int                 `json:"flex_invocations"`
+	LegacyNameCalls        int                 `json:"legacy_name_calls"`
+	LegacyPatterns         []AgentUsagePattern `json:"legacy_patterns"`
+	RedundantBackendFlags  int                 `json:"redundant_backend_flags"`
+	UnwrappedHeavyCommands int                 `json:"unwrapped_heavy_commands"`
+	UnwrappedHeavyPatterns []AgentUsagePattern `json:"unwrapped_heavy_patterns"`
+	HookGuardViolations    int                 `json:"hook_guard_violations"`
+	TotalReadFileCalls     int                 `json:"total_read_file_calls"`
+	LargeReadFileCalls     int                 `json:"large_read_file_calls"`
+	LargeReadCategories    []AgentUsagePattern `json:"large_read_categories"`
+	TeeEmitted             int                 `json:"tee_emitted"`
+	TeeOpenedByAgent       int                 `json:"tee_opened_by_agent"`
+	TeeIgnoredReruns       int                 `json:"tee_ignored_reruns"`
+	SubagentInvocations    int                 `json:"subagent_invocations"`
+	ResearchNonFlashSub    int                 `json:"research_non_flash_subagents"`
+	FilterFailureEvents    int                 `json:"filter_failure_events"`
+	RepairLockCalls        int                 `json:"repair_lock_calls"`
+	CoachingSignals        []string            `json:"coaching_signals"`
+}
+
+// AuditDayStat holds aggregated metrics for a single calendar date.
+type AuditDayStat struct {
+	Date                string  `json:"date"`
+	Calls               int     `json:"calls"`
+	CloudCalls          int     `json:"cloud_calls"`
+	LocalCalls          int     `json:"local_calls"`
+	PassDirectCalls     int     `json:"pass_direct_calls"`
+	CacheHits           int     `json:"cache_hits"`
+	PassStrip           int     `json:"pass_strip"`
+	RawTokens           int64   `json:"raw_tokens"`
+	FilteredTokens      int64   `json:"filtered_tokens"`
+	SavedTokens         int64   `json:"saved_tokens"`
+	SavedPct            float64 `json:"saved_pct"`
+	PrestripSavedTokens int64   `json:"prestrip_saved_tokens"`
+	CostUSD             float64 `json:"cost_usd"`
+	AvgElapsedS         float64 `json:"avg_elapsed_s"`
+	P90ElapsedS         float64 `json:"p90_elapsed_s"`
+}
+
+// AuditSlugStat holds aggregated cost/token/latency stats grouped by command slug or mode.
+type AuditSlugStat struct {
+	Key                 string  `json:"key"`
+	Mode                string  `json:"mode"`
+	CmdSlug             string  `json:"cmd_slug,omitempty"`
+	Calls               int     `json:"calls"`
+	CloudCalls          int     `json:"cloud_calls"`
+	CacheHits           int     `json:"cache_hits"`
+	PassStrip           int     `json:"pass_strip"`
+	RawTokens           int64   `json:"raw_tokens"`
+	FilteredTokens      int64   `json:"filtered_tokens"`
+	SavedPct            float64 `json:"saved_pct"`
+	PrestripSavedTokens int64   `json:"prestrip_saved_tokens"`
+	CostUSD             float64 `json:"cost_usd"`
+	AvgElapsedS         float64 `json:"avg_elapsed_s"`
+	P90ElapsedS         float64 `json:"p90_elapsed_s"`
+}
+
+// AuditOutlier describes a single anomalous cloud call in the audit window.
+type AuditOutlier struct {
+	TS                 string  `json:"ts"`
+	Workspace          string  `json:"workspace"`
+	Provider           string  `json:"provider"`
+	Backend            string  `json:"backend"`
+	Tier               string  `json:"tier"`
+	Mode               string  `json:"mode"`
+	CmdSlug            string  `json:"cmd_slug,omitempty"`
+	RawTokens          int64   `json:"raw_tokens"`
+	PostPrestripTokens int64   `json:"post_prestrip_tokens"`
+	FilteredTokens     int64   `json:"filtered_tokens"`
+	SavedPct           float64 `json:"saved_pct"`
+	ElapsedS           float64 `json:"elapsed_s"`
+	CostUSD            float64 `json:"cost_usd"`
+}
+
+// AuditTeeFile describes an archived raw-log file in a candidate tee directory.
+type AuditTeeFile struct {
+	Path      string `json:"path"`
+	Name      string `json:"name"`
+	SizeBytes int64  `json:"size_bytes"`
+	ModTime   string `json:"mod_time"`
+}
+
+// AuditSummary holds rolled-up KPIs across a time window.
+type AuditSummary struct {
+	Calls               int     `json:"calls"`
+	NonPassDirectCalls  int     `json:"non_pass_direct_calls"`
+	CloudCalls          int     `json:"cloud_calls"`
+	OpenAICalls         int     `json:"openai_calls"`
+	DeepSeekCalls       int     `json:"deepseek_calls"`
+	LocalCalls          int     `json:"local_calls"`
+	PassDirectCalls     int     `json:"pass_direct_calls"`
+	CacheHits           int     `json:"cache_hits"`
+	PassStrip           int     `json:"pass_strip"`
+	CacheHitPct         float64 `json:"cache_hit_pct"`
+	PassStripPct        float64 `json:"pass_strip_pct"`
+	RawTokens           int64   `json:"raw_tokens"`
+	FilteredTokens      int64   `json:"filtered_tokens"`
+	SavedTokens         int64   `json:"saved_tokens"`
+	SavedPct            float64 `json:"saved_pct"`
+	PrestripSavedTokens int64   `json:"prestrip_saved_tokens"`
+	CostUSD             float64 `json:"cost_usd"`
+	AvgElapsedS         float64 `json:"avg_elapsed_s"`
+	P90ElapsedS         float64 `json:"p90_elapsed_s"`
+	CloudAvgElapsedS    float64 `json:"cloud_avg_elapsed_s"`
+	CloudP90ElapsedS    float64 `json:"cloud_p90_elapsed_s"`
+	OpenAIAvgElapsedS   float64 `json:"openai_avg_elapsed_s"`
+	OpenAIP90ElapsedS   float64 `json:"openai_p90_elapsed_s"`
+}
+
+// AuditAnomalies lists anomalies detected in the rolling 24h window.
+type AuditAnomalies struct {
+	LargePayloads     []AuditOutlier `json:"large_payloads"`
+	LowSavings        []AuditOutlier `json:"low_savings"`
+	SlowCalls         []AuditOutlier `json:"slow_calls"`
+	DuplicateSuspects int            `json:"duplicate_suspects"`
+}
+
+// AuditReport is the read-only audit payload produced by `ctx stats --audit`.
+type AuditReport struct {
+	SchemaVersion   int                  `json:"schema_version"`
+	GeneratedAt     string               `json:"generated_at"`
+	GeneratedLocal  string               `json:"generated_local"`
+	WindowDays      int                  `json:"window_days"`
+	FromDate        string               `json:"from_date"`
+	ToDate          string               `json:"to_date"`
+	DefaultBackend  string               `json:"default_backend"`
+	OpenAIBadge     string               `json:"openai_badge"`
+	StatsReadable   bool                 `json:"stats_readable"`
+	UnreadablePaths []string             `json:"unreadable_paths"`
+	Last24h         AuditSummary         `json:"last_24h"`
+	WindowTotal     AuditSummary         `json:"window_total"`
+	Daily           []AuditDayStat       `json:"daily"`
+	TopByCost       []AuditSlugStat      `json:"top_by_cost"`
+	Anomalies24h    AuditAnomalies       `json:"anomalies_24h"`
+	AgentUsage      AgentUsageAudit      `json:"agent_usage"`
+	TeeFiles        []AuditTeeFile       `json:"tee_files"`
+	Spool           SpoolInfo            `json:"spool"`
+	Cooldowns       map[string]*Cooldown `json:"cooldowns"`
 }

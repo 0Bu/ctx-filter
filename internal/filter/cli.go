@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"os/signal"
 	"strconv"
 	"strings"
 	"sync"
@@ -312,6 +313,8 @@ func parseTUIConfig(rest []string) (TUIConfig, *bool, error) {
 				return cfg, forceColor, fmt.Errorf("ungültiges --limit %q: %w", raw, err)
 			}
 			cfg.Limit = v
+		default:
+			return cfg, forceColor, fmt.Errorf("unbekannte TUI-Option: %s", tok)
 		}
 	}
 
@@ -324,7 +327,30 @@ func parseTUIConfig(rest []string) (TUIConfig, *bool, error) {
 	return cfg, forceColor, nil
 }
 
+func parseResetTarget(rest []string) (string, bool) {
+	for idx, tok := range rest {
+		if tok == "--reset" {
+			if idx+1 < len(rest) && !strings.HasPrefix(rest[idx+1], "-") {
+				return strings.TrimSpace(strings.ToLower(rest[idx+1])), true
+			}
+			return "all", true
+		}
+		if strings.HasPrefix(tok, "--reset=") {
+			val := strings.TrimSpace(strings.ToLower(strings.SplitN(tok, "=", 2)[1]))
+			if val == "" {
+				val = "all"
+			}
+			return val, true
+		}
+	}
+	return "", false
+}
+
 func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, stdoutIsTTY bool) int {
+	if hasFlag(rest, "-h") || hasFlag(rest, "--help") {
+		fmt.Fprintln(stdout, UsageText)
+		return 0
+	}
 	hasJSON := hasFlag(rest, "--json")
 	withBalance := !hasFlag(rest, "--no-balance")
 	includePassDirect := hasFlag(rest, "--all") || hasFlag(rest, "--include-pass-direct")
@@ -370,17 +396,8 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 		return code
 	}
 
-	if hasFlag(rest, "--reset") {
-		target := "all"
-		for idx, tok := range rest {
-			if tok == "--reset" {
-				if idx+1 < len(rest) && !strings.HasPrefix(rest[idx+1], "-") {
-					target = strings.ToLower(rest[idx+1])
-				}
-				break
-			}
-		}
-		return ResetStats(target, stdout, stderr)
+	if resetTarget, ok := parseResetTarget(rest); ok {
+		return ResetStats(resetTarget, stdout, stderr)
 	}
 
 	if hasFlag(rest, "--audit") {
@@ -441,7 +458,8 @@ func RunCLI(
 	stderr io.Writer,
 	launchTUI func(TUIConfig) int,
 ) int {
-	ctx := context.Background()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
 	backend, allowFallback, args, err := ParseGlobalOptions(argv)
 	if err != nil {
 		fmt.Fprintf(stderr, "[ctx] %v\n", err)
@@ -490,6 +508,7 @@ func RunCLI(
 			return 1
 		}
 		if stdoutIsTTY && launchTUI != nil {
+			stop()
 			return launchTUI(cfg)
 		}
 		var bal *data.Balance

@@ -24,11 +24,15 @@ go build -o ~/.local/bin/ctx ./cmd/ctx
 - **Repair-Lock (`repair-lock`):** Eingebauter Session-Coordinator (`ctx repair-lock acquire|heartbeat|release|wait|status|clear-cache`) unter `/tmp/ctx-filter-repair-<uid>`.
 
 ## TUI-Bedienung (`ctx` / `ctx tui` / `ctx watch`)
-- `1` / `2` / `3` oder `Tab` / `Shift+Tab`: Views wechseln (*Übersicht*, *Aufrufe*, *Workspaces & Health*)
-- `j` / `k`, `↑` / `↓`, `PgUp` / `PgDn`, `g` / `G`: Navigation (oder Mausrad & Klick auf Tabs/Zeilen)
+- `1`–`4` oder `Tab` / `Shift+Tab`: Views wechseln (*Übersicht*, *Aufrufe*, *Audit & Trends*, *Workspaces & Health*)
+- `j` / `k`, `↑` / `↓`, `PgUp` / `PgDn`, `g` / `G`: Navigation (oder Mausrad & Klick auf Tabs, Spaltenheader & Zeilen)
+- `Space` / `R`: Live-Refresh pausieren/fortsetzen · alle Daten sofort neu laden
+- `t`: Zeitraum in *Übersicht* (`Gesamt` / `7 Tage` / `Heute`) bzw. Fenster in *Audit* (`7d` / `14d` / `30d`) umschalten
+- `i`: Split-Pane Aufruf-Inspector in *Aufrufe* ein-/ausschalten (≥ 96 Spalten)
+- `h` / `l` (`←` / `→`): Bereich in *Audit* bzw. Fokus *Workspaces* / *Health* wechseln
 - `m`: Maus-Steuerung an-/ausschalten (aus für native Text-Markierung im Terminal)
 - `p`: `pass-direct` ein-/ausblenden
-- `b` / `o` / `w` / `s` / `/`: Backend / Modus / Workspace filtern, sortieren, inkrementelle Suche
-- `Enter`: Aufruf-Details öffnen (Tab 2) bzw. Workspace in Aufrufen filtern (Tab 3)
+- `b` / `o` / `w` / `f` / `s` / `S` / `/`: Backend / Modus / Workspace / Repo-Filter, Sortierung & Richtung, inkrementelle Suche (inkl. `cmd_slug`)
+- `Enter`: Aufruf-Details öffnen (Tab 1/2/3-Anomalien), Kostentreiber in *Aufrufe* öffnen (Tab 3) bzw. Workspace in *Aufrufe* filtern (Tab 4)
 - `r`: Balance aktualisieren · `d`: Spool drainen · `c`: Cooldown löschen (mit Rückfrage) · `x`: Repair-Lock `unfixable`-Cache leeren (mit Rückfrage)
 - `?`: Hilfe · `q` / `Ctrl+C`: Beenden

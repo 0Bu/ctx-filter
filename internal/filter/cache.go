@@ -47,6 +47,9 @@ func LookupResponseCache(key string, ttl time.Duration) (*CacheEntry, bool) {
 	}
 	now := time.Now()
 	for _, cand := range CandidateCacheDirs() {
+		if cand.IsTmp && !isOwnedSafeDir(cand.Dir, true) {
+			continue
+		}
 		p := filepath.Join(cand.Dir, key+".json")
 		raw, err := os.ReadFile(p)
 		if err != nil {
@@ -85,11 +88,11 @@ func StoreResponseCache(key string, entry CacheEntry) {
 	}
 	pid := os.Getpid()
 	for _, cand := range CandidateCacheDirs() {
-		if !EnsurePrivateDir(cand.Dir, !cand.IsTmp) {
+		if !EnsurePrivateDir(cand.Dir, cand.IsTmp) {
 			continue
 		}
 		target := filepath.Join(cand.Dir, key+".json")
-		tmp := filepath.Join(cand.Dir, fmt.Sprintf("%s.tmp.%d", key, pid))
+		tmp := filepath.Join(cand.Dir, fmt.Sprintf("%s.tmp.%d.%s", key, pid, randomHex(3)))
 		if err := os.WriteFile(tmp, raw, 0o600); err != nil {
 			_ = os.Remove(tmp)
 			continue

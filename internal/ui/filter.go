@@ -22,20 +22,39 @@ const (
 func (s CallSort) Label() string {
 	switch s {
 	case SortTime:
-		return "Zeit ↓"
+		return "Zeit"
 	case SortSaved:
-		return "Gespart ↓"
+		return "Gespart"
 	case SortRaw:
-		return "Roh ↓"
+		return "Roh"
 	case SortCost:
-		return "Cost ↓"
+		return "Kosten"
 	case SortDuration:
-		return "Dauer ↓"
+		return "Dauer"
 	case SortWorkspace:
-		return "Workspace ↑"
+		return "Workspace"
 	default:
-		return "Zeit ↓"
+		return "Zeit"
 	}
+}
+
+func (s CallSort) DefaultAsc() bool {
+	return s == SortWorkspace
+}
+
+func (s CallSort) Arrow(rev bool) string {
+	asc := s.DefaultAsc()
+	if rev {
+		asc = !asc
+	}
+	if asc {
+		return "▲"
+	}
+	return "▼"
+}
+
+func (s CallSort) LabelWithArrow(rev bool) string {
+	return s.Label() + " " + s.Arrow(rev)
 }
 
 func (s CallSort) Next() CallSort {
@@ -57,27 +76,70 @@ const (
 func (s WsSort) Label() string {
 	switch s {
 	case WsSortCalls:
-		return "Calls ↓"
+		return "Calls"
 	case WsSortToday:
-		return "Heute ↓"
+		return "Heute"
 	case WsSortSaved:
-		return "Gespart ↓"
+		return "Gespart"
 	case WsSortCost:
-		return "Cost ↓"
+		return "Kosten"
 	case WsSortNet5x:
-		return "Netto ×5 ↓"
+		return "Netto ×5"
 	case WsSortName:
-		return "Name ↑"
+		return "Name"
 	default:
-		return "Calls ↓"
+		return "Calls"
 	}
+}
+
+func (s WsSort) DefaultAsc() bool {
+	return s == WsSortName
+}
+
+func (s WsSort) Arrow(rev bool) string {
+	asc := s.DefaultAsc()
+	if rev {
+		asc = !asc
+	}
+	if asc {
+		return "▲"
+	}
+	return "▼"
+}
+
+func (s WsSort) LabelWithArrow(rev bool) string {
+	return s.Label() + " " + s.Arrow(rev)
 }
 
 func (s WsSort) Next() WsSort {
 	return (s + 1) % wsSortCount
 }
 
-var backendCycle = []string{"", "deepseek", "openai", "local"}
+type WsFilter int
+
+const (
+	WsFilterAll WsFilter = iota
+	WsFilterToday
+	WsFilterMin5
+	wsFilterCount
+)
+
+func (f WsFilter) Label() string {
+	switch f {
+	case WsFilterToday:
+		return "heute"
+	case WsFilterMin5:
+		return "≥5 Calls"
+	default:
+		return "alle"
+	}
+}
+
+func (f WsFilter) Next() WsFilter {
+	return (f + 1) % wsFilterCount
+}
+
+var backendCycle = []string{"", "openai", "deepseek", "local"}
 
 func NextBackend(cur string) string {
 	for i, v := range backendCycle {
@@ -164,6 +226,7 @@ func FilterCalls(calls []data.CallEntry, backend, mode, workspace, query string)
 			if !strings.Contains(strings.ToLower(c.Workspace), q) &&
 				!strings.Contains(strings.ToLower(c.CWD), q) &&
 				!strings.Contains(strings.ToLower(c.Mode), q) &&
+				!strings.Contains(strings.ToLower(c.CmdSlug), q) &&
 				!strings.Contains(strings.ToLower(c.Provider), q) &&
 				!strings.Contains(strings.ToLower(c.Backend), q) &&
 				!strings.Contains(strings.ToLower(c.Tier), q) &&
@@ -178,38 +241,73 @@ func FilterCalls(calls []data.CallEntry, backend, mode, workspace, query string)
 }
 
 func SortCalls(calls []data.CallEntry, sortBy CallSort) []data.CallEntry {
+	return SortCallsDir(calls, sortBy, false)
+}
+
+func SortCallsDir(calls []data.CallEntry, sortBy CallSort, reverse bool) []data.CallEntry {
 	out := make([]data.CallEntry, len(calls))
 	copy(out, calls)
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
+		cmp := 0
 		switch sortBy {
 		case SortSaved:
 			if a.SavedTokens != b.SavedTokens {
-				return a.SavedTokens > b.SavedTokens
+				if a.SavedTokens > b.SavedTokens {
+					cmp = -1
+				} else {
+					cmp = 1
+				}
 			}
 		case SortRaw:
 			if a.RawTokens != b.RawTokens {
-				return a.RawTokens > b.RawTokens
+				if a.RawTokens > b.RawTokens {
+					cmp = -1
+				} else {
+					cmp = 1
+				}
 			}
 		case SortCost:
 			if a.CostUSD != b.CostUSD {
-				return a.CostUSD > b.CostUSD
+				if a.CostUSD > b.CostUSD {
+					cmp = -1
+				} else {
+					cmp = 1
+				}
 			}
 		case SortDuration:
 			if a.ElapsedS != b.ElapsedS {
-				return a.ElapsedS > b.ElapsedS
+				if a.ElapsedS > b.ElapsedS {
+					cmp = -1
+				} else {
+					cmp = 1
+				}
 			}
 		case SortWorkspace:
 			la, lb := strings.ToLower(a.Workspace), strings.ToLower(b.Workspace)
 			if la != lb {
-				return la < lb
+				if la < lb {
+					cmp = -1
+				} else {
+					cmp = 1
+				}
 			}
 		case SortTime:
 			fallthrough
 		default:
 			if a.TS != b.TS {
-				return a.TS > b.TS
+				if a.TS > b.TS {
+					cmp = -1
+				} else {
+					cmp = 1
+				}
 			}
+		}
+		if cmp != 0 {
+			if reverse {
+				return cmp > 0
+			}
+			return cmp < 0
 		}
 		return a.TS > b.TS
 	})
@@ -217,54 +315,99 @@ func SortCalls(calls []data.CallEntry, sortBy CallSort) []data.CallEntry {
 }
 
 func FilterWorkspaces(ws []data.WorkspaceStat, query string) []data.WorkspaceStat {
+	return FilterWorkspacesByMode(ws, WsFilterAll, query)
+}
+
+func FilterWorkspacesByMode(ws []data.WorkspaceStat, mode WsFilter, query string) []data.WorkspaceStat {
 	q := strings.ToLower(strings.TrimSpace(query))
-	if q == "" {
-		out := make([]data.WorkspaceStat, len(ws))
-		copy(out, ws)
-		return out
-	}
 	out := make([]data.WorkspaceStat, 0, len(ws))
 	for _, w := range ws {
-		if strings.Contains(strings.ToLower(w.Name), q) {
-			out = append(out, w)
+		switch mode {
+		case WsFilterToday:
+			if w.TodayCalls <= 0 {
+				continue
+			}
+		case WsFilterMin5:
+			if w.Calls < 5 {
+				continue
+			}
 		}
+		if q != "" && !strings.Contains(strings.ToLower(w.Name), q) {
+			continue
+		}
+		out = append(out, w)
 	}
 	return out
 }
 
 func SortWorkspaces(ws []data.WorkspaceStat, sortBy WsSort) []data.WorkspaceStat {
+	return SortWorkspacesDir(ws, sortBy, false)
+}
+
+func SortWorkspacesDir(ws []data.WorkspaceStat, sortBy WsSort, reverse bool) []data.WorkspaceStat {
 	out := make([]data.WorkspaceStat, len(ws))
 	copy(out, ws)
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
+		cmp := 0
 		switch sortBy {
 		case WsSortToday:
 			if a.TodayCalls != b.TodayCalls {
-				return a.TodayCalls > b.TodayCalls
+				if a.TodayCalls > b.TodayCalls {
+					cmp = -1
+				} else {
+					cmp = 1
+				}
 			}
 		case WsSortSaved:
 			if a.SavedDirect != b.SavedDirect {
-				return a.SavedDirect > b.SavedDirect
+				if a.SavedDirect > b.SavedDirect {
+					cmp = -1
+				} else {
+					cmp = 1
+				}
 			}
 		case WsSortCost:
 			if a.CostSum != b.CostSum {
-				return a.CostSum > b.CostSum
+				if a.CostSum > b.CostSum {
+					cmp = -1
+				} else {
+					cmp = 1
+				}
 			}
 		case WsSortNet5x:
 			if a.Net5x != b.Net5x {
-				return a.Net5x > b.Net5x
+				if a.Net5x > b.Net5x {
+					cmp = -1
+				} else {
+					cmp = 1
+				}
 			}
 		case WsSortName:
 			la, lb := strings.ToLower(a.Name), strings.ToLower(b.Name)
 			if la != lb {
-				return la < lb
+				if la < lb {
+					cmp = -1
+				} else {
+					cmp = 1
+				}
 			}
 		case WsSortCalls:
 			fallthrough
 		default:
 			if a.Calls != b.Calls {
-				return a.Calls > b.Calls
+				if a.Calls > b.Calls {
+					cmp = -1
+				} else {
+					cmp = 1
+				}
 			}
+		}
+		if cmp != 0 {
+			if reverse {
+				return cmp > 0
+			}
+			return cmp < 0
 		}
 		if a.Calls != b.Calls {
 			return a.Calls > b.Calls

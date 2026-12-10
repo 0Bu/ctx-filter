@@ -95,7 +95,7 @@ var (
 	reSlackTok   = regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`)
 	reJWT        = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{3,}\b`)
 	reURLCreds   = regexp.MustCompile(`(https?://[^:\s/@]+:)[^@\s/]+(@)`)
-	reBearer     = regexp.MustCompile(`\bBearer\s+[A-Za-z0-9._-]{20,}\b`)
+	reBearer     = regexp.MustCompile(`\bBearer\s+[A-Za-z0-9._+/=-]{20,}\b`)
 
 	reHookGuarded = regexp.MustCompile(
 		`(?:^|[\s/])(?:espsecure(?:\.py)?|python3?\s+-m\s+espsecure)\b` +

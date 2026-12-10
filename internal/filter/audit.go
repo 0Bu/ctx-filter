@@ -19,124 +19,25 @@ const (
 )
 
 // AuditDayStat holds aggregated metrics for a single calendar date.
-type AuditDayStat struct {
-	Date                string  `json:"date"`
-	Calls               int     `json:"calls"`
-	CloudCalls          int     `json:"cloud_calls"`
-	LocalCalls          int     `json:"local_calls"`
-	PassDirectCalls     int     `json:"pass_direct_calls"`
-	CacheHits           int     `json:"cache_hits"`
-	PassStrip           int     `json:"pass_strip"`
-	RawTokens           int64   `json:"raw_tokens"`
-	FilteredTokens      int64   `json:"filtered_tokens"`
-	SavedTokens         int64   `json:"saved_tokens"`
-	SavedPct            float64 `json:"saved_pct"`
-	PrestripSavedTokens int64   `json:"prestrip_saved_tokens"`
-	CostUSD             float64 `json:"cost_usd"`
-	AvgElapsedS         float64 `json:"avg_elapsed_s"`
-	P90ElapsedS         float64 `json:"p90_elapsed_s"`
-}
+type AuditDayStat = data.AuditDayStat
 
 // AuditSlugStat holds aggregated cost/token/latency stats grouped by command slug or mode.
-type AuditSlugStat struct {
-	Key                 string  `json:"key"`
-	Mode                string  `json:"mode"`
-	CmdSlug             string  `json:"cmd_slug,omitempty"`
-	Calls               int     `json:"calls"`
-	CloudCalls          int     `json:"cloud_calls"`
-	CacheHits           int     `json:"cache_hits"`
-	PassStrip           int     `json:"pass_strip"`
-	RawTokens           int64   `json:"raw_tokens"`
-	FilteredTokens      int64   `json:"filtered_tokens"`
-	SavedPct            float64 `json:"saved_pct"`
-	PrestripSavedTokens int64   `json:"prestrip_saved_tokens"`
-	CostUSD             float64 `json:"cost_usd"`
-	AvgElapsedS         float64 `json:"avg_elapsed_s"`
-	P90ElapsedS         float64 `json:"p90_elapsed_s"`
-}
+type AuditSlugStat = data.AuditSlugStat
 
 // AuditOutlier describes a single anomalous cloud call in the audit window.
-type AuditOutlier struct {
-	TS                 string  `json:"ts"`
-	Workspace          string  `json:"workspace"`
-	Provider           string  `json:"provider"`
-	Backend            string  `json:"backend"`
-	Tier               string  `json:"tier"`
-	Mode               string  `json:"mode"`
-	CmdSlug            string  `json:"cmd_slug,omitempty"`
-	RawTokens          int64   `json:"raw_tokens"`
-	PostPrestripTokens int64   `json:"post_prestrip_tokens"`
-	FilteredTokens     int64   `json:"filtered_tokens"`
-	SavedPct           float64 `json:"saved_pct"`
-	ElapsedS           float64 `json:"elapsed_s"`
-	CostUSD            float64 `json:"cost_usd"`
-}
+type AuditOutlier = data.AuditOutlier
 
 // AuditTeeFile describes an archived raw-log file in a candidate tee directory.
-type AuditTeeFile struct {
-	Path      string `json:"path"`
-	Name      string `json:"name"`
-	SizeBytes int64  `json:"size_bytes"`
-	ModTime   string `json:"mod_time"`
-}
+type AuditTeeFile = data.AuditTeeFile
 
 // AuditSummary holds rolled-up KPIs across a time window.
-type AuditSummary struct {
-	Calls               int     `json:"calls"`
-	NonPassDirectCalls  int     `json:"non_pass_direct_calls"`
-	CloudCalls          int     `json:"cloud_calls"`
-	OpenAICalls         int     `json:"openai_calls"`
-	DeepSeekCalls       int     `json:"deepseek_calls"`
-	LocalCalls          int     `json:"local_calls"`
-	PassDirectCalls     int     `json:"pass_direct_calls"`
-	CacheHits           int     `json:"cache_hits"`
-	PassStrip           int     `json:"pass_strip"`
-	CacheHitPct         float64 `json:"cache_hit_pct"`
-	PassStripPct        float64 `json:"pass_strip_pct"`
-	RawTokens           int64   `json:"raw_tokens"`
-	FilteredTokens      int64   `json:"filtered_tokens"`
-	SavedTokens         int64   `json:"saved_tokens"`
-	SavedPct            float64 `json:"saved_pct"`
-	PrestripSavedTokens int64   `json:"prestrip_saved_tokens"`
-	CostUSD             float64 `json:"cost_usd"`
-	AvgElapsedS         float64 `json:"avg_elapsed_s"`
-	P90ElapsedS         float64 `json:"p90_elapsed_s"`
-	CloudAvgElapsedS    float64 `json:"cloud_avg_elapsed_s"`
-	CloudP90ElapsedS    float64 `json:"cloud_p90_elapsed_s"`
-	OpenAIAvgElapsedS   float64 `json:"openai_avg_elapsed_s"`
-	OpenAIP90ElapsedS   float64 `json:"openai_p90_elapsed_s"`
-}
+type AuditSummary = data.AuditSummary
 
 // AuditAnomalies lists anomalies detected in the rolling 24h window.
-type AuditAnomalies struct {
-	LargePayloads     []AuditOutlier `json:"large_payloads"`
-	LowSavings        []AuditOutlier `json:"low_savings"`
-	SlowCalls         []AuditOutlier `json:"slow_calls"`
-	DuplicateSuspects int            `json:"duplicate_suspects"`
-}
+type AuditAnomalies = data.AuditAnomalies
 
 // AuditReport is the read-only audit payload produced by `ctx stats --audit`.
-type AuditReport struct {
-	SchemaVersion   int                       `json:"schema_version"`
-	GeneratedAt     string                    `json:"generated_at"`
-	GeneratedLocal  string                    `json:"generated_local"`
-	WindowDays      int                       `json:"window_days"`
-	FromDate        string                    `json:"from_date"`
-	ToDate          string                    `json:"to_date"`
-	DefaultBackend  string                    `json:"default_backend"`
-	OpenAIBadge     string                    `json:"openai_badge"`
-	StatsReadable   bool                      `json:"stats_readable"`
-	UnreadablePaths []string                  `json:"unreadable_paths"`
-	Last24h         AuditSummary              `json:"last_24h"`
-	WindowTotal     AuditSummary              `json:"window_total"`
-	Daily           []AuditDayStat            `json:"daily"`
-	TopByCost       []AuditSlugStat           `json:"top_by_cost"`
-	Anomalies24h    AuditAnomalies            `json:"anomalies_24h"`
-	AgentUsage      AgentUsageAudit           `json:"agent_usage"`
-	TeeFiles        []AuditTeeFile            `json:"tee_files"`
-	Spool           data.SpoolInfo            `json:"spool"`
-	Cooldowns       map[string]*data.Cooldown `json:"cooldowns"`
-}
+type AuditReport = data.AuditReport
 
 func checkPrimaryStatsReadable() (bool, []string) {
 	unreadable := make([]string, 0)
@@ -336,6 +237,9 @@ func listRecentTeeFiles(limit int) []AuditTeeFile {
 	seen := make(map[string]bool)
 	cands := make([]teeCandidate, 0)
 	for _, dirCand := range CandidateTeeDirs() {
+		if dirCand.IsTmp && !isOwnedSafeDir(dirCand.Dir, true) {
+			continue
+		}
 		dirEntries, err := os.ReadDir(dirCand.Dir)
 		if err != nil {
 			continue
@@ -533,20 +437,29 @@ func BuildAuditReport(days int) AuditReport {
 		}
 	}
 
-	sort.Slice(largePayloads, func(i, j int) bool {
-		return largePayloads[i].PostPrestripTokens > largePayloads[j].PostPrestripTokens
+	sort.SliceStable(largePayloads, func(i, j int) bool {
+		if largePayloads[i].PostPrestripTokens != largePayloads[j].PostPrestripTokens {
+			return largePayloads[i].PostPrestripTokens > largePayloads[j].PostPrestripTokens
+		}
+		return largePayloads[i].TS > largePayloads[j].TS
 	})
 	if len(largePayloads) > 10 {
 		largePayloads = largePayloads[:10]
 	}
-	sort.Slice(lowSavings, func(i, j int) bool {
-		return lowSavings[i].SavedPct < lowSavings[j].SavedPct
+	sort.SliceStable(lowSavings, func(i, j int) bool {
+		if lowSavings[i].SavedPct != lowSavings[j].SavedPct {
+			return lowSavings[i].SavedPct < lowSavings[j].SavedPct
+		}
+		return lowSavings[i].TS > lowSavings[j].TS
 	})
 	if len(lowSavings) > 10 {
 		lowSavings = lowSavings[:10]
 	}
-	sort.Slice(slowCalls, func(i, j int) bool {
-		return slowCalls[i].ElapsedS > slowCalls[j].ElapsedS
+	sort.SliceStable(slowCalls, func(i, j int) bool {
+		if slowCalls[i].ElapsedS != slowCalls[j].ElapsedS {
+			return slowCalls[i].ElapsedS > slowCalls[j].ElapsedS
+		}
+		return slowCalls[i].TS > slowCalls[j].TS
 	})
 	if len(slowCalls) > 10 {
 		slowCalls = slowCalls[:10]

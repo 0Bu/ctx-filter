@@ -22,6 +22,13 @@ func (c *DirectClient) FetchStats(ctx context.Context, includePassDirect bool, l
 	return BuildStatsSnapshot(ctx, false, includePassDirect, limit), nil
 }
 
+func (c *DirectClient) FetchAudit(_ context.Context, days int) (data.AuditReport, error) {
+	if days <= 0 {
+		days = 7
+	}
+	return BuildAuditReport(days), nil
+}
+
 func (c *DirectClient) FetchBalance(ctx context.Context) (data.Balance, error) {
 	return FetchDeepSeekBalanceDetailed(ctx, 8*time.Second), nil
 }

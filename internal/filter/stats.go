@@ -673,6 +673,7 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 	nowUTC := time.Now().UTC()
 	nowLocal := time.Now()
 	today := nowLocal.Format("2006-01-02")
+	cutoff7d := nowLocal.AddDate(0, 0, -6).Format("2006-01-02")
 
 	envBackend := strings.ToLower(getEnvTrim("CTX_FILTER_BACKEND"))
 	defaultBackend := DefaultBackend
@@ -688,12 +689,18 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 	byProv := map[string][]RawEntry{"openai": nil, "deepseek": nil, "local": nil}
 	todayEntries := make([]RawEntry, 0)
 	todayByProv := map[string][]RawEntry{"openai": nil, "deepseek": nil, "local": nil}
+	last7dEntries := make([]RawEntry, 0)
+	last7dByProv := map[string][]RawEntry{"openai": nil, "deepseek": nil, "local": nil}
 
 	for _, e := range entries {
 		byProv[e.provider] = append(byProv[e.provider], e)
 		if e.Date == today {
 			todayEntries = append(todayEntries, e)
 			todayByProv[e.provider] = append(todayByProv[e.provider], e)
+		}
+		if e.Date >= cutoff7d && e.Date <= today {
+			last7dEntries = append(last7dEntries, e)
+			last7dByProv[e.provider] = append(last7dByProv[e.provider], e)
 		}
 	}
 
@@ -703,7 +710,7 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 	totalsLoc := AggregateEntries(byProv["local"])
 	todayAll := AggregateEntries(todayEntries)
 
-	locMapN, locPassDirectN, locPassStripN := 0, 0, 0
+	locMapN, locPassDirectN, locPassStripN, locCacheHitN := 0, 0, 0, 0
 	for _, e := range byProv["local"] {
 		tierStr := ""
 		if e.Tier != nil {
@@ -711,13 +718,15 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 		}
 		if e.Mode == "map" {
 			locMapN++
+		} else if tierStr == "cache-hit" {
+			locCacheHitN++
 		} else if tierStr == "pass-direct" {
 			locPassDirectN++
 		} else if strings.HasPrefix(tierStr, "pass") {
 			locPassStripN++
 		}
 	}
-	locLegacyN := len(byProv["local"]) - locMapN - locPassStripN - locPassDirectN
+	locLegacyN := len(byProv["local"]) - locMapN - locPassStripN - locPassDirectN - locCacheHitN
 
 	modeBuckets := make(map[string]*data.ModeStat)
 	wsBuckets := make(map[string][]RawEntry)
@@ -853,6 +862,7 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 				Provider:            prov,
 				Backend:             e.Backend,
 				Mode:                mode,
+				CmdSlug:             e.CmdSlug,
 				CWD:                 e.CWD,
 				Workspace:           ShortWorkspace(e.CWD),
 				RawTokens:           rawTok,
@@ -860,6 +870,10 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 				SavedTokens:         savedTok,
 				SavedPct:            savedPct,
 				PrestripSavedTokens: e.PrestripSavedTokens,
+				PromptTokens:        e.PromptTokens,
+				CompletionTokens:    e.CompletionTokens,
+				ReasoningTokens:     e.ReasoningTokens,
+				CacheHitTokens:      e.CacheHitTokens,
 				ElapsedS:            e.ElapsedS,
 				Tier:                ResolveEntryTier(e),
 				CostUSD:             roundTo(EntryCostUSD(e), 6),
@@ -900,10 +914,17 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 			DeepSeek: AggregateEntries(todayByProv["deepseek"]),
 			Local:    AggregateEntries(todayByProv["local"]),
 		},
+		Last7d: data.TotalsSection{
+			All:      AggregateEntries(last7dEntries),
+			OpenAI:   AggregateEntries(last7dByProv["openai"]),
+			DeepSeek: AggregateEntries(last7dByProv["deepseek"]),
+			Local:    AggregateEntries(last7dByProv["local"]),
+		},
 		LocalBreakdown: data.LocalBreakdown{
 			Map:                 locMapN,
 			PassStrip:           locPassStripN,
 			PassDirect:          locPassDirectN,
+			CacheHit:            locCacheHitN,
 			LegacyLocal:         locLegacyN,
 			LocalSavedTokens:    totalsLoc.SavedDirect,
 			PrestripTotalTokens: totalsAll.PrestripSum,
@@ -1020,6 +1041,9 @@ func ResetStats(target string, stdout, stderr io.Writer) int {
 			}
 		}
 		for _, cand := range CandidateSpoolDirs() {
+			if !isOwnedSafeDir(cand.Dir, cand.IsTmp) {
+				continue
+			}
 			dirEntries, err := os.ReadDir(cand.Dir)
 			if err != nil {
 				continue
@@ -1069,7 +1093,7 @@ func FormatFooter(res CallResult, prestripSavedTokens int) string {
 		formatSignedCommaInt64(saved), pct, res.CostUSD,
 	)
 
-	entries := LoadAllStats()
+	entries, _ := LoadAllStatsWithMeta(false)
 	if len(entries) == 0 {
 		return line1
 	}
@@ -1138,7 +1162,7 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 		return ansiColor(useColor, text, codes...)
 	}
 
-	entries := LoadAllStats()
+	entries, _ := LoadAllStatsWithMeta(false)
 	oaCD := GetQuotaCooldown("openai")
 	dsCD := GetQuotaCooldown("deepseek")
 	if len(entries) == 0 {
@@ -1245,10 +1269,14 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 		netStr := fmt.Sprintf("$%+.4f", agg.Net5x)
 
 		lblCol := c(fmt.Sprintf("%-21s", label), colorCode)
-		netCol := c(fmt.Sprintf("%10s", netStr), "92")
+		netCode := "92"
+		if agg.Net5x < 0 {
+			netCode = "31"
+		}
+		netCol := c(fmt.Sprintf("%10s", netStr), netCode)
 		if bold {
 			lblCol = c(fmt.Sprintf("%-21s", label), "1", colorCode)
-			netCol = c(fmt.Sprintf("%10s", netStr), "1", "92")
+			netCol = c(fmt.Sprintf("%10s", netStr), "1", netCode)
 		}
 		savCode := "92"
 		if agg.SavedDirect < 0 {
@@ -1283,10 +1311,14 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 		netStr := fmt.Sprintf("$%+.4f", agg.Net5x)
 
 		lblCol := c(fmt.Sprintf("%-21s", label), colorCode)
-		netCol := c(fmt.Sprintf("%10s", netStr), "92")
+		netCode := "92"
+		if agg.Net5x < 0 {
+			netCode = "31"
+		}
+		netCol := c(fmt.Sprintf("%10s", netStr), netCode)
 		if bold {
 			lblCol = c(fmt.Sprintf("%-21s", label), "1", colorCode)
-			netCol = c(fmt.Sprintf("%10s", netStr), "1", "92")
+			netCol = c(fmt.Sprintf("%10s", netStr), "1", netCode)
 		}
 		savCode := "92"
 		if agg.SavedDirect < 0 {
@@ -1318,7 +1350,11 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 	var dsInfo string
 	dsStatus := providerStatusBadge(useColor, dsKeyOK, dsCD)
 	if balance != nil && balance.OK && balance.Total != nil {
-		balVal := c(fmt.Sprintf("$%s %s", *balance.Total, balance.Currency), "1", "96")
+		balTxt := fmt.Sprintf("$%s %s", *balance.Total, balance.Currency)
+		if balance.Currency != "" && !strings.EqualFold(balance.Currency, "USD") {
+			balTxt = fmt.Sprintf("%s %s", *balance.Total, balance.Currency)
+		}
+		balVal := c(balTxt, "1", "96")
 		fetched := ""
 		if balance.FetchedAt != nil {
 			fetched = *balance.FetchedAt
@@ -1343,7 +1379,7 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 		)
 	}
 
-	locMapN, locPDN, locPSN := 0, 0, 0
+	locMapN, locPDN, locPSN, locCacheN := 0, 0, 0, 0
 	for _, e := range locEntries {
 		t := ""
 		if e.Tier != nil {
@@ -1351,19 +1387,21 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 		}
 		if e.Mode == "map" {
 			locMapN++
+		} else if t == "cache-hit" {
+			locCacheN++
 		} else if t == "pass-direct" {
 			locPDN++
 		} else if strings.HasPrefix(t, "pass") {
 			locPSN++
 		}
 	}
-	locLegacyN := len(locEntries) - locMapN - locPSN - locPDN
+	locLegacyN := len(locEntries) - locMapN - locPSN - locPDN - locCacheN
 	legacyStr := ""
 	if locLegacyN > 0 {
 		legacyStr = fmt.Sprintf(" · legacy-local: %d", locLegacyN)
 	}
-	locInfo := fmt.Sprintf("%s · map: %d · pass-strip: %d · pass-direct: %d%s · Lokal-Calls: %s Tok · Prestrip vor API: +%s Tok (Heute: +%s)",
-		c("● Aktiv", "1", "92"), locMapN, locPSN, locPDN, legacyStr,
+	locInfo := fmt.Sprintf("%s · map: %d · cache-hit: %d · pass-strip: %d · pass-direct: %d%s · Lokal-Calls: %s Tok · Prestrip vor API: +%s Tok (Heute: +%s)",
+		c("● Aktiv", "1", "92"), locMapN, locCacheN, locPSN, locPDN, legacyStr,
 		formatSignedCommaInt64(locTot.SavedDirect),
 		formatCommaInt64(totalAgg.PrestripSum),
 		formatCommaInt64(todayAgg.PrestripSum),

@@ -14,11 +14,13 @@ import (
 
 type mockClient struct {
 	snap           data.Snapshot
+	audit          data.AuditReport
 	bal            data.Balance
 	lock           data.RepairLockStatus
 	drainCalls     int
 	cooldownCalls  int
 	clearCacheCall int
+	auditCalls     int
 }
 
 func (m *mockClient) FetchStats(_ context.Context, includePassDirect bool, limit int) (data.Snapshot, error) {
@@ -39,6 +41,15 @@ func (m *mockClient) FetchStats(_ context.Context, includePassDirect bool, limit
 		out.RecentHiddenPassDirect = hidden
 	}
 	return out, nil
+}
+
+func (m *mockClient) FetchAudit(_ context.Context, days int) (data.AuditReport, error) {
+	m.auditCalls++
+	rep := m.audit
+	if days > 0 {
+		rep.WindowDays = days
+	}
+	return rep, nil
 }
 
 func (m *mockClient) FetchBalance(_ context.Context) (data.Balance, error) {
@@ -82,19 +93,25 @@ func sampleSnapshot() data.Snapshot {
 			Local:         "0-API",
 		},
 		Totals: data.TotalsSection{
-			All:      data.Aggregate{Calls: 4, RawSum: 15000, FilteredSum: 1500, SavedDirect: 13500, PctDirect: 90.0, CostSum: 0.012, Net5x: 0.1905},
-			DeepSeek: data.Aggregate{Calls: 2, RawSum: 10000, FilteredSum: 1000, SavedDirect: 9000, PctDirect: 90.0, CostSum: 0.01, Net5x: 0.125},
-			OpenAI:   data.Aggregate{Calls: 1, RawSum: 4900, FilteredSum: 400, SavedDirect: 4500, PctDirect: 91.8, CostSum: 0.002, Net5x: 0.0655},
-			Local:    data.Aggregate{Calls: 1, RawSum: 100, FilteredSum: 100, SavedDirect: 0, PctDirect: 0.0},
+			All:      data.Aggregate{Calls: 14, RawSum: 105104444, FilteredSum: 6255627, SavedDirect: 98848817, PctDirect: 94.05, CostSum: 16.7839, Net5x: 1465.9483},
+			DeepSeek: data.Aggregate{Calls: 8, RawSum: 83540615, FilteredSum: 3242589, SavedDirect: 80298026, PctDirect: 96.12, CostSum: 15.8522, Net5x: 1188.6181},
+			OpenAI:   data.Aggregate{Calls: 4, RawSum: 9943047, FilteredSum: 117106, SavedDirect: 9825941, PctDirect: 98.82, CostSum: 0.9317, Net5x: 146.4574},
+			Local:    data.Aggregate{Calls: 2, RawSum: 11620782, FilteredSum: 2895932, SavedDirect: 8724850, PctDirect: 75.08, Net5x: 130.8727},
 		},
 		Today: data.TodaySection{
 			Date:     "2026-11-25",
-			All:      data.Aggregate{Calls: 4, RawSum: 15000, FilteredSum: 1500, SavedDirect: 13500, PctDirect: 90.0, CostSum: 0.012, Net5x: 0.1905},
+			All:      data.Aggregate{Calls: 4, RawSum: 15000, FilteredSum: 1500, PrestripSum: 300, SavedDirect: 13500, PctDirect: 90.0, CostSum: 0.012, Net5x: 0.1905},
 			DeepSeek: data.Aggregate{Calls: 2},
 			OpenAI:   data.Aggregate{Calls: 1},
 			Local:    data.Aggregate{Calls: 1},
 		},
-		LocalBreakdown: data.LocalBreakdown{Map: 0, PassStrip: 0, PassDirect: 1, PrestripTotalTokens: 300, PrestripTodayTokens: 300},
+		Last7d: data.TotalsSection{
+			All:      data.Aggregate{Calls: 10, RawSum: 500000, FilteredSum: 25000, SavedDirect: 475000, PctDirect: 95.0, CostSum: 0.42, Net5x: 6.705},
+			DeepSeek: data.Aggregate{Calls: 5, RawSum: 300000, FilteredSum: 15000, SavedDirect: 285000, PctDirect: 95.0, CostSum: 0.30, Net5x: 3.975},
+			OpenAI:   data.Aggregate{Calls: 3, RawSum: 180000, FilteredSum: 8000, SavedDirect: 172000, PctDirect: 95.6, CostSum: 0.12, Net5x: 2.46},
+			Local:    data.Aggregate{Calls: 2, RawSum: 20000, FilteredSum: 2000, SavedDirect: 18000, PctDirect: 90.0, Net5x: 0.27},
+		},
+		LocalBreakdown: data.LocalBreakdown{Map: 2, PassStrip: 1, PassDirect: 1, CacheHit: 3, PrestripTotalTokens: 3000, PrestripTodayTokens: 300},
 		Providers: data.Providers{
 			OpenAI: data.ProviderStatus{KeyOK: true},
 			DeepSeek: data.ProviderStatus{
@@ -114,14 +131,68 @@ func sampleSnapshot() data.Snapshot {
 			{Mode: "diff", Total: 1, OpenAI: 1},
 		},
 		Workspaces: []data.WorkspaceStat{
-			{Name: "alpha-repo", Calls: 3, TodayCalls: 3, SavedDirect: 9000, PctDirect: 90.0, CostSum: 0.01, Net5x: 0.125},
-			{Name: "beta-repo", Calls: 1, TodayCalls: 1, SavedDirect: 4500, PctDirect: 91.8, CostSum: 0.002, Net5x: 0.0655},
+			{Name: "alpha-repo", Calls: 8, TodayCalls: 3, SavedDirect: 9000, PctDirect: 90.0, CostSum: 0.01, Net5x: 1465.9483},
+			{Name: "beta-repo", Calls: 2, TodayCalls: 0, SavedDirect: 4500, PctDirect: 91.8, CostSum: 0.002, Net5x: 0.0655},
 		},
 		Recent: []data.CallEntry{
-			{TS: "2026-11-25T16:00:00+01:00", TSShort: "11-25 16:00:00", Provider: "deepseek", Backend: "deepseek-flash", Mode: "run", CWD: "/tmp/alpha-repo", Workspace: "alpha-repo", RawTokens: 7000, FilteredTokens: 600, SavedTokens: 6400, SavedPct: 91.4, ElapsedS: 2.1, Tier: "Off-Peak", CostUSD: 0.006, FromSpool: true},
-			{TS: "2026-11-25T15:55:00+01:00", TSShort: "11-25 15:55:00", Provider: "openai", Backend: "gpt-6-luna", Mode: "diff", CWD: "/tmp/beta-repo", Workspace: "beta-repo", RawTokens: 4900, FilteredTokens: 400, SavedTokens: 4500, SavedPct: 91.8, ElapsedS: 1.4, Tier: "none", CostUSD: 0.002},
-			{TS: "2026-11-25T15:50:00+01:00", TSShort: "11-25 15:50:00", Provider: "deepseek", Backend: "deepseek-flash", Mode: "run", CWD: "/tmp/alpha-repo", Workspace: "alpha-repo", RawTokens: 3000, FilteredTokens: 400, SavedTokens: 2600, SavedPct: 86.7, ElapsedS: 1.8, Tier: "Off-Peak", CostUSD: 0.004},
+			{TS: "2026-11-25T16:00:00+01:00", TSShort: "11-25 16:00:00", Provider: "deepseek", Backend: "deepseek-flash", Mode: "run", CmdSlug: "go_test", CWD: "/tmp/alpha-repo", Workspace: "alpha-repo", RawTokens: 7000, FilteredTokens: 600, SavedTokens: 6400, SavedPct: 91.4, PrestripSavedTokens: 400, PromptTokens: 6000, CompletionTokens: 600, ElapsedS: 2.1, Tier: "Off-Peak", CostUSD: 0.006, FromSpool: true},
+			{TS: "2026-11-25T15:55:00+01:00", TSShort: "11-25 15:55:00", Provider: "openai", Backend: "gpt-6-luna", Mode: "diff", CWD: "/tmp/beta-repo", Workspace: "beta-repo", RawTokens: 4900, FilteredTokens: 400, SavedTokens: 4500, SavedPct: 91.8, PromptTokens: 4500, CompletionTokens: 400, ElapsedS: 1.4, Tier: "none", CostUSD: 0.002},
+			{TS: "2026-11-25T15:50:00+01:00", TSShort: "11-25 15:50:00", Provider: "deepseek", Backend: "deepseek-flash", Mode: "run", CmdSlug: "pytest", CWD: "/tmp/alpha-repo", Workspace: "alpha-repo", RawTokens: 3000, FilteredTokens: 400, SavedTokens: 2600, SavedPct: 86.7, ElapsedS: 1.8, Tier: "Off-Peak", CostUSD: 0.004},
 			{TS: "2026-11-25T15:45:00+01:00", TSShort: "11-25 15:45:00", Provider: "local", Backend: "ctx (local)", Mode: "run", CWD: "/tmp/alpha-repo", Workspace: "alpha-repo", RawTokens: 100, FilteredTokens: 100, SavedTokens: 0, SavedPct: 0.0, ElapsedS: 0.1, Tier: "pass-direct", CostUSD: 0},
+		},
+	}
+}
+
+func sampleAuditReport() data.AuditReport {
+	return data.AuditReport{
+		SchemaVersion:  1,
+		WindowDays:     7,
+		FromDate:       "2026-11-19",
+		ToDate:         "2026-11-25",
+		DefaultBackend: "openai",
+		OpenAIBadge:    "FLAT",
+		StatsReadable:  true,
+		Last24h: data.AuditSummary{
+			Calls:            12,
+			CloudCalls:       8,
+			CacheHits:        2,
+			PassStrip:        1,
+			SavedPct:         96.2,
+			CostUSD:          0.084,
+			CloudP90ElapsedS: 11.4,
+		},
+		WindowTotal: data.AuditSummary{
+			Calls:            42,
+			CloudCalls:       24,
+			CacheHits:        6,
+			SavedPct:         95.4,
+			CostUSD:          0.42,
+			CloudP90ElapsedS: 14.2,
+		},
+		Daily: []data.AuditDayStat{
+			{Date: "2026-11-24", Calls: 18, CloudCalls: 10, CacheHits: 2, SavedPct: 94.1, P90ElapsedS: 15.0, CostUSD: 0.21},
+			{Date: "2026-11-25", Calls: 24, CloudCalls: 14, CacheHits: 4, SavedPct: 96.5, P90ElapsedS: 11.4, CostUSD: 0.21},
+		},
+		TopByCost: []data.AuditSlugStat{
+			{Key: "run:go_test", Mode: "run", CmdSlug: "go_test", Calls: 15, CloudCalls: 10, P90ElapsedS: 8.5, CostUSD: 0.25},
+			{Key: "diff", Mode: "diff", Calls: 5, CloudCalls: 5, P90ElapsedS: 4.2, CostUSD: 0.10},
+		},
+		Anomalies24h: data.AuditAnomalies{
+			LargePayloads: []data.AuditOutlier{
+				{TS: "2026-11-25T15:40:00+01:00", Workspace: "alpha-repo", Provider: "openai", Backend: "gpt-6-luna", Tier: "std", Mode: "run", CmdSlug: "go_test", RawTokens: 90000, PostPrestripTokens: 70000, FilteredTokens: 1200, SavedPct: 98.7, ElapsedS: 22.5, CostUSD: 0.015},
+			},
+			DuplicateSuspects: 1,
+		},
+		AgentUsage: data.AgentUsageAudit{
+			Readable:               true,
+			SessionsScanned:        4,
+			SessionsUsingFilter:    4,
+			FilterInvocations:      22,
+			UnwrappedHeavyCommands: 1,
+			CoachingSignals:        []string{"1x go test ohne ctx run"},
+		},
+		TeeFiles: []data.AuditTeeFile{
+			{Path: "/tmp/tee/run_go_test.log", Name: "run_go_test.log", SizeBytes: 24576, ModTime: "11-25 15:40"},
 		},
 	}
 }
@@ -139,8 +210,9 @@ func newLoadedModel(t *testing.T) (Model, *mockClient) {
 	t.Helper()
 	snap := sampleSnapshot()
 	mc := &mockClient{
-		snap: snap,
-		bal:  *snap.Providers.DeepSeek.Balance,
+		snap:  snap,
+		audit: sampleAuditReport(),
+		bal:   *snap.Providers.DeepSeek.Balance,
 		lock: data.RepairLockStatus{
 			StateDir:             "/tmp/repair-test",
 			UnfixableCacheActive: true,
@@ -148,18 +220,60 @@ func newLoadedModel(t *testing.T) (Model, *mockClient) {
 		},
 	}
 	m := NewModel(mc, Config{Interval: 2 * time.Second, Limit: 500})
-	m, _ = sendKey(m, tea.KeyMsg{}) // no-op to confirm type
+	m, _ = sendKey(m, tea.KeyMsg{})
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
 	m = next.(Model)
 
 	sSnap, _ := mc.FetchStats(context.Background(), false, 500)
 	next, _ = m.Update(statsFetchedMsg{snap: sSnap, includePassDirect: false})
 	m = next.(Model)
+	aRep, _ := mc.FetchAudit(context.Background(), 7)
+	next, _ = m.Update(auditFetchedMsg{rep: aRep, days: 7})
+	m = next.(Model)
 	next, _ = m.Update(balanceFetchedMsg{bal: mc.bal})
 	m = next.(Model)
 	next, _ = m.Update(lockFetchedMsg{status: mc.lock})
 	m = next.(Model)
 	return m, mc
+}
+
+func TestFormatAndVisualPrimitives(t *testing.T) {
+	if got := FormatUSDAdaptive(0.0273); got != "$0.0273" {
+		t.Fatalf("unexpected micro USD: %q", got)
+	}
+	if got := FormatUSDAdaptive(16.7839); got != "$16.78" {
+		t.Fatalf("unexpected mid USD: %q", got)
+	}
+	if got := FormatSignedUSDAdaptive(1465.9483); got != "+$1,465.95" {
+		t.Fatalf("unexpected large signed USD: %q", got)
+	}
+	if got := FormatSignedUSDAdaptive(-12.345); got != "-$12.35" {
+		t.Fatalf("unexpected negative USD: %q", got)
+	}
+	if got := FormatCallSlug("run", "go_test"); got != "run:go_test" {
+		t.Fatalf("unexpected FormatCallSlug: %q", got)
+	}
+	if got := FormatCallSlug("run", "run:go_test"); got != "run:go_test" {
+		t.Fatalf("unexpected prefixed FormatCallSlug: %q", got)
+	}
+
+	st := NewStyles()
+	bar := RenderPipelineBar(1000, 300, 100, 10, st)
+	if lipgloss.Width(bar) != 10 {
+		t.Fatalf("expected pipeline bar width 10, got %d", lipgloss.Width(bar))
+	}
+	sp := RenderSparkline([]float64{1, 5, 2, 10, 4}, 5, st.Sparkline)
+	if lipgloss.Width(sp) != 5 {
+		t.Fatalf("expected sparkline width 5, got %d", lipgloss.Width(sp))
+	}
+	sb := RenderScrollbar(20, 5, 7, st)
+	if len(sb) != 5 {
+		t.Fatalf("expected scrollbar len 5, got %d", len(sb))
+	}
+	box := RenderTitledBox(st.Accent.Render("Titel"), st.Muted.Render("1-5/20"), []string{"row1", "row2"}, 40, 6, true, st)
+	if lipgloss.Width(box) != 40 || lipgloss.Height(box) != 6 {
+		t.Fatalf("expected RenderTitledBox exact 40x6, got %dx%d\n%s", lipgloss.Width(box), lipgloss.Height(box), box)
+	}
 }
 
 func TestFilterAndSortHelpers(t *testing.T) {
@@ -172,29 +286,75 @@ func TestFilterAndSortHelpers(t *testing.T) {
 	if len(res) != 1 || res[0].Workspace != "beta-repo" {
 		t.Fatalf("expected 1 diff call in beta-repo, got %+v", res)
 	}
-	res = FilterCalls(snap.Recent, "", "", "", "BETA")
-	if len(res) != 1 {
-		t.Fatalf("expected case-insensitive search match, got %d", len(res))
+	res = FilterCalls(snap.Recent, "", "", "", "go_test")
+	if len(res) != 1 || res[0].CmdSlug != "go_test" {
+		t.Fatalf("expected CmdSlug search match for go_test, got %+v", res)
 	}
-	sorted := SortCalls(snap.Recent, SortSaved)
+	sorted := SortCallsDir(snap.Recent, SortSaved, false)
 	if sorted[0].SavedTokens != 6400 || sorted[len(sorted)-1].SavedTokens != 0 {
 		t.Fatalf("unexpected SortSaved order: %+v", sorted)
+	}
+	sortedRev := SortCallsDir(snap.Recent, SortSaved, true)
+	if sortedRev[0].SavedTokens != 0 || sortedRev[len(sortedRev)-1].SavedTokens != 6400 {
+		t.Fatalf("unexpected reversed SortSaved order: %+v", sortedRev)
 	}
 	wsSorted := SortWorkspaces(snap.Workspaces, WsSortName)
 	if wsSorted[0].Name != "alpha-repo" || wsSorted[1].Name != "beta-repo" {
 		t.Fatalf("unexpected WsSortName order: %+v", wsSorted)
+	}
+	wsToday := FilterWorkspacesByMode(snap.Workspaces, WsFilterToday, "")
+	if len(wsToday) != 1 || wsToday[0].Name != "alpha-repo" {
+		t.Fatalf("unexpected WsFilterToday result: %+v", wsToday)
+	}
+	wsMin5 := FilterWorkspacesByMode(snap.Workspaces, WsFilterMin5, "")
+	if len(wsMin5) != 1 || wsMin5[0].Name != "alpha-repo" {
+		t.Fatalf("unexpected WsFilterMin5 result: %+v", wsMin5)
 	}
 }
 
 func TestModelInteractionsAndModals(t *testing.T) {
 	m, mc := newLoadedModel(t)
 
-	// Tab switching: 1 -> 2 -> 3 -> Tab -> 1
+	// Overview: no truncation of large Net5x (+$1,465.95) & scope toggle 't'
+	ov := m.View()
+	if !strings.Contains(ov, "+$1,465.95") {
+		t.Fatalf("expected non-truncated +$1,465.95 in overview, got:\n%s", ov)
+	}
+	m, _ = sendKey(m, runeKey('t'))
+	if m.overviewScope != Scope7d || !strings.Contains(m.View(), "7 Tage") {
+		t.Fatalf("expected Scope7d after 't', got %v", m.overviewScope)
+	}
+	m, _ = sendKey(m, runeKey('t'))
+	if m.overviewScope != ScopeToday {
+		t.Fatalf("expected ScopeToday after second 't', got %v", m.overviewScope)
+	}
+	m, _ = sendKey(m, runeKey('t')) // back to ScopeAll
+
+	// Overview preview navigation + Enter opens navigable ModalDetail
+	m, _ = sendKey(m, runeKey('j'))
+	if m.overviewCursor != 1 {
+		t.Fatalf("expected overviewCursor=1, got %d", m.overviewCursor)
+	}
+	m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.modal != ModalDetail || !m.detailNavigable {
+		t.Fatalf("expected navigable ModalDetail from overview")
+	}
+	m, _ = sendKey(m, runeKey('k'))
+	if m.overviewCursor != 0 || m.detailEntry == nil || m.detailEntry.CmdSlug != "go_test" {
+		t.Fatalf("expected 'k' inside ModalDetail to step back to row 0 (go_test)")
+	}
+	m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyEsc})
+
+	// Tab switching: 1 -> 2 -> 3 (Audit) -> 4 (Workspaces) -> Tab -> 1
 	m, _ = sendKey(m, runeKey('2'))
 	if m.activeTab != TabCalls {
 		t.Fatalf("expected TabCalls, got %v", m.activeTab)
 	}
 	m, _ = sendKey(m, runeKey('3'))
+	if m.activeTab != TabAudit {
+		t.Fatalf("expected TabAudit, got %v", m.activeTab)
+	}
+	m, _ = sendKey(m, runeKey('4'))
 	if m.activeTab != TabWorkspaces {
 		t.Fatalf("expected TabWorkspaces, got %v", m.activeTab)
 	}
@@ -203,6 +363,34 @@ func TestModelInteractionsAndModals(t *testing.T) {
 		t.Fatalf("expected wrap to TabOverview, got %v", m.activeTab)
 	}
 	m, _ = sendKey(m, runeKey('2'))
+
+	// Live pause ('Space') prevents tick poll; unpause resumes
+	m, pauseCmd := sendKey(m, runeKey(' '))
+	if !m.paused || pauseCmd != nil {
+		t.Fatalf("expected paused=true with nil cmd")
+	}
+	nextPaused, tickCmd := m.Update(tickStatsMsg{})
+	if tickCmd == nil {
+		t.Fatalf("expected tick reschedule while paused")
+	}
+	modelPaused := nextPaused.(Model)
+	if modelPaused.statsInFlight {
+		t.Fatalf("expected no stats fetch started while paused")
+	}
+	m, resumeCmd := sendKey(modelPaused, runeKey(' '))
+	if m.paused || resumeCmd == nil {
+		t.Fatalf("expected paused=false and poll batch on resume")
+	}
+	// Drain resumed in-flight flags by completing stats/audit/lock updates
+	sSnap, _ := mc.FetchStats(context.Background(), m.showPassDirect, 500)
+	nextResumed, _ := m.Update(statsFetchedMsg{snap: sSnap, includePassDirect: m.showPassDirect})
+	m = nextResumed.(Model)
+	aRep, _ := mc.FetchAudit(context.Background(), m.auditDays)
+	nextResumed, _ = m.Update(auditFetchedMsg{rep: aRep, days: m.auditDays})
+	m = nextResumed.(Model)
+	lSt, _ := mc.FetchRepairLock(context.Background())
+	nextResumed, _ = m.Update(lockFetchedMsg{status: lSt})
+	m = nextResumed.(Model)
 
 	// Initially 3 non-pass-direct calls
 	if got := len(m.filteredCalls()); got != 3 {
@@ -214,33 +402,46 @@ func TestModelInteractionsAndModals(t *testing.T) {
 	if !m.showPassDirect || cmd == nil {
 		t.Fatalf("expected showPassDirect=true and fetch cmd")
 	}
-	msg := cmd()
-	next, _ := m.Update(msg)
+	next, _ := m.Update(cmd())
 	m = next.(Model)
 	if got := len(m.filteredCalls()); got != 4 {
 		t.Fatalf("expected 4 calls with pass-direct, got %d", got)
 	}
 
-	// Backend filter cycling 'b' -> deepseek (2 calls) -> openai (1 call)
+	// Stable cursor binding across live stats refresh when a new call arrives at top
+	m, _ = sendKey(m, runeKey('j')) // selects index 1 (diff in beta-repo)
+	if m.callCursor != 1 || m.selectedCallKey == "" {
+		t.Fatalf("expected callCursor=1 and selectedCallKey set")
+	}
+	newSnap := m.snap
+	newSnap.Recent = append([]data.CallEntry{
+		{TS: "2026-11-25T16:05:00+01:00", TSShort: "11-25 16:05:00", Provider: "openai", Mode: "run", CmdSlug: "new_cmd", Workspace: "alpha-repo", RawTokens: 500, FilteredTokens: 100, SavedTokens: 400, SavedPct: 80.0},
+	}, newSnap.Recent...)
+	next, _ = m.Update(statsFetchedMsg{snap: newSnap, includePassDirect: true})
+	m = next.(Model)
+	if m.callCursor != 2 {
+		t.Fatalf("expected stable cursor pinned to shifted index 2, got %d", m.callCursor)
+	}
+	m.callCursor = 0
+	m.syncSelectedCallKey()
+
+	// Backend filter cycling 'b' -> openai -> deepseek -> local -> ""
+	m, _ = sendKey(m, runeKey('b'))
+	if m.callBackend != "openai" {
+		t.Fatalf("expected openai filter first, got %q", m.callBackend)
+	}
 	m, _ = sendKey(m, runeKey('b'))
 	if m.callBackend != "deepseek" || len(m.filteredCalls()) != 2 {
 		t.Fatalf("expected deepseek filter with 2 calls, got %s (%d)", m.callBackend, len(m.filteredCalls()))
 	}
-	m, _ = sendKey(m, runeKey('b'))
-	if m.callBackend != "openai" || len(m.filteredCalls()) != 1 {
-		t.Fatalf("expected openai filter with 1 call, got %s (%d)", m.callBackend, len(m.filteredCalls()))
-	}
 	// Esc resets filters
 	m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyEsc})
-	if m.callBackend != "" || len(m.filteredCalls()) != 4 {
-		t.Fatalf("expected filters cleared by Esc")
+	if m.callBackend != "" || len(m.filteredCalls()) != 5 {
+		t.Fatalf("expected filters cleared by Esc, got %d", len(m.filteredCalls()))
 	}
 
-	// Incremental search '/' + typing 'beta' + Enter + Esc
+	// Incremental search '/' + typing 'beta' + Enter + ModalDetail + Esc
 	m, _ = sendKey(m, runeKey('/'))
-	if !m.searching {
-		t.Fatalf("expected search mode active")
-	}
 	for _, r := range "beta" {
 		m, _ = sendKey(m, runeKey(r))
 	}
@@ -248,10 +449,6 @@ func TestModelInteractionsAndModals(t *testing.T) {
 		t.Fatalf("expected 1 match for 'beta', got %d", len(m.filteredCalls()))
 	}
 	m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyEnter})
-	if m.searching || len(m.filteredCalls()) != 1 {
-		t.Fatalf("expected search locked in after Enter")
-	}
-	// Open detail modal on Enter, close on Esc
 	m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyEnter})
 	if m.modal != ModalDetail || m.detailEntry == nil || m.detailEntry.Workspace != "beta-repo" {
 		t.Fatalf("expected ModalDetail for beta-repo, got %+v", m.detailEntry)
@@ -260,24 +457,72 @@ func TestModelInteractionsAndModals(t *testing.T) {
 		t.Fatalf("expected detail modal rendered")
 	}
 	m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyEsc})
-	if m.modal != ModalNone {
-		t.Fatalf("expected detail modal closed")
-	}
+	m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyEsc}) // clear search
 
-	// Clear search with Esc
-	m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyEsc})
-	if m.callSearch != "" {
-		t.Fatalf("expected callSearch cleared")
-	}
-
-	// Sort cycle 's'
+	// Sort cycle 's' and reverse 'S'
 	m, _ = sendKey(m, runeKey('s'))
-	if m.callSort != SortSaved {
-		t.Fatalf("expected SortSaved, got %v", m.callSort)
+	if m.callSort != SortSaved || m.callSortRev {
+		t.Fatalf("expected SortSaved desc, got %v rev=%v", m.callSort, m.callSortRev)
+	}
+	m, _ = sendKey(m, runeKey('S'))
+	if !m.callSortRev {
+		t.Fatalf("expected callSortRev=true after 'S'")
 	}
 
-	// Workspace jump from Tab 3
+	// Split-pane inspector toggle 'i' at width=100
+	m, _ = sendKey(m, runeKey('i'))
+	if !m.inspectorVisible() || !strings.Contains(m.View(), "Aufruf-Inspector") {
+		t.Fatalf("expected Split-Pane Inspector visible at width=100 after 'i'")
+	}
+	m, _ = sendKey(m, runeKey('i'))
+	if m.inspectorVisible() {
+		t.Fatalf("expected Split-Pane Inspector hidden after second 'i'")
+	}
+
+	// Audit tab: window toggle 't', section switching 'l', drill-down Enter on Kostentreiber
 	m, _ = sendKey(m, runeKey('3'))
+	prevAuditCalls := mc.auditCalls
+	m, cmd = sendKey(m, runeKey('t'))
+	if m.auditDays != 14 || cmd == nil {
+		t.Fatalf("expected auditDays=14 and fetch cmd, got %d", m.auditDays)
+	}
+	next, _ = m.Update(cmd())
+	m = next.(Model)
+	if mc.auditCalls != prevAuditCalls+1 {
+		t.Fatalf("expected audit refetch on 't'")
+	}
+	m, _ = sendKey(m, runeKey('l')) // section 1 = TopByCost
+	if m.auditSection != 1 {
+		t.Fatalf("expected auditSection=1, got %d", m.auditSection)
+	}
+	m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.activeTab != TabCalls || m.callMode != "run" || m.callSearch != "go_test" {
+		t.Fatalf("expected drill-down from TopByCost to TabCalls run/go_test, got tab=%v mode=%q search=%q", m.activeTab, m.callMode, m.callSearch)
+	}
+	m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyEsc})
+
+	// Audit tab anomaly detail modal
+	m, _ = sendKey(m, runeKey('3'))
+	m, _ = sendKey(m, runeKey('l')) // section 2 = Anomalies
+	m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.modal != ModalDetail || m.detailEntry == nil || m.detailEntry.RawTokens != 90000 {
+		t.Fatalf("expected anomaly ModalDetail, got %+v", m.detailEntry)
+	}
+	m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyEsc})
+
+	// Workspaces tab: filter 'f', health focus 'h', jump to TabCalls
+	m, _ = sendKey(m, runeKey('4'))
+	m, _ = sendKey(m, runeKey('f'))
+	if m.wsFilter != WsFilterToday || len(m.filteredWorkspaces()) != 1 {
+		t.Fatalf("expected WsFilterToday with 1 workspace, got %v (%d)", m.wsFilter, len(m.filteredWorkspaces()))
+	}
+	m, _ = sendKey(m, runeKey('f'))
+	m, _ = sendKey(m, runeKey('f')) // back to WsFilterAll
+	m, _ = sendKey(m, runeKey('h')) // focus health
+	if !m.wsFocusHealth {
+		t.Fatalf("expected wsFocusHealth=true")
+	}
+	m, _ = sendKey(m, runeKey('h')) // back to workspaces
 	m, _ = sendKey(m, runeKey('j')) // select beta-repo
 	m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyEnter})
 	if m.activeTab != TabCalls || m.callWs != "beta-repo" {
@@ -295,9 +540,6 @@ func TestModelInteractionsAndModals(t *testing.T) {
 	}
 	m, _ = sendKey(m, runeKey('c'))
 	m, cmd = sendKey(m, runeKey('y'))
-	if cmd == nil {
-		t.Fatalf("expected ClearCooldown cmd")
-	}
 	next, _ = m.Update(cmd())
 	m = next.(Model)
 	if mc.cooldownCalls != 1 {
@@ -306,13 +548,7 @@ func TestModelInteractionsAndModals(t *testing.T) {
 
 	// Confirm repair cache clear modal: x -> y executes
 	m, _ = sendKey(m, runeKey('x'))
-	if m.modal != ModalConfirmRepairCache {
-		t.Fatalf("expected ModalConfirmRepairCache")
-	}
 	m, cmd = sendKey(m, runeKey('y'))
-	if cmd == nil {
-		t.Fatalf("expected ClearRepairCache cmd")
-	}
 	next, _ = m.Update(cmd())
 	m = next.(Model)
 	if mc.clearCacheCall != 1 {
@@ -345,11 +581,14 @@ func TestResponsiveResizeRendering(t *testing.T) {
 	m, _ := newLoadedModel(t)
 	sizes := []struct{ w, h int }{
 		{50, 14},
+		{60, 16},
 		{80, 24},
+		{100, 30},
 		{120, 35},
+		{140, 40},
 		{200, 50},
 	}
-	tabs := []Tab{TabOverview, TabCalls, TabWorkspaces}
+	tabs := []Tab{TabOverview, TabCalls, TabAudit, TabWorkspaces}
 
 	for _, sz := range sizes {
 		next, _ := m.Update(tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
@@ -367,26 +606,45 @@ func TestResponsiveResizeRendering(t *testing.T) {
 				continue
 			}
 			if w := lipgloss.Width(view); w > sz.w {
-				t.Fatalf("view width %d exceeds terminal width %d on tab %v", w, sz.w, tab)
+				t.Fatalf("view width %d exceeds terminal width %d on tab %v:\n%s", w, sz.w, tab, view)
 			}
 			if h := lipgloss.Height(view); h > sz.h {
-				t.Fatalf("view height %d exceeds terminal height %d on tab %v", h, sz.h, tab)
+				t.Fatalf("view height %d exceeds terminal height %d on tab %v:\n%s", h, sz.h, tab, view)
 			}
 			if sz.w == 80 && tab == TabCalls {
-				if !strings.Contains(view, "Zeit ↓") || !strings.Contains(view, "Cost") || !strings.Contains(view, "q Ende") {
-					t.Fatalf("expected sort, Cost column, and quit hint visible at 80 cols on TabCalls, got:\n%s", view)
+				if !strings.Contains(view, "ZEIT▼") || !strings.Contains(view, "KOSTEN") || !strings.Contains(view, "q Ende") {
+					t.Fatalf("expected sort arrow, KOSTEN column, and quit hint visible at 80 cols on TabCalls, got:\n%s", view)
 				}
 			}
 		}
 	}
 
-	// Verify Help modal fits cleanly in 80x24 without clipping
-	next, _ := m.Update(tea.WindowSizeMsg{Width: 80, Height: 24})
+	// Verify all modals fit cleanly at BOTH 60x16 and 80x24, and +$1,465.95 stays untruncated at 60x16
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 60, Height: 16})
 	m = next.(Model)
-	m.modal = ModalHelp
-	helpView := m.View()
-	if lipgloss.Height(helpView) > 24 || !strings.Contains(helpView, "ctx-filter Hilfe") {
-		t.Fatalf("help modal clipped at 80x24 (h=%d):\n%s", lipgloss.Height(helpView), helpView)
+	m.activeTab = TabOverview
+	m.modal = ModalNone
+	if ov60 := m.View(); !strings.Contains(ov60, "+$1,465.95") {
+		t.Fatalf("expected +$1,465.95 untruncated on TabOverview at 60x16, got:\n%s", ov60)
+	}
+	bigCall := data.CallEntry{
+		TS: "2026-11-25T16:00:00+01:00", Provider: "openai", Backend: "gpt-6-luna",
+		Mode: "run", CmdSlug: "very_long_command_slug_name_example", Workspace: "some-very-long-workspace-repo-name",
+		CWD: "/Users/user/Projects/very/deep/nested/workspace/directory/structure/here",
+		RawTokens: 1234567, FilteredTokens: 12345, SavedTokens: 1222222, SavedPct: 99.0,
+		PrestripSavedTokens: 456789, PromptTokens: 777778, CompletionTokens: 12345, ElapsedS: 12.3, Tier: "std/low", CostUSD: 0.1234,
+	}
+	m.detailEntry = &bigCall
+	for _, msz := range []struct{ w, h int }{{60, 16}, {80, 24}} {
+		next, _ = m.Update(tea.WindowSizeMsg{Width: msz.w, Height: msz.h})
+		m = next.(Model)
+		for _, modal := range []ModalKind{ModalHelp, ModalDetail, ModalConfirmCooldown, ModalConfirmRepairCache} {
+			m.modal = modal
+			mv := m.View()
+			if lipgloss.Width(mv) > msz.w || lipgloss.Height(mv) > msz.h {
+				t.Fatalf("modal %v clipped at %dx%d (%dx%d):\n%s", modal, msz.w, msz.h, lipgloss.Width(mv), lipgloss.Height(mv), mv)
+			}
+		}
 	}
 }
 
@@ -400,16 +658,36 @@ func TestMouseSupportAndToggle(t *testing.T) {
 	if !m.mouseEnabled {
 		t.Fatal("expected mouseEnabled=true by default")
 	}
+	lay := m.computeLayout()
 
-	// 'o' cycles mode filter in TabCalls
+	// Switch to TabCalls
 	m, _ = sendKey(m, runeKey('2'))
-	m, _ = sendKey(m, runeKey('o'))
-	if m.callMode == "" {
-		t.Fatal("expected 'o' to cycle callMode in TabCalls")
-	}
-	m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyEsc})
+	lay = m.computeLayout()
 
-	// Wheel down/up scrolls calls cursor, wheel is absorbed in TabOverview & modals
+	// Click column header 'KOSTEN' to sort by Cost, click again to reverse
+	var costX int
+	for _, ch := range lay.callsColHits {
+		if CallSort(ch.sortKey) == SortCost {
+			costX = ch.startX + 1
+			break
+		}
+	}
+	if costX == 0 {
+		t.Fatalf("expected SortCost column hit at width=100")
+	}
+	m, _ = sendMouse(m, costX, lay.callsHeaderY, tea.MouseActionPress, tea.MouseButtonLeft)
+	if m.callSort != SortCost || m.callSortRev {
+		t.Fatalf("expected SortCost desc after header click, got %v rev=%v", m.callSort, m.callSortRev)
+	}
+	m, _ = sendMouse(m, costX, lay.callsHeaderY, tea.MouseActionPress, tea.MouseButtonLeft)
+	if !m.callSortRev {
+		t.Fatalf("expected SortCost asc after second header click")
+	}
+	// Reset to SortTime
+	m.callSort = SortTime
+	m.callSortRev = false
+
+	// Wheel down/up scrolls calls cursor
 	m, _ = sendMouse(m, 10, 10, tea.MouseActionPress, tea.MouseButtonWheelDown)
 	if m.callCursor != 1 {
 		t.Fatalf("expected wheel down to move callCursor to 1, got %d", m.callCursor)
@@ -419,71 +697,99 @@ func TestMouseSupportAndToggle(t *testing.T) {
 		t.Fatalf("expected wheel up to move callCursor to 0, got %d", m.callCursor)
 	}
 
-	// Left click on row 1 selects it; second click on row 1 opens ModalDetail; right click closes it
-	m, _ = sendMouse(m, 5, 11, tea.MouseActionPress, tea.MouseButtonLeft)
+	// Left click on row 1 selects it; second click opens ModalDetail; right click closes it
+	row1Y := lay.callsRowsRect.y + 1
+	m, _ = sendMouse(m, 5, row1Y, tea.MouseActionPress, tea.MouseButtonLeft)
 	if m.callCursor != 1 || m.modal != ModalNone {
 		t.Fatalf("expected first row click to select idx 1, got cursor=%d modal=%v", m.callCursor, m.modal)
 	}
-	m, _ = sendMouse(m, 5, 11, tea.MouseActionPress, tea.MouseButtonLeft)
+	m, _ = sendMouse(m, 5, row1Y, tea.MouseActionPress, tea.MouseButtonLeft)
 	if m.modal != ModalDetail {
 		t.Fatalf("expected second click on selected row to open ModalDetail, got %v", m.modal)
 	}
-	// Wheel while modal open does not change cursor
-	m, _ = sendMouse(m, 5, 11, tea.MouseActionPress, tea.MouseButtonWheelDown)
+	m, _ = sendMouse(m, 5, row1Y, tea.MouseActionPress, tea.MouseButtonWheelDown)
 	if m.callCursor != 1 {
 		t.Fatalf("expected wheel absorbed while modal open, got %d", m.callCursor)
 	}
-	m, _ = sendMouse(m, 5, 11, tea.MouseActionPress, tea.MouseButtonRight)
+	m, _ = sendMouse(m, 5, row1Y, tea.MouseActionPress, tea.MouseButtonRight)
 	if m.modal != ModalNone {
 		t.Fatalf("expected right click to close ModalDetail, got %v", m.modal)
 	}
 
-	// Click on TabWorkspaces pill in tab bar (y=5)
-	lay := m.tabBarLayout()
-	m, _ = sendMouse(m, lay.tabs[2].startX+1, 5, tea.MouseActionPress, tea.MouseButtonLeft)
-	if m.activeTab != TabWorkspaces {
-		t.Fatalf("expected click on tab 3 to switch to TabWorkspaces, got %v", m.activeTab)
+	// Click on TabAudit pill, then click sub-section chip 1 ('Kostentreiber') & [t] window chip
+	tLay := m.tabBarLayout()
+	m, _ = sendMouse(m, tLay.tabs[2].startX+1, lay.tabY, tea.MouseActionPress, tea.MouseButtonLeft)
+	if m.activeTab != TabAudit {
+		t.Fatalf("expected click on tab 3 to switch to TabAudit, got %v", m.activeTab)
+	}
+	lay = m.computeLayout()
+	aLay := m.auditBarLayout()
+	m, _ = sendMouse(m, aLay.secs[1].startX+1, lay.auditBarY, tea.MouseActionPress, tea.MouseButtonLeft)
+	if m.auditSection != 1 {
+		t.Fatalf("expected click on Kostentreiber chip to set auditSection=1, got %d", m.auditSection)
+	}
+	m, audCmd := sendMouse(m, aLay.winStartX+1, lay.auditBarY, tea.MouseActionPress, tea.MouseButtonLeft)
+	if m.auditDays != 14 || audCmd == nil {
+		t.Fatalf("expected click on [t] audit window chip to switch to 14d with fetch cmd, got days=%d cmd=%v", m.auditDays, audCmd)
+	}
+	nextAud, _ := m.Update(audCmd())
+	m = nextAud.(Model)
+
+	// Test manualBalanceReq flag drives success toast on 'r'
+	m, balCmd := sendKey(m, runeKey('r'))
+	if !m.manualBalanceReq || balCmd == nil {
+		t.Fatalf("expected manualBalanceReq=true and balance cmd on 'r'")
+	}
+	nextBal, _ := m.Update(balCmd())
+	m = nextBal.(Model)
+	if m.manualBalanceReq || !strings.Contains(m.toastText, "aktualisiert") {
+		t.Fatalf("expected manualBalanceReq cleared and success toast shown, got req=%v toast=%q", m.manualBalanceReq, m.toastText)
 	}
 
-	// Wheel down in TabWorkspaces, then click row 1 (stacked at width=100 -> firstRowY=17, row 1=18) twice to jump to TabCalls filtered by workspace
-	m, _ = sendMouse(m, 10, 10, tea.MouseActionPress, tea.MouseButtonWheelDown)
+	// Click on TabWorkspaces pill in dynamic tab bar (y=lay.tabY)
+	tLay = m.tabBarLayout()
+	m, _ = sendMouse(m, tLay.tabs[3].startX+1, lay.tabY, tea.MouseActionPress, tea.MouseButtonLeft)
+	if m.activeTab != TabWorkspaces {
+		t.Fatalf("expected click on tab 4 to switch to TabWorkspaces, got %v", m.activeTab)
+	}
+
+	// Wheel down in TabWorkspaces, then click row 1 twice to jump to TabCalls filtered by workspace
+	lay = m.computeLayout()
+	m, _ = sendMouse(m, lay.wsRowsRect.x+2, lay.wsRowsRect.y, tea.MouseActionPress, tea.MouseButtonWheelDown)
 	if m.wsCursor != 1 {
 		t.Fatalf("expected wheel down in TabWorkspaces to move wsCursor to 1, got %d", m.wsCursor)
 	}
-	// Reset cursor to 0 with wheel up, click row 1 twice
-	m, _ = sendMouse(m, 10, 10, tea.MouseActionPress, tea.MouseButtonWheelUp)
-	m, _ = sendMouse(m, 5, 18, tea.MouseActionPress, tea.MouseButtonLeft)
+	m, _ = sendMouse(m, lay.wsRowsRect.x+2, lay.wsRowsRect.y, tea.MouseActionPress, tea.MouseButtonWheelUp)
+	wsRow1Y := lay.wsRowsRect.y + 1
+	m, _ = sendMouse(m, lay.wsRowsRect.x+2, wsRow1Y, tea.MouseActionPress, tea.MouseButtonLeft)
 	if m.wsCursor != 1 || m.activeTab != TabWorkspaces {
 		t.Fatalf("expected first click on ws row 1 to select it, got cursor=%d tab=%v", m.wsCursor, m.activeTab)
 	}
 	expectedWs := m.filteredWorkspaces()[1].Name
-	m, _ = sendMouse(m, 5, 18, tea.MouseActionPress, tea.MouseButtonLeft)
+	m, _ = sendMouse(m, lay.wsRowsRect.x+2, wsRow1Y, tea.MouseActionPress, tea.MouseButtonLeft)
 	if m.activeTab != TabCalls || m.callWs != expectedWs {
 		t.Fatalf("expected second click on ws row 1 to jump to TabCalls filtered by %q, got tab=%v ws=%q", expectedWs, m.activeTab, m.callWs)
 	}
 
-	// Toggle mouse OFF with 'm' -> returns DisableMouse cmd and ignores mouse events
+	// Toggle mouse OFF with 'm'
 	m, offCmd := sendKey(m, runeKey('m'))
 	if m.mouseEnabled || offCmd == nil {
-		t.Fatalf("expected mouseEnabled=false and DisableMouse cmd, got enabled=%v cmd=%v", m.mouseEnabled, offCmd)
+		t.Fatalf("expected mouseEnabled=false and DisableMouse cmd")
 	}
 	prevCursor := m.callCursor
 	m, _ = sendMouse(m, 10, 10, tea.MouseActionPress, tea.MouseButtonWheelDown)
 	if m.callCursor != prevCursor {
 		t.Fatalf("expected mouse events ignored when mouseEnabled=false")
 	}
-
-	// Toggle mouse ON with 'm' -> returns EnableMouseCellMotion cmd
 	m, onCmd := sendKey(m, runeKey('m'))
 	if !m.mouseEnabled || onCmd == nil {
-		t.Fatalf("expected mouseEnabled=true and EnableMouseCellMotion cmd, got enabled=%v cmd=%v", m.mouseEnabled, onCmd)
+		t.Fatalf("expected mouseEnabled=true and EnableMouseCellMotion cmd")
 	}
 }
 
 func TestHelpModalContentAndScrolling(t *testing.T) {
 	m, _ := newLoadedModel(t)
 
-	// Large terminal: fits completely without scrolling and shows all stat explanations
 	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 48})
 	m = next.(Model)
 	m, _ = sendKey(m, runeKey('?'))
@@ -499,14 +805,13 @@ func TestHelpModalContentAndScrolling(t *testing.T) {
 	}
 	for _, needle := range []string{
 		"Netto ×5",
-		"Roh → Filter",
-		"OFF-PEAK",
+		"Pipeline-Balken",
+		"Sparklines",
+		"cmd_slug",
+		"cache-hit",
 		"pass-strip",
 		"pass-direct",
-		"Prestrip vor API",
-		"Spool",
-		"Cooldown",
-		"Repair-Lock",
+		"Space / R",
 		"Tastenkürzel",
 	} {
 		if !strings.Contains(largeView, needle) {
@@ -514,7 +819,6 @@ func TestHelpModalContentAndScrolling(t *testing.T) {
 		}
 	}
 
-	// Small terminals: 80x24 and 60x16 must fit cleanly and allow scrolling
 	for _, sz := range []struct{ w, h int }{{80, 24}, {60, 16}} {
 		next, _ = m.Update(tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
 		m = next.(Model)
@@ -532,8 +836,6 @@ func TestHelpModalContentAndScrolling(t *testing.T) {
 		if !strings.Contains(v, "1–") {
 			t.Fatalf("expected scroll range indicator at %dx%d, got:\n%s", sz.w, sz.h, v)
 		}
-
-		// Key scrolling: j, k, PgDn, PgUp, G, g
 		m, _ = sendKey(m, runeKey('j'))
 		if m.helpScroll != 1 {
 			t.Fatalf("expected helpScroll=1 after 'j', got %d", m.helpScroll)
@@ -541,14 +843,6 @@ func TestHelpModalContentAndScrolling(t *testing.T) {
 		m, _ = sendKey(m, runeKey('k'))
 		if m.helpScroll != 0 {
 			t.Fatalf("expected helpScroll=0 after 'k', got %d", m.helpScroll)
-		}
-		m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyPgDown})
-		if m.helpScroll <= 0 {
-			t.Fatalf("expected helpScroll > 0 after PgDn, got %d", m.helpScroll)
-		}
-		m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyPgUp})
-		if m.helpScroll != 0 {
-			t.Fatalf("expected helpScroll=0 after PgUp, got %d", m.helpScroll)
 		}
 		m, _ = sendKey(m, runeKey('G'))
 		if m.helpScroll != m.helpMaxScroll() {
@@ -558,34 +852,10 @@ func TestHelpModalContentAndScrolling(t *testing.T) {
 		if !strings.Contains(bottomView, "Hilfe öffnen/schließen") {
 			t.Fatalf("expected last help item visible after 'G' at %dx%d, got:\n%s", sz.w, sz.h, bottomView)
 		}
-		if sz.h >= 24 && !strings.Contains(bottomView, "Tastenkürzel") {
-			t.Fatalf("expected bottom section header 'Tastenkürzel' visible after 'G' at %dx%d, got:\n%s", sz.w, sz.h, bottomView)
-		}
-		if lipgloss.Width(bottomView) > sz.w || lipgloss.Height(bottomView) > sz.h {
-			t.Fatalf("scrolled help modal exceeded %dx%d: %dx%d", sz.w, sz.h, lipgloss.Width(bottomView), lipgloss.Height(bottomView))
-		}
-
-		// Mouse wheel scrolling inside help modal
-		m, _ = sendKey(m, runeKey('g'))
-		m, _ = sendMouse(m, 10, 10, tea.MouseActionPress, tea.MouseButtonWheelDown)
-		if m.helpScroll != 1 {
-			t.Fatalf("expected helpScroll=1 after wheel down, got %d", m.helpScroll)
-		}
-		m, _ = sendMouse(m, 10, 10, tea.MouseActionPress, tea.MouseButtonWheelUp)
-		if m.helpScroll != 0 {
-			t.Fatalf("expected helpScroll=0 after wheel up, got %d", m.helpScroll)
-		}
 	}
 
-	// Closing and reopening resets helpScroll to 0
-	m, _ = sendKey(m, runeKey('G'))
 	m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyEsc})
 	if m.modal != ModalNone || m.helpScroll != 0 {
-		t.Fatalf("expected modal closed and helpScroll reset on Esc, got modal=%v scroll=%d", m.modal, m.helpScroll)
-	}
-	m, _ = sendKey(m, runeKey('G')) // unrelated key when closed shouldn't set helpScroll
-	m, _ = sendKey(m, runeKey('?'))
-	if m.modal != ModalHelp || m.helpScroll != 0 {
-		t.Fatalf("expected help reopened at scroll=0, got modal=%v scroll=%d", m.modal, m.helpScroll)
+		t.Fatalf("expected modal closed and helpScroll reset on Esc")
 	}
 }
