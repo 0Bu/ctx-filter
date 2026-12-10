@@ -3100,6 +3100,214 @@ func TestAgentDocsParityContract(t *testing.T) {
 	}
 }
 
+func parseAgentFrontmatter(t *testing.T, path string) map[string]string {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatalf("failed reading %s: %v", path, err)
+	}
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	lines := strings.Split(text, "\n")
+	if len(lines) < 3 || lines[0] != "---" {
+		t.Fatalf("%s missing YAML frontmatter", path)
+	}
+	end := -1
+	for i := 1; i < len(lines); i++ {
+		if lines[i] == "---" {
+			end = i
+			break
+		}
+	}
+	if end < 0 {
+		t.Fatalf("%s has unterminated YAML frontmatter", path)
+	}
+	fields := make(map[string]string)
+	currentKey := ""
+	for _, line := range lines[1:end] {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		if (strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t")) && currentKey != "" {
+			fields[currentKey] = strings.TrimSpace(fields[currentKey] + " " + strings.TrimSpace(line))
+			continue
+		}
+		key, val, ok := strings.Cut(line, ":")
+		if !ok {
+			t.Fatalf("%s invalid frontmatter line %q", path, line)
+		}
+		currentKey = strings.TrimSpace(key)
+		if _, dup := fields[currentKey]; dup {
+			t.Fatalf("%s duplicate frontmatter key %q", path, currentKey)
+		}
+		fields[currentKey] = strings.TrimSpace(val)
+	}
+	return fields
+}
+
+func TestAgentSetupContract(t *testing.T) {
+	repoRoot := filepath.Join("..", "..")
+	repoPath := func(rel string) string {
+		return filepath.Join(repoRoot, filepath.FromSlash(rel))
+	}
+
+	for _, retired := range []string{".claude", ".codex", "scripts/pre-push-hook.py"} {
+		if _, err := os.Stat(repoPath(retired)); !os.IsNotExist(err) {
+			t.Fatalf("retired path %s must not exist", retired)
+		}
+	}
+
+	agentsBytes, err := os.ReadFile(repoPath("AGENTS.md"))
+	if err != nil {
+		t.Fatalf("failed reading AGENTS.md: %v", err)
+	}
+	if len(agentsBytes) >= 24000 {
+		t.Fatalf("AGENTS.md size %d bytes exceeds 24000-byte limit", len(agentsBytes))
+	}
+	agentsLower := strings.ToLower(string(agentsBytes))
+	if strings.Contains(agentsLower, "/users/") {
+		t.Fatal("AGENTS.md must not contain personal /Users/ paths")
+	}
+	for _, legacy := range []string{"agy-filter", "ai-filter", "openai-filter", "deepseek-filter"} {
+		if strings.Contains(agentsLower, legacy) {
+			t.Fatalf("AGENTS.md contains removed legacy binary name %q", legacy)
+		}
+	}
+
+	hooksRaw, err := os.ReadFile(repoPath(".agents/hooks.json"))
+	if err != nil {
+		t.Fatalf("failed reading .agents/hooks.json: %v", err)
+	}
+	var hooksDoc map[string]map[string][]struct {
+		Matcher string `json:"matcher"`
+		Hooks   []struct {
+			Type    string `json:"type"`
+			Command string `json:"command"`
+			Timeout int    `json:"timeout"`
+		} `json:"hooks"`
+	}
+	if err := json.Unmarshal(hooksRaw, &hooksDoc); err != nil {
+		t.Fatalf("invalid .agents/hooks.json: %v", err)
+	}
+	expectedGroups := map[string]bool{
+		"safety-guards": true,
+		"pre-push-sync": true,
+		"go-format":     true,
+	}
+	if len(hooksDoc) != len(expectedGroups) {
+		t.Fatalf("expected %d hook groups, got %d", len(expectedGroups), len(hooksDoc))
+	}
+	for group, events := range hooksDoc {
+		if !expectedGroups[group] {
+			t.Fatalf("unexpected hook group %q", group)
+		}
+		for eventName, entries := range events {
+			if eventName != "PreToolUse" && eventName != "PostToolUse" {
+				t.Fatalf("unexpected hook event %q in %q", eventName, group)
+			}
+			for _, entry := range entries {
+				if strings.TrimSpace(entry.Matcher) == "" || len(entry.Hooks) == 0 {
+					t.Fatalf("empty matcher or hooks in %s/%s", group, eventName)
+				}
+				for _, hk := range entry.Hooks {
+					if !strings.Contains(hk.Command, "scripts/agent-hook.py") {
+						t.Fatalf("hook %s/%s must invoke scripts/agent-hook.py, got %q", group, eventName, hk.Command)
+					}
+					if eventName == "PreToolUse" && !strings.Contains(hk.Command, `"decision":"deny"`) {
+						t.Fatalf("PreToolUse hook %s must include fail-closed decision:deny fallback", group)
+					}
+				}
+			}
+		}
+	}
+
+	agentEntries, err := os.ReadDir(repoPath(".agents/agents"))
+	if err != nil {
+		t.Fatalf("failed reading .agents/agents: %v", err)
+	}
+	expectedAgents := map[string]bool{
+		"doc_drift_checker":           true,
+		"security_redaction_reviewer": true,
+	}
+	seenAgents := make(map[string]bool)
+	for _, entry := range agentEntries {
+		if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
+			t.Fatalf("unexpected entry in .agents/agents: %s", entry.Name())
+		}
+		stem := strings.TrimSuffix(entry.Name(), ".md")
+		if !expectedAgents[stem] {
+			t.Fatalf("unexpected reviewer %q", stem)
+		}
+		seenAgents[stem] = true
+		fm := parseAgentFrontmatter(t, repoPath(".agents/agents/"+entry.Name()))
+		if strings.Trim(fm["name"], `"'`) != stem {
+			t.Fatalf("%s frontmatter name=%q, want %q", entry.Name(), fm["name"], stem)
+		}
+		if fm["description"] == "" {
+			t.Fatalf("%s missing description", entry.Name())
+		}
+		if fm["mainAgent"] != "false" || fm["subagent"] != "true" {
+			t.Fatalf("%s must set mainAgent: false and subagent: true", entry.Name())
+		}
+		if strings.Trim(fm["commandExecutionPolicy"], `"'`) != "off" || fm["inheritMcp"] != "false" {
+			t.Fatalf("%s must disable command execution and MCP inheritance", entry.Name())
+		}
+		if fm["tools"] != "[read_file]" {
+			t.Fatalf("%s tools=%q, want [read_file]", entry.Name(), fm["tools"])
+		}
+	}
+	if len(seenAgents) != len(expectedAgents) {
+		t.Fatalf("expected %d reviewers, found %d", len(expectedAgents), len(seenAgents))
+	}
+
+	skillEntries, err := os.ReadDir(repoPath(".agents/skills"))
+	if err != nil {
+		t.Fatalf("failed reading .agents/skills: %v", err)
+	}
+	expectedSkills := map[string]bool{
+		"project-review": true,
+		"pr-hygiene":     true,
+		"skill-audit":    true,
+	}
+	seenSkills := make(map[string]bool)
+	for _, entry := range skillEntries {
+		if !entry.IsDir() {
+			t.Fatalf("unexpected file in .agents/skills: %s", entry.Name())
+		}
+		name := entry.Name()
+		if !expectedSkills[name] {
+			t.Fatalf("unexpected skill %q", name)
+		}
+		seenSkills[name] = true
+		skillFile := repoPath(".agents/skills/" + name + "/SKILL.md")
+		fm := parseAgentFrontmatter(t, skillFile)
+		if len(fm) != 2 || strings.Trim(fm["name"], `"'`) != name || fm["description"] == "" {
+			t.Fatalf("%s must have strictly name (%q) and description frontmatter keys, got %v", skillFile, name, fm)
+		}
+	}
+	if len(seenSkills) != len(expectedSkills) {
+		t.Fatalf("expected %d skills, found %d", len(expectedSkills), len(seenSkills))
+	}
+
+	executables := []string{
+		".githooks/pre-commit",
+		".githooks/pre-push",
+		"scripts/agent-hook.py",
+		"scripts/check-publication.py",
+		"scripts/check-local.sh",
+		"scripts/check-agent-sync.sh",
+		"scripts/install-git-hooks.sh",
+	}
+	for _, rel := range executables {
+		info, err := os.Stat(repoPath(rel))
+		if err != nil {
+			t.Fatalf("missing executable %s: %v", rel, err)
+		}
+		if info.Mode().IsDir() || info.Mode()&0o111 == 0 {
+			t.Fatalf("%s must be an executable regular file (mode %v)", rel, info.Mode())
+		}
+	}
+}
+
 func TestRenderStatsDynamicAlignmentAndSeparateModelColumn(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

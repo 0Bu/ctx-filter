@@ -1,0 +1,44 @@
+{
+  "safety-guards": {
+    "PreToolUse": [
+      {
+        "matcher": "^(?:run_command|view_file|replace_file_content|write_to_file|read_file|edit_file|write_file|apply_patch|Read|Edit|MultiEdit|Write|Bash|(?:functions\\.)?exec_command|shell|shell_command)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 \"$(git rev-parse --show-toplevel)/scripts/agent-hook.py\" safety-guards || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"ctx-filter safety-guards hook failed to run\"}'",
+            "timeout": 15
+          }
+        ]
+      }
+    ]
+  },
+  "pre-push-sync": {
+    "PreToolUse": [
+      {
+        "matcher": "^(?:run_command|Bash|(?:functions\\.)?exec_command|shell|shell_command)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 \"$(git rev-parse --show-toplevel)/scripts/agent-hook.py\" pre-push || printf '%s\\n' '{\"decision\":\"deny\",\"reason\":\"ctx-filter pre-push hook failed to run\"}'",
+            "timeout": 90
+          }
+        ]
+      }
+    ]
+  },
+  "go-format": {
+    "PostToolUse": [
+      {
+        "matcher": "^(?:edit_file|write_file|replace_file_content|multi_replace_file_content|write_to_file|Edit|MultiEdit|Write)$",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 \"$(git rev-parse --show-toplevel)/scripts/agent-hook.py\" post-format",
+            "timeout": 20
+          }
+        ]
+      }
+    ]
+  }
+}

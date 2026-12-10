@@ -1,24 +1,23 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-HOOK_PATH="$(git rev-parse --path-format=absolute --git-path hooks/pre-push)"
-HOOK_CONTENT='#!/usr/bin/env bash
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+cd "$REPO_ROOT"
+
+chmod +x .githooks/pre-commit .githooks/pre-push
+git config core.hooksPath .githooks
+
+OLD_HOOK_PATH="$(git rev-parse --path-format=absolute --git-path hooks/pre-push)"
+OLD_HOOK_CONTENT='#!/usr/bin/env bash
 set -euo pipefail
 
 REPO_ROOT="$(git rev-parse --show-toplevel)"
 exec "$REPO_ROOT/scripts/check-agent-sync.sh"'
 
-mkdir -p "$(dirname "$HOOK_PATH")"
-if [[ -e "$HOOK_PATH" || -L "$HOOK_PATH" ]]; then
-  if [[ -f "$HOOK_PATH" && ! -L "$HOOK_PATH" && -x "$HOOK_PATH" ]] &&
-    cmp -s "$HOOK_PATH" <(printf '%s\n' "$HOOK_CONTENT"); then
-    echo "Git pre-push hook already installed at $HOOK_PATH"
-    exit 0
-  fi
-  echo "Existing pre-push hook at $HOOK_PATH. Add scripts/check-agent-sync.sh to it manually." >&2
-  exit 1
+if [[ -f "$OLD_HOOK_PATH" && ! -L "$OLD_HOOK_PATH" ]] &&
+  cmp -s "$OLD_HOOK_PATH" <(printf '%s\n' "$OLD_HOOK_CONTENT"); then
+  rm -f "$OLD_HOOK_PATH"
+  echo "Removed legacy generated hook at $OLD_HOOK_PATH"
 fi
 
-(set -o noclobber; printf '%s\n' "$HOOK_CONTENT" >"$HOOK_PATH")
-chmod +x "$HOOK_PATH"
-echo "Installed git pre-push hook at $HOOK_PATH"
+echo "Git hooks configured: core.hooksPath=.githooks (.githooks/pre-commit, .githooks/pre-push)"
