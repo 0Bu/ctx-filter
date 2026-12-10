@@ -12,6 +12,18 @@ go build -o ~/.local/bin/ctx ./cmd/ctx
 go install github.com/0Bu/ctx-filter/cmd/ctx@latest
 ```
 
+## Setup with an AI Agent
+
+Paste this prompt into any coding agent (Claude Code, Codex CLI, Antigravity, OpenCode, Pi, Cursor, etc.):
+
+```text
+Install and set up ctx-filter globally on this machine:
+1. Check Go 1.24.2+, run `go install github.com/0Bu/ctx-filter/cmd/ctx@latest`, and ensure `ctx` is on `PATH` (or use its full path in the rules).
+2. Fetch `https://raw.githubusercontent.com/0Bu/ctx-filter/main/docs/AGENTS.md` and merge or update the rules below its divider in my global agent instructions file (e.g. `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) without overwriting unrelated rules.
+3. Check whether `OPENAI_API_KEY` or `OPENROUTER_API_KEY` is configured (only check presence — never print or log secret values) and tell me if a key is missing.
+4. Verify with `ctx --version` and `ctx run echo ok`, then summarize what you changed.
+```
+
 ## Quickstart
 
 ```bash
