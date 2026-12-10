@@ -24,14 +24,18 @@ if [[ -n "$unformatted" ]]; then
   add_err "Unformatted Go files (run gofmt -w .): $(echo "$unformatted" | tr '\n' ' ')"
 fi
 
-if ! go test -count=1 ./internal/filter -run '^TestAgentDocsParityContract$' >/dev/null; then
-  add_err "TestAgentDocsParityContract failed (check UsageText, docs/AGENTS.md, docs/REFERENCE.md, README.md)"
+if ! go test -count=1 ./internal/filter -run '^TestAgent(DocsParity|Setup)Contract$' >/dev/null; then
+  add_err "TestAgentDocsParityContract or TestAgentSetupContract failed (check UsageText, AGENTS.md, .agents/, docs/AGENTS.md, docs/REFERENCE.md, README.md)"
 fi
 
-# 2. Check repository AGENTS.md & docs/AGENTS.md for removed binary invocations
+# 2. Check repository AGENTS.md, .agents/, & docs for removed binary invocations
+check_files=(AGENTS.md docs/AGENTS.md docs/COMPARISON.md README.md)
+while IFS= read -r extra_file; do
+  [[ -n "$extra_file" ]] && check_files+=("$extra_file")
+done < <(find .agents/skills .agents/agents -maxdepth 2 -type f \( -name 'SKILL.md' -o -name '*.md' \) 2>/dev/null | sort || true)
 for bad_bin in agy-filter ai-filter openai-filter deepseek-filter; do
-  if grep -qE "(^|[[:space:]/])${bad_bin}([[:space:]]|$)" docs/AGENTS.md docs/COMPARISON.md README.md; then
-    add_err "Removed binary name '${bad_bin}' found in docs/AGENTS.md, docs/COMPARISON.md, or README.md"
+  if grep -qE "(^|[[:space:]/])${bad_bin}([[:space:]]|$)" "${check_files[@]}"; then
+    add_err "Removed binary name '${bad_bin}' found in AGENTS.md, .agents/, docs/AGENTS.md, docs/COMPARISON.md, or README.md"
   fi
 done
 

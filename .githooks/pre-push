@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+
+./scripts/check-agent-sync.sh
+
+objects=()
+excludes=()
+full_history=false
+
+while read -r _local_ref local_oid remote_ref remote_oid _extra; do
+  [[ -n "${local_oid:-}" ]] || continue
+  [[ "$local_oid" =~ ^0+$ ]] && continue
+  [[ "$local_oid" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] || exit 2
+  objects+=("$local_oid")
+
+  if [[ "${remote_ref:-}" == refs/heads/* && "${remote_oid:-}" =~ ^([0-9a-f]{40}|[0-9a-f]{64})$ ]] &&
+    [[ ! "$remote_oid" =~ ^0+$ ]] &&
+    [[ "${#remote_oid}" == "${#local_oid}" ]] &&
+    git cat-file -e "$remote_oid^{commit}" 2>/dev/null; then
+    excludes+=(--exclude "$remote_oid")
+  elif git rev-parse --verify --quiet origin/main >/dev/null 2>&1; then
+    excludes+=(--exclude origin/main)
+  else
+    full_history=true
+  fi
+done
+
+if (( ${#objects[@]} )); then
+  args=(--history "${objects[@]}" --show-paths)
+  if ! "$full_history" && (( ${#excludes[@]} )); then
+    args+=("${excludes[@]}")
+  fi
+  exec /usr/bin/python3 scripts/check-publication.py "${args[@]}"
+fi

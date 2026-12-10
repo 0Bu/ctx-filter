@@ -41,5 +41,11 @@ jobs:
       - name: Test with race detector
         run: go test -race -count=1 ./...
 
-      - name: Check agent docs parity
+      - name: Check publication privacy
+        run: python3 scripts/check-publication.py --index --show-paths
+
+      - name: Run hook and publication self-tests
+        run: python3 scripts/agent-hook.py --self-test && python3 scripts/check-publication.py --self-test
+
+      - name: Check agent docs & setup parity
         run: ./scripts/check-agent-sync.sh --ci

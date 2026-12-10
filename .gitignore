@@ -14,10 +14,6 @@ vendor/
 .idea/
 *.swp
 
-# Local agent configuration
-/.agents/
-/AGENTS.md
-
 # Secrets and certificates
 *.pem
 *.key
