@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/internal/data"
 )
 
 // AgentUsagePattern counts occurrences of a sanitized pattern category.
@@ -255,7 +255,7 @@ func classifyReadFileCategory(path string) (excluded bool, category string, isLo
 func buildCoachingSignals(a AgentUsageAudit) []string {
 	var sigs []string
 	if a.LegacyNameCalls > 0 {
-		sigs = append(sigs, fmt.Sprintf("%d Alt-Namen-Aufruf(e) (z. B. ai-filter/agy-filter/openai-filter) in 24h — überall nur noch ~/.local/bin/ctx verwenden.", a.LegacyNameCalls))
+		sigs = append(sigs, fmt.Sprintf("%d Alt-Namen-Aufruf(e) (z. B. ai-filter/agy-filter/openai-filter) in 24h — überall nur noch ctx verwenden.", a.LegacyNameCalls))
 	}
 	if a.HookGuardViolations > 0 {
 		sigs = append(sigs, fmt.Sprintf("%d Hook-Guard-Verstöß(e) (ctx run um espsecure/gh pr/git push) — AGENTS.md Ausnahmepflicht betonen.", a.HookGuardViolations))

@@ -1,38 +1,114 @@
 # ctx-filter (`ctx`)
 
-Einheitliches Vorfilter-CLI (`~/.local/bin/ctx`) und interaktive Terminal-UI (`htop` + `k9s`-Stil) für KI-Coding-Agenten (Standard-Backend: OpenAI `gpt-6-luna` Standard / Luna, Fallback: DeepSeek `deepseek-flash`; optional 50-%-Flex-Tarif über `--backend flex` oder `CTX_OPENAI_SERVICE_TIER=flex` mit Fallback auf Luna Standard).
+Single-binary Go pre-filter CLI and interactive Bubble Tea terminal UI (`htop` / `k9s`-style) for AI coding agents. It compresses noisy build logs, test output, diffs, and large files before they enter an agent's context window, while enforcing secret redaction, raw-log archiving, and local zero-token shortcuts.
 
-## Architektur
-- **Ein einziges Go-Binary (`~/.local/bin/ctx`):** Vereint alle Vorfilter-Modi (`run`, `read`, `map`, `log`, `diff`, `hygiene`, `commit`, `ask`), Statistik-/Spool-/Cooldown-/Audit-Verwaltung (`stats`), den Session-Coordinator (`repair-lock`) und die Bubble-Tea-TUI (`tui` / `watch` bzw. Aufruf ohne Argumente im Terminal) in-process — ohne Symlinks oder externe Hilfsskripte.
-- **Einheitliche Umgebungsvariablen & XDG-Datenpfad:** Alle Konfigurationen laufen über `CTX_FILTER_*` / `CTX_OPENAI_*` / `CTX_DEEPSEEK_*`; Statistiken, Response-Cache und `tee`-Roh-Logs liegen einheitlich unter `~/.local/state/ctx-filter/` (`stats/{openai,deepseek,local}.jsonl`, `cache/`, `tee/`, `spool/`).
+- **Default backend:** OpenAI (`gpt-6-luna` standard tier) with automatic fallback to DeepSeek (`deepseek-flash`)
+- **Flex tier option:** `--backend flex` (or `CTX_OPENAI_SERVICE_TIER=flex`) uses the 50% lower Flex tier with automatic 1× fallback to standard Luna on transient errors (`429`/`503`/`504`/timeout)
 
-## Build & Installation
+## Architecture & Key Features
+
+- **Single Go binary (`ctx`):** Combines all filter modes (`run`, `read`, `map`, `log`, `diff`, `hygiene`, `commit`, `ask`), statistics/audit management (`stats`), cross-session coordination (`repair-lock`), and the interactive TUI (`tui` / `watch`, or `ctx` with no arguments in a terminal) in-process.
+- **Local pre-filtering (`prestrip` & `passthrough`):** Strips ANSI codes, compiler/Ninja/CMake/Docker/APT/esptool/ESP-IDF noise, passing test lines, repetitive log templates (Drain folding), and generated diff hunks (lockfiles, `.pb.go`, `.snap`, `.svg`). Compact outputs (`<= 120` lines and `<= 6000` bytes) pass through locally with zero API calls.
+- **Zero-token symbol map (`map`):** Extracts top-level declarations and line ranges across files/directories without calling any remote LLM.
+- **Response cache:** Local SHA-256 response cache (`~/.local/state/ctx-filter/cache/`, default TTL 20 minutes) for idempotent pre-filter requests (`run`, `read`, `diff`, `hygiene`, `log`, `commit`).
+- **Raw-log `tee` ringbuffer:** Archives sanitized, secret-redacted raw output under `~/.local/state/ctx-filter/tee/` on failed `run` commands (`exit != 0`) or truncated outputs (`>= 16 KB`) and prints `[Roh-Log: <path>]`.
+- **Secret redaction & guards:** Redacts private keys, API keys, tokens, JWTs, URL credentials, and Bearer headers before upload/archiving; blocks sensitive file paths (`.pem`, `.key`, `.env*`, credentials, NVS dumps) and hook-guarded commands (`espsecure`, `gh pr`, `git push`).
+- **Auditing (`stats --audit`):** Records `cmd_slug` in `~/.local/state/ctx-filter/stats/{openai,deepseek,local}.jsonl` and provides daily/window trends, top cost drivers, outlier detection (`>60k` post-prestrip tokens, `<20%` savings, `>20s`, duplicate suspicion), `tee` files, and 24h agent usage compliance metrics.
+- **Repair lock (`repair-lock`):** Built-in file-locked cross-session coordinator (`acquire`, `heartbeat`, `release`, `wait`, `status`, `clear-cache`) under `/tmp/ctx-filter-repair-<uid>`.
+
+## Build & Install
+
+Requires Go 1.24.2 or newer.
+
 ```bash
-go test ./...
+go test -race ./...
 go build -o ~/.local/bin/ctx ./cmd/ctx
 ```
 
-## Zuverlässigkeit, Timeouts & Logs
-- `log [-q "Frage"] [<datei...>]`: Akzeptiert Log-Dateien direkt als Argumente (oder per Pipe auf `stdin`); bei Terminal-`stdin` (PTY) ohne Datei bricht `log` sofort mit Exit-Code `2` ab statt zu hängen.
-- `CTX_FILTER_CMD_TIMEOUT_S` (Standard: `900` Sekunden, `0` = aus): Begrenzt `run`-Befehle inklusive Kindprozessgruppe (`SIGTERM` → `SIGKILL`, Exit-Code `124`).
-- `CTX_FILTER_HEARTBEAT_S` (Standard: `20` Sekunden, `0` = aus): Schreibt bei längeren Befehlen bzw. API-Aufrufen periodische Fortschrittszeilen auf `stderr`.
-- `CTX_OPENAI_SERVICE_TIER` (Standard: `default` = regulärer Luna-Tarif; `flex` = 50 % günstiger) und `CTX_OPENAI_FLEX_FALLBACK` (Standard: `1` = automatischer 1× Fallback von Flex auf Standard bei `429`/`503`/`504`, Timeout oder `400` wegen `service_tier`).
-- `CTX_FILTER_CACHE` (Standard: `1`, `0` = aus) und `CTX_FILTER_CACHE_TTL_S` (Standard: `1200` Sekunden = 20 Min.): Lokaler SHA-256-Antwort-Cache für idempotente Vorfilter-Anfragen (`run`, `read`, `diff`, `hygiene`, `log`, `commit`).
-- `CTX_FILTER_TEE` (Standard: `1`, `0` = aus) und `CTX_FILTER_TEE_MAX_FILES` (Standard: `20`): Archiviert bei fehlgeschlagenen `run`-Aufrufen (`exitCode != 0`) oder großen gekürzten Outputs (≥ 16 KB) das bereinigte und Secret-redacted Roh-Log im Ringbuffer (`~/.local/state/ctx-filter/tee/`) und gibt `[Roh-Log: <pfad>]` aus.
-- **Lokale Vorfilterung (`prestrip` & `passthrough`):** Entfernt Build-/Docker-/APT-/esptool-Noise, bestandene Testzeilen, repetitive Log-Muster sowie generierte Diff-Hunks (`go.sum`, `.pb.go`, `.snap`, Lockfiles) und reicht kompakte Outputs (inkl. `diff`) direkt ohne API-Call durch.
-- **Audit, `cmd_slug` & Agenten-Compliance (`stats --audit`):** `run`-Aufrufe protokollieren den harmlosen Befehls-Slug (`cmd_slug`) in `stats/{openai,local}.jsonl`; `ctx stats --audit [--days 7] [--json]` liefert eine Read-only-Auswertung über 24h- & Mehrtages-Trends, Top-Kostentreiber, Anomalien (>60k Tokens nach Prestrip, <20 % Ersparnis, >20 s, Duplikat-Verdacht), `tee`-Logs sowie die 24h-Agenten-Nutzung (`agent_usage`) auf Basis lokaler Transkripte.
-- **Repair-Lock (`repair-lock`):** Eingebauter Session-Coordinator (`ctx repair-lock acquire|heartbeat|release|wait|status|clear-cache`) unter `/tmp/ctx-filter-repair-<uid>`.
+Or install via `go install`:
 
-## TUI-Bedienung (`ctx` / `ctx tui` / `ctx watch`)
-- `1`–`4` oder `Tab` / `Shift+Tab`: Views wechseln (*Übersicht*, *Aufrufe*, *Audit & Trends*, *Workspaces & Health*)
-- `j` / `k`, `↑` / `↓`, `PgUp` / `PgDn`, `g` / `G`: Navigation (oder Mausrad & Klick auf Tabs, Spaltenheader & Zeilen)
-- `Space` / `R`: Live-Refresh pausieren/fortsetzen · alle Daten sofort neu laden
-- `t`: Zeitraum in *Übersicht* (`Gesamt` / `7 Tage` / `Heute`) bzw. Fenster in *Audit* (`7d` / `14d` / `30d`) umschalten
-- `i`: Split-Pane Aufruf-Inspector in *Aufrufe* ein-/ausschalten (≥ 96 Spalten)
-- `h` / `l` (`←` / `→`): Bereich in *Audit* bzw. Fokus *Workspaces* / *Health* wechseln
-- `m`: Maus-Steuerung an-/ausschalten (aus für native Text-Markierung im Terminal)
-- `p`: `pass-direct` ein-/ausblenden
-- `b` / `o` / `w` / `f` / `s` / `S` / `/`: Backend / Modus / Workspace / Repo-Filter, Sortierung & Richtung, inkrementelle Suche (inkl. `cmd_slug`)
-- `Enter`: Aufruf-Details öffnen (Tab 1/2/3-Anomalien), Kostentreiber in *Aufrufe* öffnen (Tab 3) bzw. Workspace in *Aufrufe* filtern (Tab 4)
-- `r`: Balance aktualisieren · `d`: Spool drainen · `c`: Cooldown löschen (mit Rückfrage) · `x`: Repair-Lock `unfixable`-Cache leeren (mit Rückfrage)
-- `?`: Hilfe · `q` / `Ctrl+C`: Beenden
+```bash
+go install github.com/0Bu/ctx-filter/cmd/ctx@latest
+```
+
+## CLI Usage
+
+```bash
+# Launch interactive TUI (when run in a terminal without arguments)
+ctx
+
+# Run a command and filter noisy output (preserves original exit code)
+ctx run go test -v ./...
+ctx --backend flex run pytest -q
+
+# Local symbol map (0 API tokens)
+ctx map ./internal
+
+# Read large logs, diffs, or files with an optional focused question
+ctx read -q "Which test failed and why?" build.log
+ctx log -q "Summarize errors" app.log
+some-command | ctx log
+
+# Summarize working-tree diff, run privacy/bug hygiene screening, or draft commit message
+ctx diff
+ctx hygiene --staged
+ctx commit
+
+# Statistics and audit reports
+ctx stats
+ctx stats --audit --days 7 --json
+
+# Cross-session repair-lock coordinator
+ctx repair-lock status
+```
+
+## Environment Variables
+
+API keys are resolved from `OPENAI_API_KEY` / `DEEPSEEK_API_KEY` environment variables, a `zsh -lc` login-shell fallback, or `~/.dsh/.credentials.yaml` (overridable via `CTX_FILTER_CREDS_PATH`).
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `OPENAI_API_KEY` | — | OpenAI API key |
+| `DEEPSEEK_API_KEY` | — | DeepSeek API key |
+| `OPENAI_BASE_URL` | `https://api.openai.com/v1` | Custom OpenAI-compatible base URL |
+| `DEEPSEEK_BASE_URL` | `https://api.deepseek.com` | Custom DeepSeek-compatible base URL |
+| `CTX_FILTER_BACKEND` | `openai` | Default backend (`openai`, `flex`, `luna`, `deepseek`) |
+| `CTX_FILTER_FALLBACK` | `1` | Set `0` to disable fallback to secondary provider |
+| `CTX_OPENAI_MODEL` | `gpt-6-luna` | OpenAI model name |
+| `CTX_DEEPSEEK_MODEL` | `deepseek-flash` | DeepSeek model name |
+| `CTX_OPENAI_SERVICE_TIER` | `default` | OpenAI `service_tier` (`default`, `flex`, `auto`, `priority`) |
+| `CTX_OPENAI_FLEX_FALLBACK` | `1` | Fallback from `flex` to `default` tier on transient failure (`0` disables) |
+| `CTX_OPENAI_REASONING` | mode-dependent | Override `reasoning_effort` (`none` for `run`/`log`/`diff`/`commit`/`read`, `low` for `hygiene`/`ask`) |
+| `CTX_FILTER_TIMEOUT_S` | `90` (`120` >= 64 KB) | HTTP API timeout in seconds |
+| `CTX_FILTER_CMD_TIMEOUT_S` | `900` | `run` command process-group timeout in seconds (`0` disables, exit `124`) |
+| `CTX_FILTER_HEARTBEAT_S` | `20` | Progress heartbeat interval on `stderr` in seconds (`0` disables) |
+| `CTX_FILTER_QUOTA_COOLDOWN_S` | `1800` | Cooldown duration after quota exhaustion errors |
+| `CTX_FILTER_CACHE` | `1` | Set `0` to disable local SHA-256 response cache |
+| `CTX_FILTER_CACHE_TTL_S` | `1200` | Response cache TTL in seconds (`0` disables) |
+| `CTX_FILTER_TEE` | `1` | Set `0` to disable raw-log `tee` archiving |
+| `CTX_FILTER_TEE_MAX_FILES` | `20` | Max raw-log files kept in `tee` ringbuffer |
+| `CTX_FILTER_STATE_DIR` | `~/.local/state/ctx-filter` | Override root directory for stats, cache, tee, and spool |
+| `CTX_FILTER_CONFIG_DIR` | `~/.local/state/ctx-filter` | Override config/stats root directory |
+| `CTX_FILTER_SPOOL_DIR` | `<state>/spool` | Override spool directory |
+| `CTX_FILTER_REPAIR_DIR` | `/tmp/ctx-filter-repair-<uid>` | Override repair-lock directory |
+| `CTX_FILTER_TRANSCRIPTS_DIR` | `~/.gemini/antigravity/brain` | Override transcript directory scanned by `stats --audit` |
+| `CTX_FILTER_CREDS_PATH` | `~/.dsh/.credentials.yaml` | Override YAML credentials fallback path |
+
+## TUI Keybindings (`ctx` / `ctx tui` / `ctx watch`)
+
+- `1`–`4` or `Tab` / `Shift+Tab`: Switch tabs (*Overview*, *Calls*, *Audit & Trends*, *Workspaces & Health*)
+- `j` / `k`, `↑` / `↓`, `PgUp` / `PgDn`, `g` / `G`: Navigate lists (mouse wheel and clicks supported)
+- `Space` / `R`: Pause or resume auto-refresh / force reload
+- `t`: Toggle timeframe in *Overview* (`All` / `7d` / `Today`) or window in *Audit* (`7d` / `14d` / `30d`)
+- `i`: Toggle split-pane call inspector in *Calls* (when width >= 96 columns)
+- `h` / `l` (`←` / `→`): Switch section in *Audit* or focus between *Workspaces* and *Health*
+- `m`: Toggle mouse reporting (disable for native terminal text selection)
+- `p`: Toggle `pass-direct` entries visibility
+- `b` / `o` / `w` / `f` / `s` / `S` / `/`: Filter by backend / mode / workspace / repo, change sort column & direction, incremental search
+- `Enter`: Open call details, jump to cost driver in *Calls*, or filter *Calls* by selected workspace
+- `r` / `d` / `c` / `x`: Refresh balance / drain spool / clear cooldown (with confirmation) / clear repair-lock `unfixable` cache (with confirmation)
+- `?` / `q` / `Ctrl+C`: Help / Quit
+
+## License
+
+[MIT](LICENSE)

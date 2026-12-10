@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/internal/data"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -88,7 +88,7 @@ func TestParseGlobalOptions(t *testing.T) {
 		t.Fatalf("unexpected default parse: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
 	}
 
-	b, fb, rest, err = ParseGlobalOptions([]string{"/Users/user/.local/bin/ctx", "--backend=deepseek", "map", "."})
+	b, fb, rest, err = ParseGlobalOptions([]string{"/home/user/.local/bin/ctx", "--backend=deepseek", "map", "."})
 	if err != nil || b != "deepseek" || !fb || len(rest) != 2 || rest[0] != "map" {
 		t.Fatalf("unexpected --backend=deepseek parse: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
 	}
@@ -163,7 +163,7 @@ func TestRedactSecretsAndGuards(t *testing.T) {
 		}
 	}
 
-	if !IsSensitivePath("/tmp/daikin_ota_signing_key.pem") || !IsSensitivePath(".env.local") || !IsSensitivePath("nvs_dump.bin") {
+	if !IsSensitivePath("/tmp/device_ota_signing_key.pem") || !IsSensitivePath(".env.local") || !IsSensitivePath("nvs_dump.bin") {
 		t.Fatal("expected sensitive paths to be flagged")
 	}
 	if IsSensitivePath("cmd/ctx/main.go") {
@@ -1886,51 +1886,51 @@ func TestAgentUsageAudit(t *testing.T) {
 		makeLine(map[string]any{
 			"type": "PLANNER_RESPONSE",
 			"tool_calls": []map[string]any{
-				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/Users/user/.local/bin/ctx --backend flex run pytest -q")}},
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/home/user/.local/bin/ctx --backend flex run pytest -q")}},
 			},
 		}),
 		// Emitted tee log #1
 		makeLine(map[string]any{
 			"type":    "GENERIC",
-			"content": "[Roh-Log: /Users/user/.local/state/ctx-filter/tee/1-pytest_q.log]",
+			"content": "[Roh-Log: /home/user/.local/state/ctx-filter/tee/1-pytest_q.log]",
 		}),
 		// Agent reads tee log #1 -> counts tee_opened_by_agent
 		makeLine(map[string]any{
 			"type": "PLANNER_RESPONSE",
 			"tool_calls": []map[string]any{
-				{"name": "read_file", "args": map[string]any{"Path": quoteArg("/Users/user/.local/state/ctx-filter/tee/1-pytest_q.log")}},
+				{"name": "read_file", "args": map[string]any{"Path": quoteArg("/home/user/.local/state/ctx-filter/tee/1-pytest_q.log")}},
 			},
 		}),
 		// Another run with tee log #2, NOT read -> then re-run quickly -> counts tee_ignored_reruns
 		makeLine(map[string]any{
 			"type": "PLANNER_RESPONSE",
 			"tool_calls": []map[string]any{
-				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/Users/user/.local/bin/ctx run ./scripts/run-mock-tests.sh")}},
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/home/user/.local/bin/ctx run ./scripts/run-mock-tests.sh")}},
 			},
 		}),
 		makeLine(map[string]any{
 			"type":    "GENERIC",
-			"content": "[Roh-Log: /Users/user/.local/state/ctx-filter/tee/2-run-mock-tests_sh.log]",
+			"content": "[Roh-Log: /home/user/.local/state/ctx-filter/tee/2-run-mock-tests_sh.log]",
 		}),
 		makeLine(map[string]any{
 			"type": "PLANNER_RESPONSE",
 			"tool_calls": []map[string]any{
-				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/Users/user/.local/bin/ctx run ./scripts/run-mock-tests.sh")}},
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/home/user/.local/bin/ctx run ./scripts/run-mock-tests.sh")}},
 			},
 		}),
 		// Legacy agy-filter + ai-filter + redundant --backend openai
 		makeLine(map[string]any{
 			"type": "PLANNER_RESPONSE",
 			"tool_calls": []map[string]any{
-				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/Users/user/.local/bin/agy-filter --backend openai diff")}},
-				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/Users/user/.local/bin/ai-filter stats --json")}},
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/home/user/.local/bin/agy-filter --backend openai diff")}},
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/home/user/.local/bin/ai-filter stats --json")}},
 			},
 		}),
 		// Hook-guard violation (wrapping git push)
 		makeLine(map[string]any{
 			"type": "PLANNER_RESPONSE",
 			"tool_calls": []map[string]any{
-				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/Users/user/.local/bin/ctx run git push origin main")}},
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("/home/user/.local/bin/ctx run git push origin main")}},
 			},
 		}),
 		// Unwrapped heavy commands
@@ -1945,7 +1945,7 @@ func TestAgentUsageAudit(t *testing.T) {
 		makeLine(map[string]any{
 			"type": "PLANNER_RESPONSE",
 			"tool_calls": []map[string]any{
-				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("go test -C /Users/user/Projects/ctx-filter -v ./...")}},
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("go test -C /home/user/Projects/ctx-filter -v ./...")}},
 			},
 		}),
 		// Large read_file on .log (>200 lines), large code read_file (>300 lines), and excluded SKILL.md (>300 lines)
@@ -2192,11 +2192,11 @@ func TestNormalizeCacheKeyContentAndRunCacheHit(t *testing.T) {
 		in   string
 		want string
 	}{
-		{"/tmp/tesla-key-repro.esp32c6.mikQjd/build-b", "/tmp/tesla-key-repro.esp32c6.<TMP>/build-b"},
-		{"../tmp/tesla-key-repro.esp32c6.mikQjd/build-b", "../tmp/tesla-key-repro.esp32c6.<TMP>/build-b"},
+		{"/tmp/app-repro.esp32c6.mikQjd/build-b", "/tmp/app-repro.esp32c6.<TMP>/build-b"},
+		{"../tmp/app-repro.esp32c6.mikQjd/build-b", "../tmp/app-repro.esp32c6.<TMP>/build-b"},
 		{"/var/folders/k2/b06r7bv52cz0zsxnkgqrh2zw0000gn/T/tmpl3s7hsb9/ota.zip", "/var/folders/k2/b06r7bv52cz0zsxnkgqrh2zw0000gn/T/tmp<TMP>/ota.zip"},
 		{"/tmp/identity-recovery-positive-66_aslzw", "/tmp/identity-recovery-positive-<TMP>"},
-		{"/tmp/tesla-f137-ffba7dab1b8d40898123443af5d31c39", "/tmp/tesla-f137-<TMP>"},
+		{"/tmp/app-f137-ffba7dab1b8d40898123443af5d31c39", "/tmp/app-f137-<TMP>"},
 		// Static paths must stay unchanged
 		{"/tmp/out-esp32s3", "/tmp/out-esp32s3"},
 		{"/tmp/out-esp32c6", "/tmp/out-esp32c6"},

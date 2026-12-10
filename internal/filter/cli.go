@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/internal/data"
 )
 
 type lockedCountBuffer struct {
@@ -985,7 +985,7 @@ func RunCLI(
 			fmt.Fprintf(
 				stdout,
 				"\n[ctx: FILTER_FAILED — %s | "+
-					"Repair-Lock prüfen (~/.local/bin/ctx repair-lock), per Repair-Subagent untersuchen/beheben; "+
+					"Repair-Lock prüfen (ctx repair-lock), per Repair-Subagent untersuchen/beheben; "+
 					"falls nicht behebbar, Arbeit anhalten und Nutzer berichten.]\n",
 				failureReason,
 			)

@@ -15,32 +15,32 @@ import (
 	"syscall"
 	"time"
 
-	"ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/internal/data"
 )
 
 // RawEntry represents one JSONL log record from stats.jsonl or spool/*.jsonl.
 type RawEntry struct {
-	TS                  string   `json:"ts"`
-	Date                string   `json:"date"`
-	CWD                 string   `json:"cwd"`
-	Mode                string   `json:"mode"`
-	Backend             string   `json:"backend"`
-	Tier                *string  `json:"tier,omitempty"`
-	ElapsedS            float64  `json:"elapsed_s"`
-	RawTokens           int64    `json:"raw_tokens"`
-	FilteredTokens      int64    `json:"filtered_tokens"`
-	SavedTokens         int64    `json:"saved_tokens"`
-	SavedPct            float64  `json:"saved_pct"`
-	PromptTokens        int64    `json:"prompt_tokens"`
-	CompletionTokens    int64    `json:"completion_tokens"`
-	ReasoningTokens     int64    `json:"reasoning_tokens"`
-	CacheHitTokens      int64    `json:"cache_hit_tokens"`
-	CostUSD             float64  `json:"cost_usd"`
-	PrestripSavedTokens int64    `json:"prestrip_saved_tokens,omitempty"`
-	IsLocal             bool     `json:"is_local,omitempty"`
-	RawIncludesPrestrip bool     `json:"raw_includes_prestrip,omitempty"`
-	SpoolID             string   `json:"spool_id,omitempty"`
-	CmdSlug             string   `json:"cmd_slug,omitempty"`
+	TS                  string  `json:"ts"`
+	Date                string  `json:"date"`
+	CWD                 string  `json:"cwd"`
+	Mode                string  `json:"mode"`
+	Backend             string  `json:"backend"`
+	Tier                *string `json:"tier,omitempty"`
+	ElapsedS            float64 `json:"elapsed_s"`
+	RawTokens           int64   `json:"raw_tokens"`
+	FilteredTokens      int64   `json:"filtered_tokens"`
+	SavedTokens         int64   `json:"saved_tokens"`
+	SavedPct            float64 `json:"saved_pct"`
+	PromptTokens        int64   `json:"prompt_tokens"`
+	CompletionTokens    int64   `json:"completion_tokens"`
+	ReasoningTokens     int64   `json:"reasoning_tokens"`
+	CacheHitTokens      int64   `json:"cache_hit_tokens"`
+	CostUSD             float64 `json:"cost_usd"`
+	PrestripSavedTokens int64   `json:"prestrip_saved_tokens,omitempty"`
+	IsLocal             bool    `json:"is_local,omitempty"`
+	RawIncludesPrestrip bool    `json:"raw_includes_prestrip,omitempty"`
+	SpoolID             string  `json:"spool_id,omitempty"`
+	CmdSlug             string  `json:"cmd_slug,omitempty"`
 
 	// Internal runtime metadata (not serialized to stats.jsonl)
 	provider  string

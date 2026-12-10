@@ -4,7 +4,7 @@ import (
 	"sort"
 	"strings"
 
-	"ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/internal/data"
 )
 
 type CallSort int
