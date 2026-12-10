@@ -872,6 +872,22 @@ func (m Model) toggleMouse() (Model, tea.Cmd) {
 	return m, tea.DisableMouse
 }
 
+func (m *Model) closeDismissibleModal() bool {
+	switch m.modal {
+	case ModalDetail:
+		m.modal = ModalNone
+		m.detailEntry = nil
+		m.detailNavigable = false
+		return true
+	case ModalHelp:
+		m.modal = ModalNone
+		m.helpScroll = 0
+		return true
+	default:
+		return false
+	}
+}
+
 func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 	if !m.mouseEnabled {
 		return m, nil
@@ -939,19 +955,14 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 		return m, nil
 	}
 
-	if msg.Button == tea.MouseButtonRight {
-		if m.modal == ModalDetail || m.modal == ModalHelp {
-			if m.modal == ModalHelp {
-				m.helpScroll = 0
-			}
-			m.modal = ModalNone
-			m.detailEntry = nil
-			m.detailNavigable = false
+	if m.modal != ModalNone {
+		if msg.Button == tea.MouseButtonLeft || msg.Button == tea.MouseButtonRight {
+			m.closeDismissibleModal()
 		}
 		return m, nil
 	}
 
-	if msg.Button != tea.MouseButtonLeft || m.modal != ModalNone {
+	if msg.Button != tea.MouseButtonLeft {
 		return m, nil
 	}
 

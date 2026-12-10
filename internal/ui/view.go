@@ -661,9 +661,13 @@ func (m Model) renderHelpModal(innerW, bodyCap int) string {
 	if total > bodyCap {
 		if innerW < 54 {
 			footer = m.hint("j/k PgUp/Dn", "Scroll") + "  " + m.hint("Esc/q/?", "Zu")
+		} else if m.mouseEnabled && innerW >= 60 {
+			footer = m.hint("j/k ↑/↓ PgUp/Dn", "Scrollen") + "  " + m.hint("Esc/Enter/q/?/Klick", "Schließen")
 		} else {
 			footer = m.hint("j/k ↑/↓ PgUp/Dn", "Scrollen") + "  " + m.hint("Esc/Enter/q/?", "Schließen")
 		}
+	} else if m.mouseEnabled {
+		footer = m.hint("Esc/Enter/q/?/Klick", "Schließen")
 	} else {
 		footer = m.hint("Esc/Enter/q/?", "Schließen")
 	}
@@ -725,7 +729,11 @@ func (m Model) renderDetailModal(innerW int) string {
 	if m.height > 18 {
 		lines = append(lines, "")
 	}
-	footer := m.hint("Esc/Enter/q", "Schließen")
+	closeKey := "Esc/Enter/q"
+	if m.mouseEnabled {
+		closeKey = "Esc/Enter/q/Klick"
+	}
+	footer := m.hint(closeKey, "Schließen")
 	if m.detailNavigable {
 		footer = m.hint("j/k", "Vorher/Nächst") + "   " + footer
 	}

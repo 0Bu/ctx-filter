@@ -1143,3 +1143,146 @@ func TestWindowResizeClearsScreenAndSettles(t *testing.T) {
 		}
 	}
 }
+
+func TestModalMouseClickDismiss(t *testing.T) {
+	m, mc := newLoadedModel(t)
+
+	// Switch to TabCalls and select row 1, then open ModalDetail via click
+	m, _ = sendKey(m, runeKey('2'))
+	lay := m.computeLayout()
+	tLay := m.tabBarLayout()
+	row1Y := lay.callsRowsRect.y + 1
+
+	m, _ = sendMouse(m, 5, row1Y, tea.MouseActionPress, tea.MouseButtonLeft)
+	m, _ = sendMouse(m, 5, row1Y, tea.MouseActionPress, tea.MouseButtonLeft)
+	if m.modal != ModalDetail || m.detailEntry == nil || !m.detailNavigable {
+		t.Fatalf("expected ModalDetail opened, got modal=%v entry=%v nav=%v", m.modal, m.detailEntry, m.detailNavigable)
+	}
+	if !strings.Contains(m.View(), "Esc/Enter/q/Klick") {
+		t.Fatalf("expected detail modal footer to advertise Klick when mouseEnabled=true, got:\n%s", m.View())
+	}
+
+	// Release and motion events must NOT close ModalDetail
+	m, _ = sendMouse(m, m.width/2, m.height/2, tea.MouseActionRelease, tea.MouseButtonLeft)
+	m, _ = sendMouse(m, m.width/2, m.height/2, tea.MouseActionMotion, tea.MouseButtonLeft)
+	if m.modal != ModalDetail {
+		t.Fatalf("expected release/motion not to close ModalDetail, got %v", m.modal)
+	}
+
+	// Middle click must NOT close ModalDetail
+	m, _ = sendMouse(m, m.width/2, m.height/2, tea.MouseActionPress, tea.MouseButtonMiddle)
+	if m.modal != ModalDetail {
+		t.Fatalf("expected middle click not to close ModalDetail, got %v", m.modal)
+	}
+
+	// Left-click inside centered dialog closes ModalDetail without changing activeTab or callCursor
+	m, _ = sendMouse(m, m.width/2, m.height/2, tea.MouseActionPress, tea.MouseButtonLeft)
+	if m.modal != ModalNone || m.detailEntry != nil || m.detailNavigable {
+		t.Fatalf("expected inside left-click to close and reset ModalDetail, got modal=%v entry=%v nav=%v", m.modal, m.detailEntry, m.detailNavigable)
+	}
+	if m.activeTab != TabCalls || m.callCursor != 1 {
+		t.Fatalf("expected activeTab=TabCalls and callCursor=1 preserved, got tab=%v cursor=%d", m.activeTab, m.callCursor)
+	}
+
+	// Re-open ModalDetail and left-click outside at (0,0) -> closes without click-through
+	m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.modal != ModalDetail {
+		t.Fatalf("expected ModalDetail re-opened via Enter")
+	}
+	m, _ = sendMouse(m, 0, 0, tea.MouseActionPress, tea.MouseButtonLeft)
+	if m.modal != ModalNone || m.detailEntry != nil || m.detailNavigable || m.activeTab != TabCalls || m.callCursor != 1 {
+		t.Fatalf("expected outside (0,0) left-click to close ModalDetail without side effects, got modal=%v tab=%v cursor=%d", m.modal, m.activeTab, m.callCursor)
+	}
+
+	// Re-open ModalDetail and left-click outside on another tab pill -> closes without switching tab
+	m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.modal != ModalDetail {
+		t.Fatalf("expected ModalDetail re-opened via Enter")
+	}
+	m, _ = sendMouse(m, tLay.tabs[2].startX+1, lay.tabY, tea.MouseActionPress, tea.MouseButtonLeft)
+	if m.modal != ModalNone || m.detailEntry != nil || m.detailNavigable || m.activeTab != TabCalls {
+		t.Fatalf("expected click on tab pill while ModalDetail open to close modal without switching tab, got modal=%v tab=%v", m.modal, m.activeTab)
+	}
+
+	// ModalHelp: open via '?', scroll down, left-click inside closes and resets helpScroll
+	m, _ = sendKey(m, runeKey('?'))
+	if m.modal != ModalHelp {
+		t.Fatalf("expected ModalHelp")
+	}
+	m, _ = sendMouse(m, m.width/2, m.height/2, tea.MouseActionPress, tea.MouseButtonWheelDown)
+	if m.helpScroll <= 0 {
+		t.Fatalf("expected helpScroll > 0 after wheel down, got %d", m.helpScroll)
+	}
+	m, _ = sendMouse(m, m.width/2, m.height/2, tea.MouseActionPress, tea.MouseButtonLeft)
+	if m.modal != ModalNone || m.helpScroll != 0 {
+		t.Fatalf("expected inside left-click to close ModalHelp and reset helpScroll, got modal=%v scroll=%d", m.modal, m.helpScroll)
+	}
+
+	// ModalHelp: re-open, scroll down, left-click outside on tab 4 pill -> closes, resets helpScroll, no tab switch
+	m, _ = sendKey(m, runeKey('?'))
+	m, _ = sendMouse(m, m.width/2, m.height/2, tea.MouseActionPress, tea.MouseButtonWheelDown)
+	if m.helpScroll <= 0 {
+		t.Fatalf("expected helpScroll > 0 after wheel down, got %d", m.helpScroll)
+	}
+	m, _ = sendMouse(m, tLay.tabs[3].startX+1, lay.tabY, tea.MouseActionPress, tea.MouseButtonLeft)
+	if m.modal != ModalNone || m.helpScroll != 0 || m.activeTab != TabCalls {
+		t.Fatalf("expected outside tab-pill click to close ModalHelp and reset helpScroll without switching tab, got modal=%v scroll=%d tab=%v", m.modal, m.helpScroll, m.activeTab)
+	}
+
+	// Confirmation modals must NOT dismiss on left/right click (inside or outside)
+	m, _ = sendKey(m, runeKey('c'))
+	if m.modal != ModalConfirmCooldown {
+		t.Fatalf("expected ModalConfirmCooldown, got %v", m.modal)
+	}
+	for _, click := range []struct {
+		x, y int
+		btn  tea.MouseButton
+	}{
+		{m.width / 2, m.height / 2, tea.MouseButtonLeft},
+		{0, 0, tea.MouseButtonLeft},
+		{m.width / 2, m.height / 2, tea.MouseButtonRight},
+	} {
+		m, _ = sendMouse(m, click.x, click.y, tea.MouseActionPress, click.btn)
+		if m.modal != ModalConfirmCooldown || mc.cooldownCalls != 0 {
+			t.Fatalf("expected ModalConfirmCooldown to ignore mouse click (%d,%d btn=%v), got modal=%v calls=%d", click.x, click.y, click.btn, m.modal, mc.cooldownCalls)
+		}
+	}
+	m, _ = sendKey(m, runeKey('n'))
+
+	m, _ = sendKey(m, runeKey('x'))
+	if m.modal != ModalConfirmRepairCache {
+		t.Fatalf("expected ModalConfirmRepairCache, got %v", m.modal)
+	}
+	for _, click := range []struct {
+		x, y int
+		btn  tea.MouseButton
+	}{
+		{m.width / 2, m.height / 2, tea.MouseButtonLeft},
+		{0, 0, tea.MouseButtonLeft},
+		{m.width / 2, m.height / 2, tea.MouseButtonRight},
+	} {
+		m, _ = sendMouse(m, click.x, click.y, tea.MouseActionPress, click.btn)
+		if m.modal != ModalConfirmRepairCache || mc.clearCacheCall != 0 {
+			t.Fatalf("expected ModalConfirmRepairCache to ignore mouse click (%d,%d btn=%v), got modal=%v calls=%d", click.x, click.y, click.btn, m.modal, mc.clearCacheCall)
+		}
+	}
+	m, _ = sendKey(m, runeKey('n'))
+
+	// With mouse disabled ('m'), ModalDetail hides Klick hint and ignores mouse clicks
+	m, _ = sendKey(m, runeKey('m'))
+	if m.mouseEnabled {
+		t.Fatalf("expected mouseEnabled=false")
+	}
+	m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyEnter})
+	if m.modal != ModalDetail {
+		t.Fatalf("expected ModalDetail opened via Enter with mouse disabled")
+	}
+	if strings.Contains(m.View(), "Esc/Enter/q/Klick") {
+		t.Fatalf("expected Klick hint omitted when mouseEnabled=false, got:\n%s", m.View())
+	}
+	m, _ = sendMouse(m, m.width/2, m.height/2, tea.MouseActionPress, tea.MouseButtonLeft)
+	m, _ = sendMouse(m, 0, 0, tea.MouseActionPress, tea.MouseButtonLeft)
+	if m.modal != ModalDetail {
+		t.Fatalf("expected clicks ignored when mouseEnabled=false, got %v", m.modal)
+	}
+}
