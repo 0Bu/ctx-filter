@@ -339,23 +339,7 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 
 	if hasFlag(rest, "--drain-spool") {
 		res := DrainSpoolReport()
-		if hasFlag(rest, "--audit") {
-		days, err := parseStatsDays(rest, 7)
-		if err != nil {
-			fmt.Fprintf(stderr, "[ctx] %v\n", err)
-			return 2
-		}
-		rep := BuildAuditReport(days)
 		if hasJSON {
-			b, _ := json.Marshal(rep)
-			fmt.Fprintln(stdout, string(b))
-		} else {
-			fmt.Fprintln(stdout, FormatAuditText(rep, ResolveColor(forceColor, stdoutIsTTY)))
-		}
-		return 0
-	}
-
-	if hasJSON {
 			b, _ := json.Marshal(res)
 			fmt.Fprintln(stdout, string(b))
 		} else if res.OK {
@@ -375,23 +359,7 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 
 	if cdTarget, ok := parseClearCooldownTarget(rest); ok {
 		res, code := ClearCooldownReport(cdTarget)
-		if hasFlag(rest, "--audit") {
-		days, err := parseStatsDays(rest, 7)
-		if err != nil {
-			fmt.Fprintf(stderr, "[ctx] %v\n", err)
-			return 2
-		}
-		rep := BuildAuditReport(days)
 		if hasJSON {
-			b, _ := json.Marshal(rep)
-			fmt.Fprintln(stdout, string(b))
-		} else {
-			fmt.Fprintln(stdout, FormatAuditText(rep, ResolveColor(forceColor, stdoutIsTTY)))
-		}
-		return 0
-	}
-
-	if hasJSON {
 			b, _ := json.Marshal(res)
 			fmt.Fprintln(stdout, string(b))
 		} else if code == 0 {
