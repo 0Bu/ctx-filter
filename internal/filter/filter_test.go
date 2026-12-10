@@ -1710,6 +1710,37 @@ func TestCmdSlugAndStatsAudit(t *testing.T) {
 	}
 }
 
+func TestStatsDrainAndClearCooldownNotHijackedByAudit(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+
+	var out, errBuf bytes.Buffer
+	code := RunCLI([]string{"ctx", "stats", "--drain-spool", "--audit", "--json"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 0 {
+		t.Fatalf("expected --drain-spool --audit --json exit 0, got %d (err=%q)", code, errBuf.String())
+	}
+	if strings.Contains(out.String(), `"stats_readable"`) {
+		t.Fatalf("expected DrainResult JSON, got audit output: %s", out.String())
+	}
+	var drainRes data.DrainResult
+	if err := json.Unmarshal(out.Bytes(), &drainRes); err != nil || !drainRes.OK {
+		t.Fatalf("unexpected DrainResult JSON: %+v err=%v raw=%s", drainRes, err, out.String())
+	}
+
+	out.Reset()
+	errBuf.Reset()
+	code = RunCLI([]string{"ctx", "stats", "--clear-cooldown", "all", "--audit", "--json"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
+	if code != 0 {
+		t.Fatalf("expected --clear-cooldown all --audit --json exit 0, got %d (err=%q)", code, errBuf.String())
+	}
+	if strings.Contains(out.String(), `"stats_readable"`) {
+		t.Fatalf("expected ClearCooldownResult JSON, got audit output: %s", out.String())
+	}
+	var clearRes data.ClearCooldownResult
+	if err := json.Unmarshal(out.Bytes(), &clearRes); err != nil || !clearRes.OK {
+		t.Fatalf("unexpected ClearCooldownResult JSON: %+v err=%v raw=%s", clearRes, err, out.String())
+	}
+}
+
 func TestRepairLockSubcommand(t *testing.T) {
 	setupIsolatedFilterEnv(t)
 
