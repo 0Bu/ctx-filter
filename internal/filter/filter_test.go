@@ -2606,8 +2606,8 @@ func TestLegacyDeepSeekStatsCompatibilityAndReset(t *testing.T) {
 	if strings.Contains(rendered, "deepseek (flash)") {
 		t.Fatalf("did not expect separate deepseek overview row in RenderStats, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "openrouter (") || !strings.Contains(rendered, "GESAMT") {
-		t.Fatalf("expected openrouter and GESAMT rows in RenderStats, got:\n%s", rendered)
+	if !strings.Contains(rendered, "Modell") || !strings.Contains(rendered, "openrouter") || !strings.Contains(rendered, "deepseek-v4.1-flash-1017") || !strings.Contains(rendered, "GESAMT") {
+		t.Fatalf("expected Modell column, openrouter, full model name, and GESAMT rows in RenderStats, got:\n%s", rendered)
 	}
 
 	// ResetStats("deepseek") cleans up legacy deepseek.jsonl
@@ -3079,6 +3079,87 @@ func TestAgentDocsParityContract(t *testing.T) {
 		}
 		if strings.Contains(readmeDoc, bad) {
 			t.Fatalf("README.md contains stale DeepSeek token %q", bad)
+		}
+	}
+}
+
+func TestRenderStatsDynamicAlignmentAndSeparateModelColumn(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("CTX_FILTER_STATE_DIR", filepath.Join(home, "state"))
+	t.Setenv("CTX_FILTER_CACHE_DIR", filepath.Join(home, "cache"))
+	t.Setenv("CTX_OPENROUTER_MODEL", "deepseek/deepseek-v4.1-flash-1017")
+
+	today := time.Now().Format("2006-01-02")
+	nowTS := time.Now().Format(time.RFC3339)
+	oaTier := "std/none"
+	orTier := "DeepInfra/none"
+	locTier := "map"
+
+	if !appendPrimaryStats("openai", RawEntry{
+		TS: nowTS, Date: today, CWD: "/tmp/huge-repo", Mode: "run",
+		Backend: "gpt-6-luna", Tier: &oaTier, ElapsedS: 4.3,
+		RawTokens: 106_960_821, FilteredTokens: 6_309_955, CostUSD: 16.8635,
+	}) {
+		t.Fatal("failed seeding openai entry")
+	}
+	if !appendPrimaryStats("openrouter", RawEntry{
+		TS: nowTS, Date: today, CWD: "/tmp/or-repo", Mode: "ask",
+		Backend: "deepseek/deepseek-v4.1-flash-1017", Tier: &orTier, ElapsedS: 0.9,
+		RawTokens: 12_223_777, FilteredTokens: 2_944_658, CostUSD: 0.001,
+	}) {
+		t.Fatal("failed seeding openrouter entry")
+	}
+	if !appendPrimaryStats("local", RawEntry{
+		TS: nowTS, Date: today, CWD: "/tmp/loc-repo", Mode: "map",
+		Backend: "ctx (local)", Tier: &locTier, ElapsedS: 0.0,
+		RawTokens: 120_000, FilteredTokens: 4_000, IsLocal: true,
+	}) {
+		t.Fatal("failed seeding local entry")
+	}
+
+	rendered := RenderStats(false, nil, true)
+	for _, needle := range []string{"Backend", "Modell", "gpt-6-luna", "deepseek-v4.1-flash-1017", "prestrip/map", "106,960,821"} {
+		if !strings.Contains(rendered, needle) {
+			t.Fatalf("expected %q in RenderStats output, got:\n%s", needle, rendered)
+		}
+	}
+
+	// Verify pipe/cross column alignment within each table section (lines containing │ or ┼)
+	pipePositions := func(line string) []int {
+		var cols []int
+		col := 0
+		for _, r := range line {
+			if r == '│' || r == '┼' {
+				cols = append(cols, col)
+			}
+			col++
+		}
+		return cols
+	}
+
+	var secLines []string
+	for _, line := range strings.Split(rendered, "\n") {
+		if strings.HasPrefix(line, "1.") || strings.HasPrefix(line, "2.") || strings.HasPrefix(line, "3.") {
+			secLines = nil
+			continue
+		}
+		if strings.Contains(line, "│") || strings.Contains(line, "┼") {
+			cols := pipePositions(line)
+			if len(cols) >= 5 { // table row in sec 1, 2, or 3
+				secLines = append(secLines, line)
+				if len(secLines) > 1 {
+					first := pipePositions(secLines[0])
+					if len(cols) != len(first) {
+						t.Fatalf("mismatched column count %v vs %v on line %q", cols, first, line)
+					}
+					for i := range cols {
+						if cols[i] != first[i] {
+							t.Fatalf("misaligned column %d (%d vs %d) on line:\n%s\nvs header:\n%s", i, cols[i], first[i], line, secLines[0])
+						}
+					}
+				}
+			}
 		}
 	}
 }

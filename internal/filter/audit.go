@@ -532,18 +532,30 @@ func FormatAuditText(rep AuditReport, color bool) string {
 
 	if len(rep.Daily) > 0 {
 		out = append(out, c("\nTagesverlauf:", "1"))
+		preW, costW := 7, 7
 		for _, d := range rep.Daily {
-			out = append(out, fmt.Sprintf("  %s  %4d Calls (%3d Cloud, %3d Cache, %3d Strip)  Ersparnis %5.1f%%  Prestrip %7s Tok  Ø %5.2fs  p90 %5.2fs  $%7.4f",
+			preW = maxInt(preW, len(formatCommaInt64(d.PrestripSavedTokens)))
+			costW = maxInt(costW, len(fmt.Sprintf("%.4f", d.CostUSD)))
+		}
+		for _, d := range rep.Daily {
+			out = append(out, fmt.Sprintf("  %s  %4d Calls (%3d Cloud, %3d Cache, %3d Strip)  Ersparnis %5.1f%%  Prestrip %*s Tok  Ø %5.2fs  p90 %5.2fs  $%*s",
 				d.Date, d.Calls, d.CloudCalls, d.CacheHits, d.PassStrip, d.SavedPct,
-				formatCommaInt64(d.PrestripSavedTokens), d.AvgElapsedS, d.P90ElapsedS, d.CostUSD))
+				preW, formatCommaInt64(d.PrestripSavedTokens), d.AvgElapsedS, d.P90ElapsedS,
+				costW, fmt.Sprintf("%.4f", d.CostUSD)))
 		}
 	}
 
 	if len(rep.TopByCost) > 0 {
 		out = append(out, c("\nTop-Kostentreiber (nach cmd_slug / Modus):", "1"))
+		keyW, drvCostW := 24, 7
 		for _, s := range rep.TopByCost {
-			out = append(out, fmt.Sprintf("  %-24s  %4d Calls (%3d Cloud)  Ersparnis %5.1f%%  p90 %5.2fs  $%7.4f",
-				s.Key, s.Calls, s.CloudCalls, s.SavedPct, s.P90ElapsedS, s.CostUSD))
+			keyW = maxInt(keyW, len([]rune(s.Key)))
+			drvCostW = maxInt(drvCostW, len(fmt.Sprintf("%.4f", s.CostUSD)))
+		}
+		for _, s := range rep.TopByCost {
+			out = append(out, fmt.Sprintf("  %-*s  %4d Calls (%3d Cloud)  Ersparnis %5.1f%%  p90 %5.2fs  $%*s",
+				keyW, s.Key, s.Calls, s.CloudCalls, s.SavedPct, s.P90ElapsedS,
+				drvCostW, fmt.Sprintf("%.4f", s.CostUSD)))
 		}
 	}
 

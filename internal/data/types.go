@@ -26,9 +26,10 @@ type Snapshot struct {
 }
 
 type Badges struct {
-	OpenAI     string `json:"openai"`
-	OpenRouter string `json:"openrouter"`
-	Local      string `json:"local"`
+	OpenAI      string `json:"openai"`
+	OpenAIModel string `json:"openai_model,omitempty"`
+	OpenRouter  string `json:"openrouter"`
+	Local       string `json:"local"`
 }
 
 type Aggregate struct {

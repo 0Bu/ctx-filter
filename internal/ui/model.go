@@ -350,6 +350,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		changed := msg.Width != m.width || msg.Height != m.height
 		m.width = msg.Width
 		m.height = msg.Height
+		m.syncSearchInputWidth()
 		m.clampCursors()
 		if wasSized && changed {
 			m.resizeSeq++
@@ -939,7 +940,15 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			}
 			m.scrollAuditSection(sec, delta)
 		case TabWorkspaces:
-			if lay.healthPanelRect.contains(msg.X, msg.Y) || m.wsFocusHealth {
+			if lay.wsPanelRect.contains(msg.X, msg.Y) {
+				m.wsFocusHealth = false
+				ws := m.filteredWorkspaces()
+				if len(ws) > 0 {
+					m.wsCursor += delta
+					m.clampWsCursor(len(ws))
+					m.syncSelectedWsName()
+				}
+			} else if lay.healthPanelRect.contains(msg.X, msg.Y) || m.wsFocusHealth {
 				m.wsFocusHealth = true
 				m.healthScroll += delta
 				m.clampHealthScroll()
@@ -1082,8 +1091,12 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			if lay.auditPanelRect[i].contains(msg.X, msg.Y) {
 				m.auditSection = i
 				if lay.auditRowsRect[i].contains(msg.X, msg.Y) {
-					idx := m.auditScroll[i] + (msg.Y - lay.auditRowsRect[i].y)
 					total := m.auditSectionLen(i)
+					scroll := m.auditScroll[i]
+					if i != 3 {
+						_, scroll = clampCursorAndScroll(m.auditCursor[i], m.auditScroll[i], total, lay.auditPage[i])
+					}
+					idx := scroll + (msg.Y - lay.auditRowsRect[i].y)
 					if idx >= 0 && idx < total {
 						if idx == m.auditCursor[i] {
 							m.activateAuditItem(i)
@@ -1232,6 +1245,7 @@ func (m Model) handleCallsTabKey(k string) (tea.Model, tea.Cmd) {
 		}
 	case "/":
 		m.searching = true
+		m.syncSearchInputWidth()
 		m.searchInput.SetValue(m.callSearch)
 		m.searchInput.CursorEnd()
 		m.searchInput.Focus()
@@ -1296,7 +1310,8 @@ func (m Model) auditSectionLen(sec int) int {
 	case 2:
 		return len(m.auditAnomalyItems())
 	case 3:
-		return len(m.auditPanel3Lines(maxInt(20, m.computeLayout().auditPanelRect[3].w-4)))
+		avail := maxInt(16, maxInt(20, m.computeLayout().auditPanelRect[3].w-4)-2)
+		return len(m.auditPanel3Lines(avail))
 	default:
 		return 0
 	}
@@ -1498,6 +1513,7 @@ func (m Model) handleWorkspacesTabKey(k string) (tea.Model, tea.Cmd) {
 	case "/":
 		m.wsFocusHealth = false
 		m.searching = true
+		m.syncSearchInputWidth()
 		m.searchInput.SetValue(m.wsSearch)
 		m.searchInput.CursorEnd()
 		m.searchInput.Focus()
@@ -1586,9 +1602,19 @@ func (m *Model) clampAuditCursors() {
 	}
 }
 
+func (m *Model) syncSearchInputWidth() {
+	if m.activeTab == TabWorkspaces {
+		lay := m.computeLayout()
+		m.searchInput.Width = maxInt(10, minInt(36, lay.wsPanelRect.w-32))
+		return
+	}
+	m.searchInput.Width = maxInt(12, minInt(48, m.width-44))
+}
+
 func (m *Model) clampHealthScroll() {
 	lay := m.computeLayout()
-	lines := m.buildHealthLines(maxInt(20, lay.healthPanelRect.w-4))
+	avail := maxInt(16, maxInt(20, lay.healthPanelRect.w-4)-2)
+	lines := m.buildHealthLines(avail)
 	maxS := maxInt(0, len(lines)-lay.healthContentCap)
 	if m.healthScroll > maxS {
 		m.healthScroll = maxS
