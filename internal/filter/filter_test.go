@@ -3027,6 +3027,7 @@ func TestAgentDocsParityContract(t *testing.T) {
 	agentsDoc := readRepoDoc("docs/AGENTS.md")
 	refDoc := readRepoDoc("docs/REFERENCE.md")
 	readmeDoc := readRepoDoc("README.md")
+	comparisonDoc := readRepoDoc("docs/COMPARISON.md")
 
 	subcommands := []string{
 		"run", "read", "map", "log", "diff", "hygiene", "commit", "stats",
@@ -3079,6 +3080,22 @@ func TestAgentDocsParityContract(t *testing.T) {
 		}
 		if strings.Contains(readmeDoc, bad) {
 			t.Fatalf("README.md contains stale DeepSeek token %q", bad)
+		}
+		if strings.Contains(comparisonDoc, bad) {
+			t.Fatalf("docs/COMPARISON.md contains stale DeepSeek token %q", bad)
+		}
+	}
+
+	for _, legacy := range []string{"agy-filter", "ai-filter", "openai-filter", "deepseek-filter"} {
+		if strings.Contains(comparisonDoc, legacy) {
+			t.Fatalf("docs/COMPARISON.md contains removed legacy binary name %q", legacy)
+		}
+	}
+
+	comparisonLower := strings.ToLower(comparisonDoc)
+	for _, privOrHW := range []string{"/users/", "espsecure", "esptool", "esp-idf", "esp32", "tesla", "daikin", "supramatic"} {
+		if strings.Contains(comparisonLower, privOrHW) {
+			t.Fatalf("docs/COMPARISON.md contains private or hardware-specific token %q", privOrHW)
 		}
 	}
 }

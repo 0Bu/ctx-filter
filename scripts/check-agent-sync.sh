@@ -30,8 +30,8 @@ fi
 
 # 2. Check repository AGENTS.md & docs/AGENTS.md for removed binary invocations
 for bad_bin in agy-filter ai-filter openai-filter deepseek-filter; do
-  if grep -qE "(^|[[:space:]/])${bad_bin}([[:space:]]|$)" docs/AGENTS.md README.md; then
-    add_err "Removed binary name '${bad_bin}' found in docs/AGENTS.md or README.md"
+  if grep -qE "(^|[[:space:]/])${bad_bin}([[:space:]]|$)" docs/AGENTS.md docs/COMPARISON.md README.md; then
+    add_err "Removed binary name '${bad_bin}' found in docs/AGENTS.md, docs/COMPARISON.md, or README.md"
   fi
 done
 
