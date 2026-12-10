@@ -1,0 +1,389 @@
+package ui
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
+)
+
+type auditBarInfo struct {
+	left      string
+	right     string
+	winStartX int
+	winEndX   int
+	secs      [4]struct{ startX, endX int }
+}
+
+func (m Model) auditBarLayout() auditBarInfo {
+	secNames := [4]string{"Verlauf", "Kostentreiber", "Anomalien", "Tee & Agent"}
+	if m.width < 96 {
+		secNames = [4]string{"Verl", "Kost", "Anom", "Tee"}
+	}
+	var info auditBarInfo
+	winChip := m.styles.Cyan.Render(fmt.Sprintf("[t] %dd", m.auditDays))
+	info.winStartX = 1
+	info.winEndX = 1 + lipgloss.Width(winChip)
+
+	curX := info.winEndX + 2
+	secChips := make([]string, 0, 4)
+	for i, name := range secNames {
+		var chip string
+		if i == m.auditSection {
+			chip = m.styles.ChipActive.Render(name)
+		} else {
+			chip = m.styles.ChipInactive.Render(name)
+		}
+		cw := lipgloss.Width(chip)
+		info.secs[i] = struct{ startX, endX int }{startX: curX, endX: curX + cw}
+		curX += cw + 1
+		secChips = append(secChips, chip)
+	}
+	info.left = " " + winChip + "  " + strings.Join(secChips, " ")
+
+	if !m.hasAudit {
+		if m.auditErr != "" {
+			info.right = m.styles.Error.Render("Fehler: "+Truncate(m.auditErr, 28)) + " "
+		} else {
+			info.right = m.styles.Muted.Render("lädt…") + " "
+		}
+	} else {
+		l24 := m.audit.Last24h
+		info.right = fmt.Sprintf("24h: %d · %s · %s · p90 %.1fs ",
+			l24.Calls,
+			m.styleSavingsPct(l24.SavedPct, FormatPct(l24.SavedPct), true),
+			FormatUSDAdaptive(l24.CostUSD),
+			l24.CloudP90ElapsedS,
+		)
+	}
+	return info
+}
+
+func (m Model) renderAuditTab() string {
+	lay := m.computeLayout()
+	w := maxInt(60, m.width)
+
+	bar := m.auditBarLayout()
+	topBar := joinLeftRight(bar.left, bar.right, w)
+
+	if lay.auditWide {
+		p0 := m.renderAuditDailyPanel(lay.auditPanelRect[0].w, lay.auditPanelRect[0].h, lay.auditPage[0], m.auditSection == 0)
+		p1 := m.renderAuditDriversPanel(lay.auditPanelRect[1].w, lay.auditPanelRect[1].h, lay.auditPage[1], m.auditSection == 1)
+		p2 := m.renderAuditAnomaliesPanel(lay.auditPanelRect[2].w, lay.auditPanelRect[2].h, lay.auditPage[2], m.auditSection == 2)
+		p3 := m.renderAuditCompliancePanel(lay.auditPanelRect[3].w, lay.auditPanelRect[3].h, lay.auditPage[3], m.auditSection == 3)
+
+		topRow := lipgloss.JoinHorizontal(lipgloss.Top, p0, p1)
+		botRow := lipgloss.JoinHorizontal(lipgloss.Top, p2, p3)
+		return lipgloss.JoinVertical(lipgloss.Left, topBar, topRow, botRow)
+	}
+
+	r := lay.auditPanelRect[m.auditSection]
+	pg := lay.auditPage[m.auditSection]
+	var single string
+	switch m.auditSection {
+	case 0:
+		single = m.renderAuditDailyPanel(r.w, r.h, pg, true)
+	case 1:
+		single = m.renderAuditDriversPanel(r.w, r.h, pg, true)
+	case 2:
+		single = m.renderAuditAnomaliesPanel(r.w, r.h, pg, true)
+	default:
+		single = m.renderAuditCompliancePanel(r.w, r.h, pg, true)
+	}
+	return lipgloss.JoinVertical(lipgloss.Left, topBar, single)
+}
+
+func (m Model) renderAuditDailyPanel(outerW, outerH, page int, active bool) string {
+	innerW := maxInt(20, outerW-4)
+	avail := maxInt(16, innerW-2)
+
+	var lines []string
+	hdr := fmt.Sprintf("  %s %s %s %s %s %s",
+		PadRight("DATUM", 10),
+		PadLeft("CALLS", 6),
+		PadLeft("CLD/CA", 7),
+		PadLeft("ERSP", 6),
+		PadLeft("P90", 6),
+		PadLeft("KOSTEN", 8),
+	)
+	lines = append(lines, m.styles.TableHeaderRow.Render(PadOrTruncateANSI(hdr, avail))+" ")
+
+	daily := m.audit.Daily
+	if len(daily) == 0 {
+		lines = append(lines, m.styles.Muted.Render("  (keine Tagesdaten im Fenster)"))
+		return RenderTitledBox(m.styles.Accent.Render("Tagesverlauf"), "", lines, outerW, outerH, active, m.styles)
+	}
+
+	// Show newest dates first for scannability, or chronological? Chronological keeps sparkline direction,
+	// let's show newest first in table and put sparkline in header!
+	rev := make([]int, len(daily))
+	var sparkVals []float64
+	for i := range daily {
+		rev[i] = len(daily) - 1 - i
+		sparkVals = append(sparkVals, float64(daily[i].Calls))
+	}
+
+	cursor, scroll := clampCursorAndScroll(m.auditCursor[0], m.auditScroll[0], len(rev), page)
+	sb := RenderScrollbar(len(rev), page, scroll, m.styles)
+	end := minInt(len(rev), scroll+page)
+	for rowIdx := 0; rowIdx < page; rowIdx++ {
+		idx := scroll + rowIdx
+		if idx >= end {
+			lines = append(lines, strings.Repeat(" ", avail+1)+sb[rowIdx])
+			continue
+		}
+		d := daily[rev[idx]]
+		cldCa := fmt.Sprintf("%d/%d", d.CloudCalls, d.CacheHits)
+		cells := []styledCell{
+			{text: d.Date, fg: &m.styles.MutedColor, w: 10},
+			{text: fmt.Sprintf("%d", d.Calls), bold: true, align: 1, w: 6},
+			{text: cldCa, fg: &m.styles.CyanColor, align: 1, w: 7},
+			{text: FormatPct(d.SavedPct), fg: m.savingsColor(d.SavedPct), align: 1, w: 6},
+			{text: FormatDurationSmart(d.P90ElapsedS), fg: m.latencyColor(d.P90ElapsedS), align: 1, w: 6},
+			{text: FormatUSDAdaptive(d.CostUSD), align: 1, w: 8},
+		}
+		row := m.renderStyledRow(cells, avail, active && idx == cursor)
+		lines = append(lines, row+" "+sb[rowIdx])
+	}
+
+	spark := RenderSparkline(sparkVals, minInt(12, maxInt(4, len(sparkVals))), m.styles.Sparkline)
+	return RenderTitledBox(
+		m.styles.Accent.Render(fmt.Sprintf("Tagesverlauf (%dd)", m.auditDays)),
+		spark,
+		lines, outerW, outerH, active, m.styles,
+	)
+}
+
+func (m Model) renderAuditDriversPanel(outerW, outerH, page int, active bool) string {
+	innerW := maxInt(20, outerW-4)
+	avail := maxInt(16, innerW-2)
+
+	showBar := avail >= 54
+	barW := 6
+	keyW := maxInt(12, avail-30)
+	if showBar {
+		keyW = maxInt(12, avail-37)
+	}
+
+	var hdr string
+	if showBar {
+		hdr = fmt.Sprintf("  %s %s %s %s %s",
+			PadRight("SLUG / MODUS", keyW),
+			PadLeft("CALLS", 6),
+			PadLeft("P90", 6),
+			PadRight("ANTEIL", barW),
+			PadLeft("KOSTEN", 8),
+		)
+	} else {
+		hdr = fmt.Sprintf("  %s %s %s %s",
+			PadRight("SLUG / MODUS", keyW),
+			PadLeft("CALLS", 6),
+			PadLeft("P90", 6),
+			PadLeft("KOSTEN", 8),
+		)
+	}
+	lines := []string{m.styles.TableHeaderRow.Render(PadOrTruncateANSI(hdr, avail)) + " "}
+
+	drivers := m.audit.TopByCost
+	if len(drivers) == 0 {
+		lines = append(lines, m.styles.Muted.Render("  (keine Kostentreiber im Fenster)"))
+		return RenderTitledBox(m.styles.Accent.Render("Top-Kostentreiber"), "", lines, outerW, outerH, active, m.styles)
+	}
+
+	maxCost := drivers[0].CostUSD
+	for _, d := range drivers {
+		if d.CostUSD > maxCost {
+			maxCost = d.CostUSD
+		}
+	}
+
+	cursor, scroll := clampCursorAndScroll(m.auditCursor[1], m.auditScroll[1], len(drivers), page)
+	sb := RenderScrollbar(len(drivers), page, scroll, m.styles)
+	end := minInt(len(drivers), scroll+page)
+	for rowIdx := 0; rowIdx < page; rowIdx++ {
+		idx := scroll + rowIdx
+		if idx >= end {
+			lines = append(lines, strings.Repeat(" ", avail+1)+sb[rowIdx])
+			continue
+		}
+		d := drivers[idx]
+		if showBar {
+			row := m.renderDriverRowWithBar(d.Key, d.Calls, d.P90ElapsedS, d.CostUSD, maxCost, keyW, barW, avail, active && idx == cursor)
+			lines = append(lines, row+" "+sb[rowIdx])
+		} else {
+			cells := []styledCell{
+				{text: d.Key, fg: &m.styles.CyanColor, w: keyW},
+				{text: fmt.Sprintf("%d", d.Calls), align: 1, w: 6},
+				{text: FormatDurationSmart(d.P90ElapsedS), fg: m.latencyColor(d.P90ElapsedS), align: 1, w: 6},
+				{text: FormatUSDAdaptive(d.CostUSD), bold: true, align: 1, w: 8},
+			}
+			row := m.renderStyledRow(cells, avail, active && idx == cursor)
+			lines = append(lines, row+" "+sb[rowIdx])
+		}
+	}
+
+	return RenderTitledBox(
+		m.styles.Accent.Render("Top-Kostentreiber"),
+		m.styles.Muted.Render("[Enter] → Aufrufe"),
+		lines, outerW, outerH, active, m.styles,
+	)
+}
+
+func (m Model) renderDriverRowWithBar(key string, calls int, p90, cost, maxCost float64, keyW, barW, avail int, selected bool) string {
+	leftCells := []styledCell{
+		{text: key, fg: &m.styles.CyanColor, w: keyW},
+		{text: fmt.Sprintf("%d", calls), align: 1, w: 6},
+		{text: FormatDurationSmart(p90), fg: m.latencyColor(p90), align: 1, w: 6},
+	}
+	barFilled, barEmpty := m.styles.BarWarn, m.styles.BarEmpty
+	if selected {
+		barFilled = barFilled.Background(m.styles.SelBg)
+		barEmpty = barEmpty.Background(m.styles.SelBg)
+	}
+	bar := RenderRatioBar(cost, maxCost, barW, barFilled, barEmpty)
+	costTxt := PadLeft(FormatUSDAdaptive(cost), 8)
+	if selected {
+		costTxt = m.styles.RowSelected.Render(costTxt)
+	} else {
+		costTxt = m.styles.Bold.Render(costTxt)
+	}
+	leftW := 2 + keyW + 1 + 6 + 1 + 6
+	leftPart := m.renderStyledRow(leftCells, leftW, selected)
+	sep := " "
+	if selected {
+		sep = lipgloss.NewStyle().Background(m.styles.SelBg).Render(" ")
+	}
+	return PadOrTruncateANSI(leftPart+sep+bar+sep+costTxt, avail)
+}
+
+func (m Model) renderAuditAnomaliesPanel(outerW, outerH, page int, active bool) string {
+	innerW := maxInt(20, outerW-4)
+	avail := maxInt(16, innerW-2)
+	slugW := maxInt(10, avail-34)
+
+	hdr := fmt.Sprintf("  %s %s %s %s %s",
+		PadRight("TYP", 5),
+		PadRight("MODUS / SLUG", slugW),
+		PadLeft("POST-PRE", 9),
+		PadLeft("DAUER", 6),
+		PadLeft("ERSP", 6),
+	)
+	lines := []string{m.styles.TableHeaderRow.Render(PadOrTruncateANSI(hdr, avail)) + " "}
+
+	items := m.auditAnomalyItems()
+	a := m.audit.Anomalies24h
+	titleR := fmt.Sprintf("Dupl:%d", a.DuplicateSuspects)
+	if len(items) == 0 {
+		lines = append(lines, m.styles.Success.Render("  ✓ Keine 24h-Anomalien (>60k, >20s, <20%) erkannt."))
+		return RenderTitledBox(m.styles.Accent.Render("24h-Anomalien"), m.styles.Muted.Render(titleR), lines, outerW, outerH, active, m.styles)
+	}
+
+	cursor, scroll := clampCursorAndScroll(m.auditCursor[2], m.auditScroll[2], len(items), page)
+	sb := RenderScrollbar(len(items), page, scroll, m.styles)
+	end := minInt(len(items), scroll+page)
+	for rowIdx := 0; rowIdx < page; rowIdx++ {
+		idx := scroll + rowIdx
+		if idx >= end {
+			lines = append(lines, strings.Repeat(" ", avail+1)+sb[rowIdx])
+			continue
+		}
+		it := items[idx]
+		o := it.outlier
+		tagFG := &m.styles.YellowColor
+		if it.tag == ">20s" || it.tag == "<20%" {
+			tagFG = &m.styles.RedColor
+		}
+		cells := []styledCell{
+			{text: it.tag, fg: tagFG, bold: true, w: 5},
+			{text: FormatCallSlug(o.Mode, o.CmdSlug), fg: &m.styles.CyanColor, w: slugW},
+			{text: FormatCompactTokens(o.PostPrestripTokens), align: 1, w: 9},
+			{text: FormatDurationSmart(o.ElapsedS), fg: m.latencyColor(o.ElapsedS), align: 1, w: 6},
+			{text: FormatPct(o.SavedPct), fg: m.savingsColor(o.SavedPct), align: 1, w: 6},
+		}
+		row := m.renderStyledRow(cells, avail, active && idx == cursor)
+		lines = append(lines, row+" "+sb[rowIdx])
+	}
+
+	return RenderTitledBox(
+		m.styles.Accent.Render(fmt.Sprintf("24h-Anomalien (%d)", len(items))),
+		m.styles.Muted.Render(titleR+" · [Enter]"),
+		lines, outerW, outerH, active, m.styles,
+	)
+}
+
+func (m Model) auditPanel3Lines(avail int) []string {
+	if !m.hasAudit {
+		return []string{m.styles.Muted.Render("Audit-Daten werden geladen…")}
+	}
+	var out []string
+	au := m.audit.AgentUsage
+	out = append(out, m.styles.Bold.Render("Agenten-Compliance (24h)"))
+	if !au.Readable {
+		reason := "Transkripte nicht lesbar"
+		if au.UnreadablePath != "" {
+			reason += " (" + Truncate(au.UnreadablePath, maxInt(12, avail-30)) + ")"
+		}
+		out = append(out, m.styles.Muted.Render("  "+reason))
+	} else {
+		out = append(out, fmt.Sprintf("  Sessions:%d/%d · ctx:%d · Unwrapped:%d · Tee-Ign:%d",
+			au.SessionsUsingFilter, au.SessionsScanned, au.FilterInvocations,
+			au.UnwrappedHeavyCommands, au.TeeIgnoredReruns))
+		for i, sig := range au.CoachingSignals {
+			if i >= 2 {
+				break
+			}
+			out = append(out, "  "+m.styles.Warning.Render("• "+Truncate(sig, maxInt(12, avail-4))))
+		}
+	}
+
+	out = append(out, "")
+	out = append(out, m.styles.Bold.Render(fmt.Sprintf("Tee-Roh-Logs (%d)", len(m.audit.TeeFiles))))
+	if len(m.audit.TeeFiles) == 0 {
+		out = append(out, m.styles.Muted.Render("  Keine Tee-Archive vorhanden."))
+	} else {
+		for _, tf := range m.audit.TeeFiles {
+			nameW := maxInt(10, avail-24)
+			out = append(out, fmt.Sprintf("  %s  %s  %s",
+				PadRight(tf.Name, nameW),
+				PadLeft(FormatBytesCompact(tf.SizeBytes), 7),
+				m.styles.Muted.Render(Truncate(tf.ModTime, 11)),
+			))
+		}
+	}
+	for i := range out {
+		out[i] = ansi.Truncate(out[i], avail, "…")
+	}
+	return out
+}
+
+func (m Model) renderAuditCompliancePanel(outerW, outerH, page int, active bool) string {
+	innerW := maxInt(20, outerW-4)
+	avail := maxInt(16, innerW-2)
+	allLines := m.auditPanel3Lines(avail)
+
+	maxS := maxInt(0, len(allLines)-page)
+	scroll := m.auditScroll[3]
+	if scroll > maxS {
+		scroll = maxS
+	}
+	if scroll < 0 {
+		scroll = 0
+	}
+	sb := RenderScrollbar(len(allLines), page, scroll, m.styles)
+	lines := make([]string, 0, page)
+	for rowIdx := 0; rowIdx < page; rowIdx++ {
+		idx := scroll + rowIdx
+		if idx < len(allLines) {
+			lines = append(lines, PadOrTruncateANSI(allLines[idx], avail)+" "+sb[rowIdx])
+		} else {
+			lines = append(lines, strings.Repeat(" ", avail+1)+sb[rowIdx])
+		}
+	}
+
+	return RenderTitledBox(
+		m.styles.Accent.Render("Tee-Logs & Agent-Compliance"),
+		m.styles.Muted.Render(fmt.Sprintf("%d Zeilen", len(allLines))),
+		lines, outerW, outerH, active, m.styles,
+	)
+}

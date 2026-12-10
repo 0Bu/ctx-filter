@@ -525,9 +525,17 @@ func BuildReadPayload(rest []string, maxBytes int) ([]byte, string, bool, error)
 	var candidates []string
 	for i := 0; i < len(rest); {
 		arg := rest[i]
-		if (arg == "-q" || arg == "--query") && i+1 < len(rest) {
+		if arg == "-q" || arg == "--query" {
+			if i+1 >= len(rest) {
+				return nil, "", false, fmt.Errorf("Option %s erwartet eine Frage", arg)
+			}
 			question = strings.TrimSpace(rest[i+1])
 			i += 2
+			continue
+		}
+		if strings.HasPrefix(arg, "--query=") {
+			question = strings.TrimSpace(strings.SplitN(arg, "=", 2)[1])
+			i++
 			continue
 		}
 		candidates = append(candidates, arg)
@@ -853,7 +861,15 @@ func RunMapMode(rest []string, stdout, stderr io.Writer) int {
 	var targets []string
 	for i := 0; i < len(rest); {
 		arg := rest[i]
-		if arg == "--max-lines" && i+1 < len(rest) {
+		if arg == "-h" || arg == "--help" {
+			fmt.Fprintln(stdout, UsageText)
+			return 0
+		}
+		if arg == "--max-lines" {
+			if i+1 >= len(rest) {
+				fmt.Fprintln(stderr, "[ctx] Option --max-lines erwartet eine Zahl")
+				return 1
+			}
 			v, err := strconv.Atoi(rest[i+1])
 			if err != nil {
 				fmt.Fprintln(stderr, "[ctx] Ungültiger Wert für --max-lines")
@@ -861,6 +877,16 @@ func RunMapMode(rest []string, stdout, stderr io.Writer) int {
 			}
 			maxLines = maxInt(20, v)
 			i += 2
+			continue
+		}
+		if strings.HasPrefix(arg, "--max-lines=") {
+			v, err := strconv.Atoi(strings.SplitN(arg, "=", 2)[1])
+			if err != nil {
+				fmt.Fprintln(stderr, "[ctx] Ungültiger Wert für --max-lines")
+				return 1
+			}
+			maxLines = maxInt(20, v)
+			i++
 			continue
 		}
 		targets = append(targets, arg)

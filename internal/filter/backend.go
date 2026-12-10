@@ -91,7 +91,7 @@ type BackendHTTPError struct {
 }
 
 func (e *BackendHTTPError) Error() string {
-	compact := strings.TrimSpace(reWhitespace.ReplaceAllString(e.ErrBody, " "))
+	compact := RedactSecrets(strings.TrimSpace(reWhitespace.ReplaceAllString(e.ErrBody, " ")))
 	runes := []rune(compact)
 	if len(runes) > 320 {
 		compact = string(runes[:320])
@@ -262,6 +262,12 @@ func FetchDeepSeekBalanceDetailed(ctx context.Context, timeout time.Duration) da
 	}
 
 	info := parsed.BalanceInfos[0]
+	for _, bi := range parsed.BalanceInfos {
+		if strings.EqualFold(bi.Currency, "USD") {
+			info = bi
+			break
+		}
+	}
 	currency := info.Currency
 	if currency == "" {
 		currency = "USD"
@@ -745,14 +751,14 @@ func shouldSkipSameProviderFallback(err error) bool {
 
 func describeBackendErr(provider string, err error) string {
 	if isQ, qReason := IsQuotaExhaustedError(err); isQ {
-		return fmt.Sprintf("%s Quota/Budget erschöpft (%s — %v)", provider, qReason, err)
+		return RedactSecrets(fmt.Sprintf("%s Quota/Budget erschöpft (%s — %v)", provider, qReason, err))
 	}
 	extra := ""
 	var httpErr *BackendHTTPError
 	if errors.As(err, &httpErr) && httpErr.RetryAfterS != nil {
 		extra = fmt.Sprintf(" (Retry-After: %gs)", *httpErr.RetryAfterS)
 	}
-	return fmt.Sprintf("%s %T: %v%s", provider, err, err, extra)
+	return RedactSecrets(fmt.Sprintf("%s %T: %v%s", provider, err, err, extra))
 }
 
 func emitTotalFilterFailure(stderr io.Writer, reason string) {
@@ -928,7 +934,7 @@ func InvokeWithFallback(
 		}
 
 		isQ, qReason := IsQuotaExhaustedError(err)
-		errTag := fmt.Sprintf("%T: %v", err, err)
+		errTag := RedactSecrets(fmt.Sprintf("%T: %v", err, err))
 		var kindNote string
 		if isQ {
 			RecordQuotaCooldown(att.provider, qReason)

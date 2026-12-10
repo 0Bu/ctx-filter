@@ -5,6 +5,8 @@ import (
 	"math"
 	"strings"
 
+	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 )
 
@@ -92,8 +94,87 @@ func FormatSignedUSD(v float64) string {
 	return fmt.Sprintf("-$%.4f", math.Abs(v))
 }
 
+func formatCommaDollars(abs float64) string {
+	cents := int64(math.Round(abs * 100.0))
+	whole := cents / 100
+	frac := cents % 100
+	return fmt.Sprintf("$%s.%02d", FormatInt(whole), frac)
+}
+
+// FormatUSDAdaptive keeps micro-costs detailed ($0.0273), mid-costs compact ($16.78),
+// and large values comma-formatted ($1,465.95) so table columns never truncate.
+func FormatUSDAdaptive(v float64) string {
+	sign := ""
+	abs := v
+	if abs < 0 {
+		sign = "-"
+		abs = -abs
+	}
+	switch {
+	case abs < 1.0:
+		return fmt.Sprintf("%s$%.4f", sign, abs)
+	case abs < 100.0:
+		return fmt.Sprintf("%s$%.2f", sign, abs)
+	default:
+		return sign + formatCommaDollars(abs)
+	}
+}
+
+func FormatSignedUSDAdaptive(v float64) string {
+	abs := math.Abs(v)
+	sign := "+"
+	if v < 0 {
+		sign = "-"
+	}
+	switch {
+	case abs < 1.0:
+		return fmt.Sprintf("%s$%.4f", sign, abs)
+	case abs < 100.0:
+		return fmt.Sprintf("%s$%.2f", sign, abs)
+	default:
+		return sign + formatCommaDollars(abs)
+	}
+}
+
 func FormatDuration(s float64) string {
 	return fmt.Sprintf("%.1fs", s)
+}
+
+func FormatDurationSmart(s float64) string {
+	if s >= 100.0 {
+		return fmt.Sprintf("%.0fs", s)
+	}
+	return fmt.Sprintf("%.1fs", s)
+}
+
+func FormatBytesCompact(b int64) string {
+	if b < 1024 {
+		return fmt.Sprintf("%dB", b)
+	}
+	kb := float64(b) / 1024.0
+	if kb < 1024.0 {
+		return fmt.Sprintf("%.1fKB", kb)
+	}
+	mb := kb / 1024.0
+	if mb < 1024.0 {
+		return fmt.Sprintf("%.1fMB", mb)
+	}
+	return fmt.Sprintf("%.1fGB", mb/1024.0)
+}
+
+func FormatCallSlug(mode, slug string) string {
+	mode = strings.TrimSpace(mode)
+	slug = strings.TrimSpace(slug)
+	if slug == "" {
+		if mode == "" {
+			return "—"
+		}
+		return mode
+	}
+	if mode == "" || strings.HasPrefix(slug, mode+":") {
+		return slug
+	}
+	return mode + ":" + slug
 }
 
 func FormatPct(p float64) string {
@@ -131,6 +212,21 @@ func PadLeft(s string, width int) string {
 	return strings.Repeat(" ", width-w) + t
 }
 
+func PadOrTruncateANSI(s string, width int) string {
+	if width <= 0 {
+		return ""
+	}
+	w := lipgloss.Width(s)
+	if w > width {
+		s = ansi.Truncate(s, width, "…")
+		w = lipgloss.Width(s)
+	}
+	if w < width {
+		return s + strings.Repeat(" ", width-w)
+	}
+	return s
+}
+
 func RenderSavingsBar(pct float64, width int, st Styles) string {
 	if width <= 0 {
 		return ""
@@ -151,4 +247,247 @@ func RenderSavingsBar(pct float64, width int, st Styles) string {
 	empty := width - filled
 	return st.BarFilled.Render(strings.Repeat("█", filled)) +
 		st.BarEmpty.Render(strings.Repeat("░", empty))
+}
+
+// RenderPipelineBar renders an htop-style multi-segment bar: Prestrip (cyan) + Cloud/Local saved (green) + Output (muted).
+func RenderPipelineBar(raw, prestrip, filtered int64, width int, st Styles) string {
+	if width <= 0 {
+		return ""
+	}
+	if raw <= 0 {
+		return st.BarOutput.Render(strings.Repeat("░", width))
+	}
+	if filtered > raw {
+		return st.BarErr.Render(strings.Repeat("▓", width))
+	}
+	pre := prestrip
+	if pre < 0 {
+		pre = 0
+	}
+	if pre > raw {
+		pre = raw
+	}
+	filt := filtered
+	if filt < 0 {
+		filt = 0
+	}
+	savedTotal := raw - filt
+	cloudSaved := savedTotal - pre
+	if cloudSaved < 0 {
+		cloudSaved = 0
+		pre = savedTotal
+	}
+
+	preW := int(math.Round((float64(pre) / float64(raw)) * float64(width)))
+	cloudW := int(math.Round((float64(cloudSaved) / float64(raw)) * float64(width)))
+	if pre > 0 && preW == 0 && width >= 4 {
+		preW = 1
+	}
+	if cloudSaved > 0 && cloudW == 0 && width >= 4 {
+		cloudW = 1
+	}
+	if preW+cloudW > width {
+		if preW > width {
+			preW = width
+			cloudW = 0
+		} else {
+			cloudW = width - preW
+		}
+	}
+	outW := width - preW - cloudW
+	return st.BarPrestrip.Render(strings.Repeat("█", preW)) +
+		st.BarCloud.Render(strings.Repeat("█", cloudW)) +
+		st.BarOutput.Render(strings.Repeat("░", outW))
+}
+
+func RenderRatioBar(val, maxVal float64, width int, filled, empty lipgloss.Style) string {
+	if width <= 0 {
+		return ""
+	}
+	if maxVal <= 0 || val <= 0 {
+		return empty.Render(strings.Repeat("░", width))
+	}
+	ratio := val / maxVal
+	if ratio > 1.0 {
+		ratio = 1.0
+	}
+	n := int(math.Round(ratio * float64(width)))
+	if n == 0 && val > 0 {
+		n = 1
+	}
+	if n > width {
+		n = width
+	}
+	return filled.Render(strings.Repeat("█", n)) + empty.Render(strings.Repeat("░", width-n))
+}
+
+var sparkBlocks = []rune("▁▂▃▄▅▆▇█")
+
+func RenderSparkline(vals []float64, width int, st lipgloss.Style) string {
+	if width <= 0 {
+		return ""
+	}
+	if len(vals) == 0 {
+		return st.Render(strings.Repeat("─", width))
+	}
+	series := vals
+	if len(series) > width {
+		series = series[len(series)-width:]
+	}
+	minV, maxV := series[0], series[0]
+	for _, v := range series {
+		if v < minV {
+			minV = v
+		}
+		if v > maxV {
+			maxV = v
+		}
+	}
+	var b strings.Builder
+	for _, v := range series {
+		if maxV <= minV {
+			if maxV <= 0 {
+				b.WriteRune(sparkBlocks[0])
+			} else {
+				b.WriteRune(sparkBlocks[3])
+			}
+			continue
+		}
+		norm := (v - minV) / (maxV - minV)
+		idx := int(math.Round(norm * float64(len(sparkBlocks)-1)))
+		if idx < 0 {
+			idx = 0
+		}
+		if idx >= len(sparkBlocks) {
+			idx = len(sparkBlocks) - 1
+		}
+		b.WriteRune(sparkBlocks[idx])
+	}
+	if len(series) < width {
+		b.WriteString(strings.Repeat(" ", width-len(series)))
+	}
+	return st.Render(b.String())
+}
+
+func RenderScrollbar(total, page, scroll int, st Styles) []string {
+	if page <= 0 {
+		return nil
+	}
+	cols := make([]string, page)
+	if total <= page {
+		for i := range cols {
+			cols[i] = " "
+		}
+		return cols
+	}
+	thumbH := maxInt(1, (page*page)/total)
+	if thumbH > page {
+		thumbH = page
+	}
+	maxScroll := maxInt(1, total-page)
+	thumbTop := (scroll * (page - thumbH)) / maxScroll
+	if thumbTop < 0 {
+		thumbTop = 0
+	}
+	if thumbTop+thumbH > page {
+		thumbTop = page - thumbH
+	}
+	thumb := st.ScrollThumb.Render("┃")
+	track := st.ScrollTrack.Render("│")
+	for i := 0; i < page; i++ {
+		if i >= thumbTop && i < thumbTop+thumbH {
+			cols[i] = thumb
+		} else {
+			cols[i] = track
+		}
+	}
+	return cols
+}
+
+// RenderTitledBox renders a rounded-border panel with embedded titleLeft/titleRight
+// on the top border line and exact dimensions outerW x outerH.
+func RenderTitledBox(titleLeft, titleRight string, lines []string, outerW, outerH int, active bool, st Styles) string {
+	if outerW < 6 {
+		outerW = 6
+	}
+	if outerH < 2 {
+		outerH = 2
+	}
+	borderStyle := st.PanelBorder
+	if active {
+		borderStyle = st.PanelBorderActive
+	}
+	innerBoxW := outerW - 2 // between ╭ and ╮
+	contentW := maxInt(1, outerW-4)
+	contentH := outerH - 2
+
+	// Top border: ╭─ <left> ─── <right> ─╮
+	var topLine string
+	leftPart := ""
+	if titleLeft != "" {
+		leftPart = " " + titleLeft + " "
+	}
+	rightPart := ""
+	if titleRight != "" {
+		rightPart = " " + titleRight + " "
+	}
+	maxTextW := maxInt(2, innerBoxW-2)
+	lw := lipgloss.Width(leftPart)
+	rw := lipgloss.Width(rightPart)
+	if lw+rw+1 > maxTextW {
+		// Shrink rightPart first, then leftPart
+		availRight := maxInt(0, maxTextW-lw-1)
+		if availRight < 4 {
+			rightPart = ""
+			rw = 0
+		} else {
+			rightPart = ansi.Truncate(rightPart, availRight, "…")
+			rw = lipgloss.Width(rightPart)
+		}
+		if lw+rw > maxTextW {
+			leftPart = ansi.Truncate(leftPart, maxInt(1, maxTextW-rw), "…")
+			lw = lipgloss.Width(leftPart)
+		}
+	}
+	fillDash := innerBoxW - 1 - lw - rw
+	if rightPart != "" {
+		fillDash--
+	}
+	if fillDash < 0 {
+		fillDash = 0
+	}
+	var topB strings.Builder
+	topB.WriteString(borderStyle.Render("╭─"))
+	if leftPart != "" {
+		topB.WriteString(leftPart)
+	}
+	if fillDash > 0 {
+		topB.WriteString(borderStyle.Render(strings.Repeat("─", fillDash)))
+	}
+	if rightPart != "" {
+		topB.WriteString(rightPart)
+		topB.WriteString(borderStyle.Render("─"))
+	}
+	// Ensure exact innerBoxW width before closing corner
+	curInnerW := lipgloss.Width(topB.String()) - 1 // minus leading ╭
+	if curInnerW < innerBoxW {
+		topB.WriteString(borderStyle.Render(strings.Repeat("─", innerBoxW-curInnerW)))
+	}
+	topB.WriteString(borderStyle.Render("╮"))
+	topLine = ansi.Truncate(topB.String(), outerW, "")
+
+	rows := make([]string, 0, outerH)
+	rows = append(rows, topLine)
+	leftV := borderStyle.Render("│")
+	rightV := borderStyle.Render("│")
+	for i := 0; i < contentH; i++ {
+		var line string
+		if i < len(lines) {
+			line = lines[i]
+		}
+		rows = append(rows, leftV+" "+PadOrTruncateANSI(line, contentW)+" "+rightV)
+	}
+	botLine := borderStyle.Render("╰" + strings.Repeat("─", innerBoxW) + "╯")
+	rows = append(rows, botLine)
+	return strings.Join(rows, "\n")
 }

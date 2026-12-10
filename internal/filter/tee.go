@@ -14,6 +14,9 @@ var teeSeq atomic.Uint64
 
 // BuildTeeSlug builds a short, filesystem-safe slug from command arguments (up to first 2 tokens).
 func BuildTeeSlug(cmdArgs []string) string {
+	if len(cmdArgs) == 1 && strings.ContainsAny(cmdArgs[0], " \t") {
+		cmdArgs = strings.Fields(cmdArgs[0])
+	}
 	var parts []string
 	for i, arg := range cmdArgs {
 		if i >= 2 {
@@ -84,7 +87,7 @@ func SaveTeeRawLog(slug string, origRawBytes []byte) string {
 	payload := []byte(cleaned)
 
 	for _, cand := range CandidateTeeDirs() {
-		if !EnsurePrivateDir(cand.Dir, !cand.IsTmp) {
+		if !EnsurePrivateDir(cand.Dir, cand.IsTmp) {
 			continue
 		}
 		target := filepath.Join(cand.Dir, filename)

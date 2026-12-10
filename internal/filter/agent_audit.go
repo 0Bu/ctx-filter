@@ -11,43 +11,15 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"ctx-filter/internal/data"
 )
 
 // AgentUsagePattern counts occurrences of a sanitized pattern category.
-type AgentUsagePattern struct {
-	Pattern string `json:"pattern"`
-	Count   int    `json:"count"`
-}
+type AgentUsagePattern = data.AgentUsagePattern
 
 // AgentUsageAudit summarizes 24h agent compliance with AGENTS.md filter rules.
-type AgentUsageAudit struct {
-	Readable               bool                `json:"readable"`
-	UnreadablePath         string              `json:"unreadable_path,omitempty"`
-	WindowHours            int                 `json:"window_hours"`
-	SessionsScanned        int                 `json:"sessions_scanned"`
-	SessionsUsingFilter    int                 `json:"sessions_using_filter"`
-	TotalRunCommands       int                 `json:"total_run_commands"`
-	FilterInvocations      int                 `json:"filter_invocations"`
-	FilterByMode           map[string]int      `json:"filter_by_mode"`
-	FlexInvocations        int                 `json:"flex_invocations"`
-	LegacyNameCalls        int                 `json:"legacy_name_calls"`
-	LegacyPatterns         []AgentUsagePattern `json:"legacy_patterns"`
-	RedundantBackendFlags  int                 `json:"redundant_backend_flags"`
-	UnwrappedHeavyCommands int                 `json:"unwrapped_heavy_commands"`
-	UnwrappedHeavyPatterns []AgentUsagePattern `json:"unwrapped_heavy_patterns"`
-	HookGuardViolations    int                 `json:"hook_guard_violations"`
-	TotalReadFileCalls     int                 `json:"total_read_file_calls"`
-	LargeReadFileCalls     int                 `json:"large_read_file_calls"`
-	LargeReadCategories    []AgentUsagePattern `json:"large_read_categories"`
-	TeeEmitted             int                 `json:"tee_emitted"`
-	TeeOpenedByAgent       int                 `json:"tee_opened_by_agent"`
-	TeeIgnoredReruns       int                 `json:"tee_ignored_reruns"`
-	SubagentInvocations    int                 `json:"subagent_invocations"`
-	ResearchNonFlashSub    int                 `json:"research_non_flash_subagents"`
-	FilterFailureEvents    int                 `json:"filter_failure_events"`
-	RepairLockCalls        int                 `json:"repair_lock_calls"`
-	CoachingSignals        []string            `json:"coaching_signals"`
-}
+type AgentUsageAudit = data.AgentUsageAudit
 
 var (
 	reShowingLines = regexp.MustCompile(`Showing lines (\d+)-(\d+) of (\d+)`)
@@ -595,7 +567,8 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 					strings.Contains(rec.Content, "[ai-filter: FILTER_FAILED") ||
 					strings.Contains(rec.Content, "[ai-filter] FILTER NICHT VERFÜGBAR") ||
 					strings.Contains(rec.Content, "[agy-filter] FILTER NICHT VERFÜGBAR") ||
-					strings.Contains(rec.Content, "Terminal-stdin (PTY) ohne Datei") {
+					strings.Contains(rec.Content, "Terminal-stdin (PTY) ohne Datei") ||
+					strings.Contains(rec.Content, "stdin ist ein Terminal (PTY)") {
 					out.FilterFailureEvents++
 				}
 			}

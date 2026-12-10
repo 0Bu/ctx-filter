@@ -1694,6 +1694,25 @@ func TestCmdSlugAndStatsAudit(t *testing.T) {
 		t.Fatalf("expected tee file %q in report, got %+v", teePath, rep.TeeFiles)
 	}
 
+	// Verify BuildStatsSnapshot populates CacheHit, Last7d, and CallEntry CmdSlug/token breakdown
+	snap := BuildStatsSnapshot(context.Background(), false, true, 50)
+	if snap.LocalBreakdown.CacheHit != 1 || snap.Last7d.All.Calls != 8 {
+		t.Fatalf("expected CacheHit=1 and Last7d.Calls=8, got lb=%+v last7d=%+v", snap.LocalBreakdown, snap.Last7d.All)
+	}
+	foundSlug := false
+	foundTokens := false
+	for _, ce := range snap.Recent {
+		if ce.CmdSlug == "idf-docker_sh" {
+			foundSlug = true
+			if ce.PromptTokens > 0 && ce.CompletionTokens > 0 {
+				foundTokens = true
+			}
+		}
+	}
+	if !foundSlug || !foundTokens {
+		t.Fatalf("expected CmdSlug and Prompt/Completion tokens in snapshot.Recent, got %+v", snap.Recent)
+	}
+
 	// 3. Text output and invalid --days handling
 	out.Reset()
 	errBuf.Reset()
@@ -1984,5 +2003,123 @@ func TestAgentUsageAudit(t *testing.T) {
 	}
 	if len(au.CoachingSignals) < 4 {
 		t.Fatalf("expected multiple coaching signals, got %+v", au.CoachingSignals)
+	}
+}
+
+func TestAuditFixesRegressionSuite(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+
+	// 1. BuildTeeSlug with single-arg shell string containing '/'
+	if got := BuildTeeSlug([]string{"go test ./internal/ui"}); got != "go_test" {
+		t.Fatalf("expected BuildTeeSlug single-arg shell string -> go_test, got %q", got)
+	}
+	if got := BuildTeeSlug([]string{"sh", "-c", "echo hi"}); got != "sh_-c" {
+		t.Fatalf("expected BuildTeeSlug multi-arg -> sh_-c, got %q", got)
+	}
+
+	// 2. parseTUIConfig rejects unknown flags
+	if _, _, err := parseTUIConfig([]string{"--intervall", "5s"}); err == nil {
+		t.Fatal("expected parseTUIConfig to reject unknown flag --intervall")
+	}
+	if _, _, err := parseTUIConfig([]string{"--bogus"}); err == nil {
+		t.Fatal("expected parseTUIConfig to reject unknown flag --bogus")
+	}
+
+	// 3. stats --help & stats --reset=local
+	var out, errBuf bytes.Buffer
+	if code := RunCLI([]string{"ctx", "stats", "--help"}, strings.NewReader(""), false, &out, false, &errBuf, nil); code != 0 || !strings.Contains(out.String(), "Usage:") {
+		t.Fatalf("expected stats --help exit 0 with Usage, got code=%d out=%q", code, out.String())
+	}
+	RecordLocalStats("map", 4000, 400, 0.01, "map (0-API)", "/tmp/ws", &errBuf)
+	out.Reset()
+	errBuf.Reset()
+	if code := RunCLI([]string{"ctx", "stats", "--reset=local"}, strings.NewReader(""), false, &out, false, &errBuf, nil); code != 0 || !strings.Contains(out.String(), "Lokal-Statistik zurückgesetzt") {
+		t.Fatalf("expected stats --reset=local to reset local stats, got code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+
+	// 4. map --help, --max-lines=N, trailing --max-lines error; read --query=foo & trailing -q error
+	out.Reset()
+	if code := RunCLI([]string{"ctx", "map", "--help"}, strings.NewReader(""), false, &out, false, &errBuf, nil); code != 0 || !strings.Contains(out.String(), "Usage:") {
+		t.Fatalf("expected map --help exit 0, got code=%d", code)
+	}
+	td := t.TempDir()
+	sampleGo := filepath.Join(td, "sample.go")
+	if err := os.WriteFile(sampleGo, []byte("package p\nfunc Hello() {}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	out.Reset()
+	if code := RunCLI([]string{"ctx", "map", "--max-lines=50", td}, strings.NewReader(""), false, &out, false, &errBuf, nil); code != 0 || !strings.Contains(out.String(), "func Hello") {
+		t.Fatalf("expected map --max-lines=50 to succeed, got code=%d out=%q err=%q", code, out.String(), errBuf.String())
+	}
+	if code := RunCLI([]string{"ctx", "map", "--max-lines"}, strings.NewReader(""), false, &out, false, &errBuf, nil); code == 0 {
+		t.Fatal("expected error for trailing --max-lines without value")
+	}
+	if _, q, _, err := BuildReadPayload([]string{"--query=was macht Hello?", sampleGo}, MaxInputBytes); err != nil || q != "was macht Hello?" {
+		t.Fatalf("expected BuildReadPayload --query=..., got q=%q err=%v", q, err)
+	}
+	if _, _, _, err := BuildReadPayload([]string{sampleGo, "-q"}, MaxInputBytes); err == nil {
+		t.Fatal("expected BuildReadPayload to fail on trailing -q without value")
+	}
+
+	// 5. RenderStats shows cache-hit separately and colors negative Net5x red
+	cacheTier := "cache-hit"
+	negEntry := RawEntry{
+		TS: time.Now().Format(time.RFC3339), Date: time.Now().Format("2006-01-02"),
+		CWD: "/tmp/ws", Mode: "run", Backend: "gpt-6-luna", ElapsedS: 1.0,
+		RawTokens: 100, FilteredTokens: 200, CostUSD: 1.0,
+	}
+	cacheEntry := RawEntry{
+		TS: time.Now().Format(time.RFC3339), Date: time.Now().Format("2006-01-02"),
+		CWD: "/tmp/ws", Mode: "run", Backend: "ctx (local-cache)", Tier: &cacheTier,
+		ElapsedS: 0.01, RawTokens: 2000, FilteredTokens: 200, IsLocal: true,
+	}
+	if !appendPrimaryStats("openai", negEntry) || !appendPrimaryStats("local", cacheEntry) {
+		t.Fatal("failed to seed primary stats")
+	}
+	rendered := RenderStats(true, &data.Balance{OK: true, Currency: "CNY", Total: strPtr("50.00")}, true)
+	if !strings.Contains(rendered, "cache-hit: 1") {
+		t.Fatalf("expected cache-hit: 1 in RenderStats, got:\n%s", rendered)
+	}
+	if strings.Contains(rendered, "$50.00 CNY") || !strings.Contains(rendered, "50.00 CNY") {
+		t.Fatalf("expected non-USD balance without $, got:\n%s", rendered)
+	}
+	if !strings.Contains(rendered, "\033[1;31m") && !strings.Contains(rendered, "\033[31m") {
+		t.Fatalf("expected red ANSI color for negative Net5x in RenderStats")
+	}
+
+	// 6. FetchDeepSeekBalanceDetailed prefers USD entry
+	prevTransport := httpTransport
+	httpTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		return makeJSONResponse(200, `{"balance_infos":[{"currency":"CNY","total_balance":"100.00"},{"currency":"USD","total_balance":"12.34","topped_up_balance":"12.34","granted_balance":"0.00"}]}`), nil
+	})
+	t.Cleanup(func() { httpTransport = prevTransport })
+	t.Setenv("DEEPSEEK_API_KEY", "ds-test-key")
+	bal := FetchDeepSeekBalanceDetailed(context.Background(), 2*time.Second)
+	if !bal.OK || bal.Currency != "USD" || bal.Total == nil || *bal.Total != "12.34" {
+		t.Fatalf("expected FetchDeepSeekBalanceDetailed to prefer USD entry, got %+v", bal)
+	}
+
+	// 7. BuildAgentUsageAudit counts PTY stdin failure event
+	tRoot := TranscriptsDir()
+	convDir := filepath.Join(tRoot, "conv-pty-test", ".system_generated", "logs")
+	if err := os.MkdirAll(convDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ptyLine := `{"type":"GENERIC","content":"[ctx] Keine Log-Datei angegeben und stdin ist ein Terminal (PTY)."}`
+	if err := os.WriteFile(filepath.Join(convDir, "transcript.jsonl"), []byte(ptyLine+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	au2 := BuildAgentUsageAudit(24)
+	if au2.FilterFailureEvents != 1 {
+		t.Fatalf("expected FilterFailureEvents=1 for PTY stdin message, got %d", au2.FilterFailureEvents)
+	}
+
+	// 8. RedactSecrets handles base64 Bearer tokens & BackendHTTPError.Error() redacts leaked secrets
+	if red := RedactSecrets("Authorization: Bearer AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/=="); strings.Contains(red, "AbCdEf") {
+		t.Fatalf("expected base64 Bearer token redacted, got %q", red)
+	}
+	httpErr := &BackendHTTPError{StatusCode: 401, ErrBody: "bad token Bearer AbCdEfGhIjKlMnOpQrStUvWxYz0123456789+/== at https://user:secretpass@api.test"}
+	if msg := httpErr.Error(); strings.Contains(msg, "AbCdEf") || strings.Contains(msg, "secretpass") {
+		t.Fatalf("expected BackendHTTPError.Error() to redact secrets, got %q", msg)
 	}
 }

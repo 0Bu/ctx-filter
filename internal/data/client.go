@@ -16,6 +16,7 @@ const DefaultCtxBin = "~/.local/bin/ctx"
 // Client abstracts CLI queries and safe maintenance operations for ctx-filter.
 type Client interface {
 	FetchStats(ctx context.Context, includePassDirect bool, limit int) (Snapshot, error)
+	FetchAudit(ctx context.Context, days int) (AuditReport, error)
 	FetchBalance(ctx context.Context) (Balance, error)
 	FetchRepairLock(ctx context.Context) (RepairLockStatus, error)
 	DrainSpool(ctx context.Context) (DrainResult, error)
@@ -50,6 +51,17 @@ func (c *ExecClient) FetchStats(ctx context.Context, includePassDirect bool, lim
 		return Snapshot{}, err
 	}
 	return snap, nil
+}
+
+func (c *ExecClient) FetchAudit(ctx context.Context, days int) (AuditReport, error) {
+	if days <= 0 {
+		days = 7
+	}
+	var rep AuditReport
+	if err := c.runJSON(ctx, 8*time.Second, c.CtxBin, []string{"stats", "--audit", "--days", strconv.Itoa(days), "--json"}, &rep); err != nil {
+		return AuditReport{}, err
+	}
+	return rep, nil
 }
 
 func (c *ExecClient) FetchBalance(ctx context.Context) (Balance, error) {

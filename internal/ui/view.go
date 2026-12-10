@@ -2,6 +2,7 @@ package ui
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,6 +33,8 @@ func (m Model) View() string {
 	switch m.activeTab {
 	case TabCalls:
 		body = m.renderCallsTab()
+	case TabAudit:
+		body = m.renderAuditTab()
 	case TabWorkspaces:
 		body = m.renderWorkspacesTab()
 	default:
@@ -43,12 +46,15 @@ func (m Model) View() string {
 }
 
 func (m Model) renderHeader() string {
-	innerW := maxInt(20, m.width-4)
+	w := maxInt(60, m.width)
+	innerW := maxInt(20, w-2)
 
-	// Row 1: Title + Live + Default + Tariff + Balance + Timestamp
+	// Row 1: Title + Live/Pause + Tariff/Backend + Balance + Quiet-Normal Status + Timestamp
 	var liveBadge string
 	if m.snapErr != "" {
 		liveBadge = m.styles.BadgeErr.Render("● FEHLER")
+	} else if m.paused {
+		liveBadge = m.styles.BadgePause.Render("❚❚ PAUSE")
 	} else if !m.hasSnap {
 		liveBadge = m.styles.BadgeMuted.Render("● LÄDT")
 	} else {
@@ -59,167 +65,180 @@ func (m Model) renderHeader() string {
 	if defBackend == "" {
 		defBackend = "openai"
 	}
-	defLabel := "Def: " + defBackend
-	if defBackend == "openai" && strings.HasPrefix(m.snap.Badges.OpenAI, "FLEX") {
-		defLabel = "Def: openai-flex"
-	}
-	if innerW < 88 {
-		defLabel = defBackend
-		if defBackend == "openai" && strings.HasPrefix(m.snap.Badges.OpenAI, "FLEX") {
-			defLabel = "oa-flex"
+	oaLabel := "openai"
+	if m.snap.Badges.OpenAI != "" {
+		if defBackend == "openai" {
+			oaLabel = "openai·" + m.snap.Badges.OpenAI
+		} else {
+			oaLabel = "OA·" + m.snap.Badges.OpenAI
 		}
 	}
-	defBadge := m.styles.BadgeAccent.Render(defLabel)
+	if w < 96 && defBackend == "openai" && strings.HasPrefix(m.snap.Badges.OpenAI, "FLEX") {
+		oaLabel = "oa·flex"
+	} else if w < 96 && defBackend == "openai" {
+		oaLabel = "oa·" + m.snap.Badges.OpenAI
+	}
+	defPill := m.styles.Cyan.Render(oaLabel)
+	if defBackend == "openai" {
+		defPill = m.styles.BadgeAccent.Render(oaLabel)
+	}
 
-	var dsTariff string
+	var dsPill string
 	if m.snap.Badges.DeepSeekPeak {
-		dsTariff = m.styles.BadgeWarn.Render("DS: PEAK")
+		dsPill = m.styles.BadgeWarn.Render("DS PEAK")
 	} else {
-		lbl := m.snap.Badges.DeepSeekLabel
-		if lbl == "" {
-			lbl = "OFF-PEAK (50%)"
+		lbl := "DS OFF-PEAK"
+		if w >= 120 && m.snap.Badges.DeepSeekLabel != "" {
+			lbl = "DS " + m.snap.Badges.DeepSeekLabel
 		}
-		if innerW < 88 {
-			lbl = "OFF-PEAK"
+		if defBackend == "deepseek" {
+			dsPill = m.styles.BadgeOK.Render(lbl)
+		} else {
+			dsPill = m.styles.Success.Render(lbl)
 		}
-		dsTariff = m.styles.BadgeOK.Render("DS: " + lbl)
 	}
 
-	balBadge := m.renderBalanceBadge()
+	balPill := m.renderBalanceBadge()
+	healthPills := m.renderQuietHealthBadges(w >= 100)
+
 	standStr := "—"
 	if !m.lastUpdated.IsZero() {
 		standStr = m.lastUpdated.Format("15:04:05")
 	} else if m.snap.GeneratedLocal != "" {
 		standStr = m.snap.GeneratedLocal
 	}
-	if innerW >= 88 {
-		standStr = "Stand: " + standStr
+	if w >= 96 {
+		standStr = "Stand " + standStr
 	}
 
-	left1 := strings.Join([]string{
-		m.styles.Title.Render("ctx-filter"),
+	leftParts := []string{
+		" " + m.styles.Title.Render("ctx-filter"),
 		liveBadge,
-		defBadge,
-		dsTariff,
-		balBadge,
-	}, " ")
-	right1 := m.styles.Muted.Render(standStr)
-	row1 := joinLeftRight(left1, right1, innerW)
+		defPill,
+		dsPill,
+		balPill,
+	}
+	if healthPills != "" {
+		leftParts = append(leftParts, healthPills)
+	}
+	left1 := strings.Join(leftParts, " ")
+	right1 := m.styles.Muted.Render(standStr) + " "
+	row1 := joinLeftRight(left1, right1, w)
 
-	// Row 2: Today KPIs + htop savings bar
+	// Row 2: Today KPIs + htop multi-segment pipeline bar (without duplicate "Heute:")
 	todayAll := m.snap.Today.All
 	todayDs := m.snap.Today.DeepSeek
 	todayOa := m.snap.Today.OpenAI
 	todayLoc := m.snap.Today.Local
 
-	barW := 12
-	if innerW < 88 {
-		barW = 6
-	} else if innerW >= 130 {
-		barW = 18
+	barW := 16
+	if w < 88 {
+		barW = 8
+	} else if w >= 130 {
+		barW = 24
 	}
-	bar := RenderSavingsBar(todayAll.PctDirect, barW, m.styles)
+	bar := RenderPipelineBar(todayAll.RawSum, todayAll.PrestripSum, todayAll.FilteredSum, barW, m.styles)
+	pctStyled := m.styleSavingsPct(todayAll.PctDirect, FormatPct(todayAll.PctDirect), true)
+
 	var row2Raw string
-	if innerW < 88 {
-		callsStr := fmt.Sprintf("Heu:%s(%dD/%dO/%dL)",
+	if w < 88 {
+		row2Raw = fmt.Sprintf(" Heu %s(%dD/%dO/%dL) %s %s(%s) %s N×5:%s",
 			m.styles.Bold.Render(FormatInt(int64(todayAll.Calls))),
 			todayDs.Calls, todayOa.Calls, todayLoc.Calls,
-		)
-		savedStr := fmt.Sprintf("%s(%s) %s",
-			m.styles.Success.Render(FormatSignedCompactTokens(todayAll.SavedDirect)),
-			FormatPct(todayAll.PctDirect),
 			bar,
+			pctStyled,
+			m.styles.Success.Render(FormatSignedCompactTokens(todayAll.SavedDirect)),
+			m.styles.Bold.Render(FormatUSDAdaptive(todayAll.CostSum)),
+			m.renderSignedUSDStyled(todayAll.Net5x),
 		)
-		costStr := m.styles.Bold.Render(FormatUSD(todayAll.CostSum))
-		netStr := "N×5:" + m.renderSignedUSDStyled(todayAll.Net5x)
-		row2Raw = strings.Join([]string{callsStr, savedStr, costStr, netStr}, "│")
 	} else {
-		callsStr := fmt.Sprintf("Heute: %s Calls (%dD/%dO/%dL)",
+		row2Raw = fmt.Sprintf(" Heute: %s Calls (%dD/%dO/%dL)  %s %s (%s)  %s  Net×5 %s",
 			m.styles.Bold.Render(FormatInt(int64(todayAll.Calls))),
 			todayDs.Calls, todayOa.Calls, todayLoc.Calls,
-		)
-		savedStr := fmt.Sprintf("Gespart: %s (%s) %s",
-			m.styles.Success.Render(FormatSignedCompactTokens(todayAll.SavedDirect)),
-			FormatPct(todayAll.PctDirect),
 			bar,
+			pctStyled,
+			m.styles.Success.Render(FormatSignedCompactTokens(todayAll.SavedDirect)),
+			m.styles.Bold.Render(FormatUSDAdaptive(todayAll.CostSum)),
+			m.renderSignedUSDStyled(todayAll.Net5x),
 		)
-		costStr := fmt.Sprintf("Heute: %s", m.styles.Bold.Render(FormatUSD(todayAll.CostSum)))
-		netStr := fmt.Sprintf("Netto×5: %s", m.renderSignedUSDStyled(todayAll.Net5x))
-		row2Raw = strings.Join([]string{callsStr, savedStr, costStr, netStr}, " │ ")
 	}
-	row2 := ansi.Truncate(row2Raw, innerW, "…")
+	row2 := PadOrTruncateANSI(row2Raw, innerW+2)
+	row3 := m.styles.HeaderRule.Render(strings.Repeat("─", w))
 
-	// Row 3: Health badges (Spool, Cooldown, Repair-Lock)
-	spoolBadge := m.styles.BadgeOK.Render("Spool: 0")
-	if m.snap.Spool.Pending > 0 {
-		spoolBadge = m.styles.BadgeWarn.Render(fmt.Sprintf("Spool: %d offen", m.snap.Spool.Pending))
-	}
-
-	cdBadge := m.renderCooldownSummaryBadge()
-	lockBadge := m.renderRepairLockBadge()
-
-	row3 := ansi.Truncate(
-		strings.Join([]string{spoolBadge, cdBadge, lockBadge}, "  "),
-		innerW,
-		"…",
-	)
-
-	content := lipgloss.JoinVertical(lipgloss.Left, row1, row2, row3)
-	return m.styles.HeaderBox.Width(m.width - 2).Render(content)
+	return lipgloss.JoinVertical(lipgloss.Left, row1, row2, row3)
 }
 
 func (m Model) renderBalanceBadge() string {
+	if m.cfg.NoBalance {
+		return m.styles.Muted.Render("Bal —")
+	}
 	if m.balanceInFlight && m.balance == nil {
-		return m.styles.BadgeMuted.Render("Bal: Lädt…")
+		return m.styles.Muted.Render("Bal …")
 	}
 	if m.balance == nil {
-		return m.styles.BadgeMuted.Render("Bal: —")
+		return m.styles.Muted.Render("Bal —")
 	}
 	if m.balance.OK && m.balance.Total != nil {
-		suffix := ""
-		if m.balance.Error != nil && *m.balance.Error != "" {
-			suffix = " !"
+		val, err := strconv.ParseFloat(strings.TrimSpace(*m.balance.Total), 64)
+		prefix := "$"
+		if m.balance.Currency != "" && !strings.EqualFold(m.balance.Currency, "USD") {
+			prefix = ""
 		}
-		return m.styles.BadgeAccent.Render(fmt.Sprintf("Bal: $%s%s", *m.balance.Total, suffix))
+		txt := fmt.Sprintf("Bal %s%s", prefix, *m.balance.Total)
+		if prefix == "" {
+			txt += " " + m.balance.Currency
+		}
+		if m.balance.Error != nil && *m.balance.Error != "" {
+			txt += "!"
+		}
+		if err == nil && val < 1.0 {
+			return m.styles.BadgeWarn.Render(txt)
+		}
+		return m.styles.BadgeAccent.Render(txt)
 	}
-	return m.styles.BadgeWarn.Render("Bal: Fehler")
+	return m.styles.BadgeWarn.Render("Bal Err")
 }
 
-func (m Model) renderCooldownSummaryBadge() string {
-	var parts []string
+func (m Model) renderQuietHealthBadges(verbose bool) string {
+	var alerts []string
+	if m.snap.Spool.Pending > 0 {
+		alerts = append(alerts, m.styles.BadgeWarn.Render(fmt.Sprintf("Spool %d", m.snap.Spool.Pending)))
+	}
+	var cdParts []string
 	if m.snap.Providers.DeepSeek.Cooldown != nil {
-		parts = append(parts, "DS "+m.snap.Providers.DeepSeek.Cooldown.RemainingLabel)
+		cdParts = append(cdParts, "DS "+m.snap.Providers.DeepSeek.Cooldown.RemainingLabel)
 	}
 	if m.snap.Providers.OpenAI.Cooldown != nil {
-		parts = append(parts, "OA "+m.snap.Providers.OpenAI.Cooldown.RemainingLabel)
+		cdParts = append(cdParts, "OA "+m.snap.Providers.OpenAI.Cooldown.RemainingLabel)
 	}
-	if len(parts) == 0 {
-		return m.styles.BadgeOK.Render("Cooldown: keiner")
+	if len(cdParts) > 0 {
+		alerts = append(alerts, m.styles.BadgeWarn.Render("CD "+strings.Join(cdParts, ",")))
 	}
-	return m.styles.BadgeWarn.Render("Cooldown: " + strings.Join(parts, ", "))
-}
-
-func (m Model) renderRepairLockBadge() string {
 	if m.lockErr != "" && !m.hasLock {
-		return m.styles.BadgeErr.Render("Repair-Lock: Fehler")
+		alerts = append(alerts, m.styles.BadgeErr.Render("Lock Err"))
+	} else if m.hasLock {
+		if m.lockStatus.ActiveLock != nil {
+			alerts = append(alerts, m.styles.BadgeWarn.Render("Lock:"+Truncate(m.lockStatus.ActiveLock.Owner, 10)))
+		} else if m.lockStatus.UnfixableCacheActive {
+			alerts = append(alerts, m.styles.BadgeErr.Render("Lock-Cache!"))
+		}
+	}
+	if len(alerts) > 0 {
+		return strings.Join(alerts, " ")
 	}
 	if !m.hasLock {
-		return m.styles.BadgeMuted.Render("Repair-Lock: …")
+		return ""
 	}
-	if m.lockStatus.ActiveLock != nil {
-		owner := Truncate(m.lockStatus.ActiveLock.Owner, 18)
-		return m.styles.BadgeWarn.Render("Repair-Lock: aktiv (" + owner + ")")
+	if verbose {
+		return m.styles.Success.Render("✓ OK")
 	}
-	if m.lockStatus.UnfixableCacheActive {
-		return m.styles.BadgeErr.Render("Repair-Lock: unfixable-Cache")
-	}
-	return m.styles.BadgeOK.Render("Repair-Lock: frei")
+	return m.styles.Success.Render("✓")
 }
 
 type tabBarInfo struct {
 	left        string
 	right       string
-	tabs        [3]struct{ tab Tab; startX, endX int }
+	tabs        [4]struct{ tab Tab; startX, endX int }
 	mouseStartX int
 	mouseEndX   int
 	passStartX  int
@@ -227,18 +246,57 @@ type tabBarInfo struct {
 }
 
 func (m Model) tabBarLayout() tabBarInfo {
-	tabLabels := []struct {
+	callsN := len(m.filteredCalls())
+	wsN := len(m.snap.Workspaces)
+	var tabLabels [4]struct {
 		tab   Tab
 		label string
-	}{
-		{TabOverview, "1 Übersicht"},
-		{TabCalls, fmt.Sprintf("2 Aufrufe (%d)", len(m.filteredCalls()))},
-		{TabWorkspaces, fmt.Sprintf("3 Workspaces & Health (%d)", len(m.snap.Workspaces))},
+	}
+	if m.width < 74 {
+		tabLabels = [4]struct {
+			tab   Tab
+			label string
+		}{
+			{TabOverview, "1 Üb"},
+			{TabCalls, "2 Cal"},
+			{TabAudit, "3 Aud"},
+			{TabWorkspaces, "4 WS"},
+		}
+	} else if m.width < 88 {
+		tabLabels = [4]struct {
+			tab   Tab
+			label string
+		}{
+			{TabOverview, "1 Über"},
+			{TabCalls, fmt.Sprintf("2 Calls(%d)", callsN)},
+			{TabAudit, fmt.Sprintf("3 Aud(%dd)", m.auditDays)},
+			{TabWorkspaces, fmt.Sprintf("4 WS(%d)", wsN)},
+		}
+	} else if m.width < 115 {
+		tabLabels = [4]struct {
+			tab   Tab
+			label string
+		}{
+			{TabOverview, "1 Übersicht"},
+			{TabCalls, fmt.Sprintf("2 Aufrufe(%d)", callsN)},
+			{TabAudit, fmt.Sprintf("3 Audit(%dd)", m.auditDays)},
+			{TabWorkspaces, fmt.Sprintf("4 WS(%d)", wsN)},
+		}
+	} else {
+		tabLabels = [4]struct {
+			tab   Tab
+			label string
+		}{
+			{TabOverview, "1 Übersicht"},
+			{TabCalls, fmt.Sprintf("2 Aufrufe (%d)", callsN)},
+			{TabAudit, fmt.Sprintf("3 Audit (%dd)", m.auditDays)},
+			{TabWorkspaces, fmt.Sprintf("4 Workspaces (%d)", wsN)},
+		}
 	}
 
 	var info tabBarInfo
 	var rendered []string
-	curX := 0
+	curX := 1 // leading space
 	for i, t := range tabLabels {
 		var pill string
 		if m.activeTab == t.tab {
@@ -255,20 +313,32 @@ func (m Model) tabBarLayout() tabBarInfo {
 		curX += w + 1
 		rendered = append(rendered, pill)
 	}
-	info.left = strings.Join(rendered, " ")
+	info.left = " " + strings.Join(rendered, " ")
 
 	var mousePill, passPill, rightSep string
-	if m.width < 108 {
+	if m.width < 74 {
 		rightSep = " "
 		if m.mouseEnabled {
-			mousePill = m.styles.Accent.Render("[m] M:an")
+			mousePill = m.styles.Accent.Render("[m]M")
 		} else {
-			mousePill = m.styles.Warning.Render("[m] M:aus")
+			mousePill = m.styles.Warning.Render("[m]M")
 		}
 		if m.showPassDirect {
-			passPill = m.styles.Accent.Render("[p] PD:an")
+			passPill = m.styles.Accent.Render("[p]P")
 		} else {
-			passPill = m.styles.Muted.Render("[p] PD:aus")
+			passPill = m.styles.Muted.Render("[p]P")
+		}
+	} else if m.width < 108 {
+		rightSep = " "
+		if m.mouseEnabled {
+			mousePill = m.styles.Accent.Render("[m]M:an")
+		} else {
+			mousePill = m.styles.Warning.Render("[m]M:aus")
+		}
+		if m.showPassDirect {
+			passPill = m.styles.Accent.Render("[p]PD:an")
+		} else {
+			passPill = m.styles.Muted.Render("[p]PD:aus")
 		}
 	} else {
 		rightSep = "  "
@@ -283,7 +353,7 @@ func (m Model) tabBarLayout() tabBarInfo {
 			passPill = m.styles.Muted.Render("[p] pass-direct: aus")
 		}
 	}
-	info.right = mousePill + rightSep + passPill
+	info.right = mousePill + rightSep + passPill + " "
 
 	lw := lipgloss.Width(info.left)
 	rw := lipgloss.Width(info.right)
@@ -303,622 +373,55 @@ func (m Model) renderTabs() string {
 	return joinLeftRight(lay.left, lay.right, m.width)
 }
 
-func (m Model) renderOverviewTab() string {
-	bodyH := m.bodyHeight()
-	innerW := maxInt(20, m.width-4)
-
-	// 1. Combined Backend Comparison (Total + Today)
-	var compLines []string
-	if innerW >= 110 {
-		compLines = append(compLines, m.styles.TableHeader.Render(
-			fmt.Sprintf("%s │ %s │ %s │ %s │ %s │ %s │ %s │ %s",
-				PadRight("Backend", 21),
-				PadLeft("Calls (Heu)", 13),
-				PadLeft("Roh → Filter", 19),
-				PadLeft("Gespart", 18),
-				PadLeft("Ø Zeit", 7),
-				PadLeft("Heute $", 8),
-				PadLeft("Gesamt $", 8),
-				PadLeft("Netto ×5", 10),
-			),
-		))
-	} else {
-		compLines = append(compLines, m.styles.TableHeader.Render(
-			fmt.Sprintf("%s │ %s │ %s │ %s │ %s │ %s",
-				PadRight("Backend", 14),
-				PadLeft("Calls(H)", 11),
-				PadLeft("Gespart", 15),
-				PadLeft("Heute $", 8),
-				PadLeft("Ges. $", 8),
-				PadLeft("Net×5", 9),
-			),
-		))
-	}
-
-	rows := []struct {
-		label string
-		tot   data.Aggregate
-		tod   data.Aggregate
-		prov  string
-		bold  bool
-	}{
-		{"deepseek (flash)", m.snap.Totals.DeepSeek, m.snap.Today.DeepSeek, "deepseek", false},
-		{"openai (gpt-6-luna)", m.snap.Totals.OpenAI, m.snap.Today.OpenAI, "openai", false},
-		{"local (prestrip/map)", m.snap.Totals.Local, m.snap.Today.Local, "local", false},
-		{"GESAMT", m.snap.Totals.All, m.snap.Today.All, "all", true},
-	}
-
-	for _, r := range rows {
-		avg := r.tot.AvgElapsedS
-		callsCell := fmt.Sprintf("%d (%d)", r.tot.Calls, r.tod.Calls)
-		if innerW >= 110 {
-			rohFilt := fmt.Sprintf("%s→%s", FormatCompactTokens(r.tot.RawSum), FormatCompactTokens(r.tot.FilteredSum))
-			sav := fmt.Sprintf("%s (%s)", FormatSignedCompactTokens(r.tot.SavedDirect), FormatPct(r.tot.PctDirect))
-			lbl := PadRight(r.label, 21)
-			lblStyled := m.styleProvider(r.prov, lbl, r.bold)
-			savStyled := m.styleSigned(r.tot.SavedDirect, PadLeft(sav, 18), r.bold)
-			netStyled := m.styleSignedFloat(r.tot.Net5x, PadLeft(FormatSignedUSD(r.tot.Net5x), 10), r.bold)
-			line := fmt.Sprintf("%s │ %s │ %s │ %s │ %s │ %s │ %s │ %s",
-				lblStyled,
-				PadLeft(callsCell, 13),
-				PadLeft(rohFilt, 19),
-				savStyled,
-				PadLeft(FormatDuration(avg), 7),
-				PadLeft(FormatUSD(r.tod.CostSum), 8),
-				PadLeft(FormatUSD(r.tot.CostSum), 8),
-				netStyled,
-			)
-			compLines = append(compLines, ansi.Truncate(line, innerW, "…"))
-		} else {
-			sav := fmt.Sprintf("%s (%s)", FormatSignedCompactTokens(r.tot.SavedDirect), FormatPct(r.tot.PctDirect))
-			lbl := PadRight(r.label, 14)
-			lblStyled := m.styleProvider(r.prov, lbl, r.bold)
-			savStyled := m.styleSigned(r.tot.SavedDirect, PadLeft(sav, 15), r.bold)
-			netStyled := m.styleSignedFloat(r.tot.Net5x, PadLeft(FormatSignedUSD(r.tot.Net5x), 9), r.bold)
-			line := fmt.Sprintf("%s │ %s │ %s │ %s │ %s │ %s",
-				lblStyled,
-				PadLeft(callsCell, 11),
-				savStyled,
-				PadLeft(FormatUSD(r.tod.CostSum), 8),
-				PadLeft(FormatUSD(r.tot.CostSum), 8),
-				netStyled,
-			)
-			compLines = append(compLines, ansi.Truncate(line, innerW, "…"))
-		}
-	}
-
-	compTitle := m.styles.Accent.Render("1. Backend-Vergleich (Gesamt & Heute)")
-	compContent := lipgloss.JoinVertical(lipgloss.Left, append([]string{compTitle}, compLines...)...)
-	compPanel := m.styles.PanelBox.Width(m.width - 2).Render(compContent)
-	compH := lipgloss.Height(compPanel)
-
-	// 2. Compact Local / Prestrip & Modes strip (2 lines)
-	lb := m.snap.LocalBreakdown
-	locLine := ansi.Truncate(
-		fmt.Sprintf("  %s map:%d · pass-strip:%d · pass-direct:%d · Lokal:%s · Prestrip vor API:+%s (Heute:+%s)",
-			m.styles.Bold.Render("Lokal/Prestrip:"),
-			lb.Map, lb.PassStrip, lb.PassDirect,
-			FormatSignedCompactTokens(lb.LocalSavedTokens),
-			FormatCompactTokens(lb.PrestripTotalTokens),
-			FormatCompactTokens(lb.PrestripTodayTokens),
-		),
-		m.width, "…",
-	)
-	var modeParts []string
-	for i, ms := range m.snap.Modes {
-		if i >= 6 {
-			break
-		}
-		modeParts = append(modeParts, fmt.Sprintf("%s:%d", ms.Mode, ms.Total))
-	}
-	modeStr := "—"
-	if len(modeParts) > 0 {
-		modeStr = strings.Join(modeParts, " · ")
-	}
-	modeLine := ansi.Truncate(
-		fmt.Sprintf("  %s %s", m.styles.Bold.Render("Top-Modi:"), m.styles.Muted.Render(modeStr)),
-		m.width, "…",
-	)
-
-	// 3. Preview of latest filtered calls filling remaining height
-	remH := maxInt(4, bodyH-compH-2)
-	previewRows := maxInt(1, remH-4) // 2 borders + title + table header
-	calls := m.filteredCalls()
-	var prevLines []string
-	prevTitle := m.styles.Accent.Render(
-		fmt.Sprintf("2. Neueste Aufrufe (Vorschau · %d sichtbar, Tab [2] für alle)", minInt(previewRows, len(calls))),
-	)
-	if !m.showPassDirect && m.snap.RecentHiddenPassDirect > 0 {
-		prevTitle += m.styles.Muted.Render(fmt.Sprintf(" · %d pass-direct ausgeblendet", m.snap.RecentHiddenPassDirect))
-	}
-	prevLines = append(prevLines, ansi.Truncate(prevTitle, innerW, "…"))
-	prevLines = append(prevLines, m.renderCallsHeader(innerW))
-	if len(calls) == 0 {
-		prevLines = append(prevLines, m.styles.Muted.Render("  (keine gefilterten Aufrufe — [p] für pass-direct)"))
-		for len(prevLines) < remH-2 {
-			prevLines = append(prevLines, "")
-		}
-	} else {
-		limit := minInt(previewRows, len(calls))
-		for i := 0; i < limit; i++ {
-			prevLines = append(prevLines, m.renderCallRow(calls[i], innerW, false))
-		}
-		for len(prevLines) < remH-2 {
-			prevLines = append(prevLines, "")
-		}
-	}
-	prevPanel := m.styles.PanelBox.Width(m.width - 2).Render(strings.Join(prevLines, "\n"))
-
-	return lipgloss.JoinVertical(lipgloss.Left, compPanel, locLine, modeLine, prevPanel)
-}
-
-func (m Model) renderCallsTab() string {
-	innerW := maxInt(20, m.width-4)
-
-	// Top filter / search bar (1 line)
-	var filterBar string
-	if m.searching {
-		filterBar = m.styles.Accent.Render("Suche: ") + m.searchInput.View() +
-			m.styles.Muted.Render("  [Enter] übernehmen · [Esc] leeren")
-	} else {
-		be := m.callBackend
-		if be == "" {
-			be = "alle"
-		}
-		mo := m.callMode
-		if mo == "" {
-			mo = "alle"
-		}
-		ws := m.callWs
-		if ws == "" {
-			ws = "alle"
-		}
-		q := m.callSearch
-		if q == "" {
-			q = "—"
-		}
-		calls := m.filteredCalls()
-		if m.width >= 115 {
-			filterBar = ansi.Truncate(
-				fmt.Sprintf("Filter: Backend=%s [b] · Modus=%s [o] · WS=%s [w] · Suche=%s [/] · Sort=%s [s] · Treffer:%d",
-					m.styles.Accent.Render(be),
-					m.styles.Accent.Render(mo),
-					m.styles.Accent.Render(Truncate(ws, 16)),
-					m.styles.Accent.Render(Truncate(q, 14)),
-					m.styles.Cyan.Render(m.callSort.Label()),
-					len(calls),
-				),
-				m.width, "…",
-			)
-		} else {
-			filterBar = ansi.Truncate(
-				fmt.Sprintf("B:%s[b] M:%s[o] W:%s[w] /:%s S:%s[s] (%d)",
-					m.styles.Accent.Render(be),
-					m.styles.Accent.Render(Truncate(mo, 8)),
-					m.styles.Accent.Render(Truncate(ws, 10)),
-					m.styles.Accent.Render(Truncate(q, 8)),
-					m.styles.Cyan.Render(m.callSort.Label()),
-					len(calls),
-				),
-				m.width, "…",
-			)
-		}
-	}
-
-	calls := m.filteredCalls()
-	page := m.callsPageSize()
-	cursor, scroll := clampCursorAndScroll(m.callCursor, m.callScroll, len(calls), page)
-
-	var lines []string
-	lines = append(lines, m.renderCallsHeader(innerW))
-	lines = append(lines, m.styles.Divider.Render(strings.Repeat("─", innerW)))
-
-	if len(calls) == 0 {
-		lines = append(lines, m.styles.Muted.Render("  Keine passenden Aufrufe — [Esc] Filter zurücksetzen oder [p] pass-direct umschalten."))
-		for len(lines) < page+2 {
-			lines = append(lines, "")
-		}
-	} else {
-		end := minInt(len(calls), scroll+page)
-		for i := scroll; i < end; i++ {
-			lines = append(lines, m.renderCallRow(calls[i], innerW, i == cursor))
-		}
-		for len(lines) < page+2 {
-			lines = append(lines, "")
-		}
-	}
-
-	panel := m.styles.PanelBox.Width(m.width - 2).Render(strings.Join(lines, "\n"))
-	return lipgloss.JoinVertical(lipgloss.Left, filterBar, panel)
-}
-
-type callsColSpec struct {
-	tsW   int
-	wsW   int
-	savW  int
-	durW  int
-	compactTS bool
-}
-
-func callsColsForWidth(innerW int) callsColSpec {
-	if innerW < 88 {
-		return callsColSpec{tsW: 11, wsW: 11, savW: 8, durW: 5, compactTS: true}
-	}
-	wsW := 18
-	if innerW >= 140 {
-		wsW = 24
-	}
-	return callsColSpec{tsW: 14, wsW: wsW, savW: 13, durW: 6, compactTS: false}
-}
-
-func (m Model) renderCallsHeader(innerW int) string {
-	cols := callsColsForWidth(innerW)
-	base := fmt.Sprintf("%s │ %s │ %s │ %s │ %s │ %s │ %s",
-		PadRight("Zeit", cols.tsW),
-		PadRight("Backend", 8),
-		PadRight("Modus", 7),
-		PadRight("Workspace", cols.wsW),
-		PadLeft("Gespart", cols.savW),
-		PadLeft("Dauer", cols.durW),
-		PadLeft("Cost", 7),
-	)
-	if innerW >= 102 {
-		base += fmt.Sprintf(" │ %s", PadRight("Tier", 11))
-	}
-	if innerW >= 122 {
-		base += fmt.Sprintf(" │ %s", PadLeft("Roh → Filter", 15))
-	}
-	if innerW >= 138 {
-		base += " │ Sp"
-	}
-	return ansi.Truncate(m.styles.TableHeader.Render(base), innerW, "…")
-}
-
-func (m Model) renderCallRow(c data.CallEntry, innerW int, selected bool) string {
-	cols := callsColsForWidth(innerW)
-
-	ts := c.TSShort
-	if ts == "" {
-		ts = c.TS
-	}
-	if cols.compactTS && len(ts) >= 11 {
-		ts = ts[:11]
-	}
-	savTxt := FormatSignedCompactTokens(c.SavedTokens)
-	if !cols.compactTS && innerW >= 95 {
-		savTxt = FormatSignedInt(c.SavedTokens) + " Tok"
-	}
-
-	if selected {
-		line := fmt.Sprintf("%s │ %s │ %s │ %s │ %s │ %s │ %s",
-			PadRight(ts, cols.tsW),
-			PadRight(c.Provider, 8),
-			PadRight(c.Mode, 7),
-			PadRight(c.Workspace, cols.wsW),
-			PadLeft(savTxt, cols.savW),
-			PadLeft(FormatDuration(c.ElapsedS), cols.durW),
-			PadLeft(FormatUSD(c.CostUSD), 7),
-		)
-		if innerW >= 102 {
-			line += fmt.Sprintf(" │ %s", PadRight(c.Tier, 11))
-		}
-		if innerW >= 122 {
-			rf := fmt.Sprintf("%s→%s", FormatCompactTokens(c.RawTokens), FormatCompactTokens(c.FilteredTokens))
-			line += fmt.Sprintf(" │ %s", PadLeft(rf, 15))
-		}
-		if innerW >= 138 {
-			sp := "  "
-			if c.FromSpool {
-				sp = "SP"
-			}
-			line += " │ " + sp
-		}
-		return m.styles.RowSelected.Render(PadRight(line, innerW))
-	}
-
-	provStyled := m.styleProvider(c.Provider, PadRight(c.Provider, 8), false)
-	savStyled := m.styleSigned(c.SavedTokens, PadLeft(savTxt, cols.savW), false)
-	line := fmt.Sprintf("%s │ %s │ %s │ %s │ %s │ %s │ %s",
-		m.styles.Muted.Render(PadRight(ts, cols.tsW)),
-		provStyled,
-		m.styles.Cyan.Render(PadRight(c.Mode, 7)),
-		PadRight(c.Workspace, cols.wsW),
-		savStyled,
-		PadLeft(FormatDuration(c.ElapsedS), cols.durW),
-		PadLeft(FormatUSD(c.CostUSD), 7),
-	)
-	if innerW >= 102 {
-		tierStyle := m.styles.Muted
-		if c.Provider == "local" && c.Tier == "cache-hit" {
-			tierStyle = m.styles.Success
-		} else if c.Provider == "deepseek" {
-			if c.Tier == "Peak" {
-				tierStyle = m.styles.Warning
-			} else {
-				tierStyle = m.styles.Success
-			}
-		} else if c.Provider == "openai" {
-			if strings.HasPrefix(c.Tier, "flex") {
-				tierStyle = m.styles.Success
-			} else {
-				tierStyle = m.styles.Cyan
-			}
-		}
-		line += fmt.Sprintf(" │ %s", tierStyle.Render(PadRight(c.Tier, 11)))
-	}
-	if innerW >= 122 {
-		rf := fmt.Sprintf("%s→%s", FormatCompactTokens(c.RawTokens), FormatCompactTokens(c.FilteredTokens))
-		line += fmt.Sprintf(" │ %s", m.styles.Muted.Render(PadLeft(rf, 15)))
-	}
-	if innerW >= 138 {
-		sp := "  "
-		if c.FromSpool {
-			sp = m.styles.Warning.Render("SP")
-		}
-		line += " │ " + sp
-	}
-	return ansi.Truncate(line, innerW, "…")
-}
-
-func (m Model) renderWorkspacesTab() string {
-	bodyH := m.bodyHeight()
-	ws := m.filteredWorkspaces()
-	page := m.wsPageSize()
-	cursor, scroll := clampCursorAndScroll(m.wsCursor, m.wsScroll, len(ws), page)
-
-	if m.width >= 115 {
-		wsOuterW := (m.width * 60) / 100
-		healthOuterW := m.width - wsOuterW
-		wsPanel := m.renderWorkspacePanel(wsOuterW, bodyH, ws, page, cursor, scroll)
-		healthPanel := m.renderHealthPanel(healthOuterW, bodyH)
-		return lipgloss.JoinHorizontal(lipgloss.Top, wsPanel, healthPanel)
-	}
-
-	healthPanel := m.renderHealthPanel(m.width, 7)
-	wsPanel := m.renderWorkspacePanel(m.width, maxInt(6, bodyH-7), ws, page, cursor, scroll)
-	return lipgloss.JoinVertical(lipgloss.Left, healthPanel, wsPanel)
-}
-
-func (m Model) renderWorkspacePanel(
-	outerW, outerH int,
-	ws []data.WorkspaceStat,
-	page, cursor, scroll int,
-) string {
-	innerW := maxInt(20, outerW-4)
-	var title string
-	if m.searching {
-		title = m.styles.Accent.Render("Workspaces ") + m.searchInput.View() + m.styles.Muted.Render(" [Enter/Esc]")
-	} else {
-		qPart := ""
-		if m.wsSearch != "" {
-			qPart = fmt.Sprintf(" · Suche: %q", Truncate(m.wsSearch, 14))
-		}
-		title = ansi.Truncate(
-			fmt.Sprintf("%s · Sort: %s [s] · Suche [/] · [Enter] Aufrufe%s",
-				m.styles.Accent.Render(fmt.Sprintf("Workspaces (%d)", len(ws))),
-				m.styles.Cyan.Render(m.wsSort.Label()),
-				qPart,
-			),
-			innerW, "…",
-		)
-	}
-
-	var nameW int
-	var hdr string
-	if innerW >= 74 {
-		nameW = maxInt(12, innerW-54)
-		hdr = fmt.Sprintf("%s │ %s │ %s │ %s │ %s │ %s",
-			PadRight("Workspace", nameW),
-			PadLeft("Calls", 6),
-			PadLeft("Heu", 5),
-			PadLeft("Gespart", 11),
-			PadLeft("Cost $", 8),
-			PadLeft("Net×5", 9),
-		)
-	} else {
-		nameW = maxInt(12, innerW-35)
-		hdr = fmt.Sprintf("%s │ %s │ %s │ %s",
-			PadRight("Workspace", nameW),
-			PadLeft("Calls", 6),
-			PadLeft("Gespart", 11),
-			PadLeft("Net×5", 9),
-		)
-	}
-
-	var lines []string
-	lines = append(lines, title)
-	lines = append(lines, ansi.Truncate(m.styles.TableHeader.Render(hdr), innerW, "…"))
-	lines = append(lines, m.styles.Divider.Render(strings.Repeat("─", innerW)))
-
-	if len(ws) == 0 {
-		lines = append(lines, m.styles.Muted.Render("  Keine Workspaces gefunden."))
-		for len(lines) < page+3 {
-			lines = append(lines, "")
-		}
-	} else {
-		end := minInt(len(ws), scroll+page)
-		for i := scroll; i < end; i++ {
-			w := ws[i]
-			sav := FormatSignedCompactTokens(w.SavedDirect)
-			var row string
-			if innerW >= 74 {
-				row = fmt.Sprintf("%s │ %s │ %s │ %s │ %s │ %s",
-					PadRight(w.Name, nameW),
-					PadLeft(fmt.Sprintf("%d", w.Calls), 6),
-					PadLeft(fmt.Sprintf("%d", w.TodayCalls), 5),
-					PadLeft(sav, 11),
-					PadLeft(FormatUSD(w.CostSum), 8),
-					PadLeft(FormatSignedUSD(w.Net5x), 9),
-				)
-			} else {
-				row = fmt.Sprintf("%s │ %s │ %s │ %s",
-					PadRight(w.Name, nameW),
-					PadLeft(fmt.Sprintf("%d", w.Calls), 6),
-					PadLeft(sav, 11),
-					PadLeft(FormatSignedUSD(w.Net5x), 9),
-				)
-			}
-			if i == cursor {
-				lines = append(lines, m.styles.RowSelected.Render(PadRight(row, innerW)))
-			} else {
-				lines = append(lines, ansi.Truncate(row, innerW, "…"))
-			}
-		}
-		for len(lines) < page+3 {
-			lines = append(lines, "")
-		}
-	}
-	return m.styles.PanelBox.Width(outerW - 2).Render(strings.Join(lines, "\n"))
-}
-
-func (m Model) renderHealthPanel(outerW, outerH int) string {
-	innerW := maxInt(20, outerW-4)
-	contentCap := maxInt(3, outerH-2)
-	var lines []string
-
-	lines = append(lines, m.styles.Accent.Render("System-Health & Repair-Lock"))
-
-	oaKey := m.styles.Error.Render("fehlt")
-	if m.snap.Providers.OpenAI.KeyOK {
-		oaKey = m.styles.Success.Render("aktiv")
-	}
-	dsKey := m.styles.Error.Render("fehlt")
-	if m.snap.Providers.DeepSeek.KeyOK {
-		dsKey = m.styles.Success.Render("aktiv")
-	}
-	lines = append(lines, ansi.Truncate(fmt.Sprintf("Keys: DeepSeek %s · OpenAI %s", dsKey, oaKey), innerW, "…"))
-
-	sp := m.snap.Spool
-	spByProv := fmt.Sprintf("D:%d O:%d L:%d", sp.ByProvider["deepseek"], sp.ByProvider["openai"], sp.ByProvider["local"])
-	lines = append(lines, ansi.Truncate(fmt.Sprintf("Spool: %d offen (%s)  [d] drain", sp.Pending, spByProv), innerW, "…"))
-
-	cdText := m.styles.Success.Render("keine aktiven Cooldowns")
-	var cdList []string
-	if cd := m.snap.Providers.DeepSeek.Cooldown; cd != nil {
-		cdList = append(cdList, fmt.Sprintf("DS %s (%s)", cd.RemainingLabel, Truncate(cd.Reason, 18)))
-	}
-	if cd := m.snap.Providers.OpenAI.Cooldown; cd != nil {
-		cdList = append(cdList, fmt.Sprintf("OA %s (%s)", cd.RemainingLabel, Truncate(cd.Reason, 18)))
-	}
-	if len(cdList) > 0 {
-		cdText = m.styles.Warning.Render(strings.Join(cdList, "; ") + " [c]")
-	}
-	lines = append(lines, ansi.Truncate("Cooldowns: "+cdText, innerW, "…"))
-
-	// Repair lock status & last result
-	if !m.hasLock {
-		errPart := "lädt…"
-		if m.lockErr != "" {
-			errPart = m.styles.Error.Render(Truncate(m.lockErr, innerW-15))
-		}
-		lines = append(lines, ansi.Truncate("Repair-Lock: "+errPart, innerW, "…"))
-	} else {
-		if m.lockStatus.ActiveLock != nil {
-			lk := m.lockStatus.ActiveLock
-			lines = append(lines, ansi.Truncate(
-				fmt.Sprintf("Lock: %s · Owner=%s · Grund=%s",
-					m.styles.Warning.Render("AKTIV"),
-					lk.Owner, Truncate(lk.Reason, 24)),
-				innerW, "…",
-			))
-		} else if m.lockStatus.UnfixableCacheActive {
-			lines = append(lines, ansi.Truncate(
-				fmt.Sprintf("Lock: frei · %s [x] leeren", m.styles.Error.Render("unfixable-Cache AKTIV")),
-				innerW, "…",
-			))
-		} else {
-			lines = append(lines, ansi.Truncate("Lock: "+m.styles.Success.Render("frei")+" · Cache: inaktiv", innerW, "…"))
-		}
-
-		if contentCap > len(lines) && m.lockStatus.LastResult != nil {
-			lr := m.lockStatus.LastResult
-			stStyle := m.styles.Muted
-			if lr.Status == "fixed" {
-				stStyle = m.styles.Success
-			} else if lr.Status == "unfixable" {
-				stStyle = m.styles.Error
-			}
-			lines = append(lines, ansi.Truncate(
-				fmt.Sprintf("Last-Result: %s (%s)", stStyle.Render(lr.Status), lr.FinishedISO),
-				innerW, "…",
-			))
-			if contentCap > len(lines) && lr.Summary != "" {
-				lines = append(lines, ansi.Truncate("  "+m.styles.Muted.Render(lr.Summary), innerW, "…"))
-			}
-		} else if contentCap > len(lines) {
-			lines = append(lines, m.styles.Muted.Render("Last-Result: —"))
-		}
-	}
-
-	if contentCap > len(lines) && m.balance != nil {
-		if m.balance.OK && m.balance.Total != nil {
-			top := "0.00"
-			if m.balance.ToppedUp != nil {
-				top = *m.balance.ToppedUp
-			}
-			gr := "0.00"
-			if m.balance.Granted != nil {
-				gr = *m.balance.Granted
-			}
-			lines = append(lines, ansi.Truncate(
-				fmt.Sprintf("Balance: $%s %s (Top-up $%s · Bonus $%s)", *m.balance.Total, m.balance.Currency, top, gr),
-				innerW, "…",
-			))
-		} else if m.balance.Error != nil {
-			lines = append(lines, ansi.Truncate("Balance-Fehler: "+m.styles.Warning.Render(*m.balance.Error), innerW, "…"))
-		}
-	}
-
-	if len(lines) > contentCap {
-		lines = lines[:contentCap]
-	}
-	for len(lines) < contentCap {
-		lines = append(lines, "")
-	}
-	return m.styles.PanelBox.Width(outerW - 2).Render(strings.Join(lines, "\n"))
-}
-
 func (m Model) renderFooter() string {
 	var hints []string
 	sep := "  "
-	if m.width < 110 {
-		hints = append(hints, m.hint("1-3", "Tab"))
-		if m.activeTab == TabCalls {
-			hints = append(hints, m.hint("Ent", "Det"), m.hint("b/o/w/s", "Filt"))
-		} else if m.activeTab == TabWorkspaces {
-			hints = append(hints, m.hint("Ent", "Calls"), m.hint("s//", "Sort"))
+	if m.width < 105 {
+		sep = " "
+		hints = append(hints, m.hint("1-4", "Tab"))
+		switch m.activeTab {
+		case TabOverview:
+			hints = append(hints, m.hint("t", "Zeit"), m.hint("Ent", "Det"))
+		case TabCalls:
+			hints = append(hints, m.hint("Ent", "Det"), m.hint("b/o/w", "Filt"), m.hint("s/S", "Sort"), m.hint("/", "Suche"))
+			if m.width >= 96 {
+				hints = append(hints, m.hint("i", "Insp"))
+			}
+		case TabAudit:
+			hints = append(hints, m.hint("t", "Tage"), m.hint("h/l", "Box"), m.hint("Ent", "Öffn"))
+		case TabWorkspaces:
+			hints = append(hints, m.hint("f", "Filt"), m.hint("s/S", "Sort"), m.hint("h/l", "Fok"))
 		}
 		hints = append(hints,
-			m.hint("m", "Maus"),
-			m.hint("p", "pass"),
-			m.hint("r", "Bal"),
-			m.hint("d", "Drn"),
-			m.hint("c/x", ""),
+			m.hint("Spc", "Pause"),
 			m.hint("?", "Hilfe"),
 			m.hint("q", "Ende"),
 		)
-		sep = " "
 	} else {
-		hints = append(hints, m.hint("1-3/Tab", "Views"))
-		if m.activeTab == TabCalls {
+		hints = append(hints, m.hint("1-4/Tab", "Views"))
+		switch m.activeTab {
+		case TabOverview:
+			hints = append(hints, m.hint("t", "Zeitraum"), m.hint("j/k", "Vorschau"), m.hint("Enter", "Details"))
+		case TabCalls:
 			hints = append(hints, m.hint("j/k", "Nav"), m.hint("Enter", "Details"),
-				m.hint("b/o/w", "Filter"), m.hint("/", "Suche"), m.hint("s", "Sort"))
-		} else if m.activeTab == TabWorkspaces {
+				m.hint("b/o/w", "Filter"), m.hint("/", "Suche"), m.hint("s/S", "Sort↕"), m.hint("i", "Inspector"))
+		case TabAudit:
+			hints = append(hints, m.hint("t", "Fenster"), m.hint("h/l", "Bereich"), m.hint("j/k", "Nav"), m.hint("Enter", "Drilldown"))
+		case TabWorkspaces:
 			hints = append(hints, m.hint("j/k", "Nav"), m.hint("Enter", "Aufrufe"),
-				m.hint("/", "Suche"), m.hint("s", "Sort"))
+				m.hint("f", "Filter"), m.hint("/", "Suche"), m.hint("s/S", "Sort↕"), m.hint("h/l", "Health"))
 		}
 		hints = append(hints,
+			m.hint("Space", "Pause"),
+			m.hint("R", "Reload"),
 			m.hint("m", "Maus"),
-			m.hint("p", "pass-direct"),
-			m.hint("r", "Balance"),
+			m.hint("r", "Bal"),
 			m.hint("d", "Drain"),
-			m.hint("c", "Cooldown"),
-			m.hint("x", "Lock-Cache"),
 			m.hint("?", "Hilfe"),
-			m.hint("q", "Beenden"),
+			m.hint("q", "Ende"),
 		)
 	}
-	line1 := ansi.Truncate(strings.Join(hints, sep), m.width, "…")
+	line1 := " " + ansi.Truncate(strings.Join(hints, sep), maxInt(10, m.width-2), "…")
 
 	var line2 string
 	if m.toastText != "" && time.Now().Before(m.toastUntil) {
@@ -932,19 +435,28 @@ func (m Model) renderFooter() string {
 		}
 	} else if m.snapErr != "" {
 		line2 = m.styles.ToastErr.Render("● Snapshot-Fehler: " + m.snapErr)
+	} else if m.auditErr != "" && m.activeTab == TabAudit {
+		line2 = m.styles.ToastErr.Render("● Audit-Fehler: " + m.auditErr)
 	} else if m.lockErr != "" {
 		line2 = m.styles.ToastErr.Render("● Repair-Lock-Fehler: " + m.lockErr)
 	} else {
+		pauseNote := ""
+		if m.paused {
+			pauseNote = " · [PAUSIERT]"
+		}
 		line2 = m.styles.Muted.Render(
-			fmt.Sprintf("Limit: %d · Interval: %s · Quelle: ctx stats --json", m.cfg.Limit, m.cfg.Interval),
+			fmt.Sprintf("Limit: %d · Intervall: %s · In-Process%s", m.cfg.Limit, m.cfg.Interval, pauseNote),
 		)
 	}
-	line2 = ansi.Truncate(line2, m.width, "…")
+	line2 = " " + ansi.Truncate(line2, maxInt(10, m.width-2), "…")
 
 	return lipgloss.JoinVertical(lipgloss.Left, line1, line2)
 }
 
 func (m Model) hint(key, desc string) string {
+	if desc == "" {
+		return m.styles.KeyHintKey.Render(key)
+	}
 	return m.styles.KeyHintKey.Render(key) + " " + m.styles.KeyHintDesc.Render(desc)
 }
 
@@ -1001,7 +513,7 @@ func (m Model) renderModalScreen() string {
 }
 
 func (m Model) helpModalDims() (maxModalW, innerW, bodyCap int) {
-	maxModalW = minInt(maxInt(54, m.width-6), 92)
+	maxModalW = minInt(maxInt(54, m.width-6), 94)
 	innerW = maxInt(20, maxModalW-6)
 	vChrome := 4
 	if m.height <= 26 {
@@ -1074,39 +586,38 @@ func (m Model) buildHelpLines(innerW int) []string {
 		}
 	}
 
-	addSec("Kopfzeile & Status-Badges", [][2]string{
-		{"Heute (D/O/L)", "Heutige Aufrufe nach Backend: DeepSeek / OpenAI / Lokal."},
-		{"DS: PEAK/OFF-PEAK", "Peak Mo–Fr 01–04 & 06–10 UTC; sonst Off-Peak (50% günstiger)."},
-		{"Bal", "DeepSeek-Kontoguthaben ([r] aktualisieren; Auto-Refresh 5m)."},
-		{"Spool", "Ausstehende Sandbox-Einträge ([d] in Haupt-Stats übernehmen)."},
-		{"Cooldown", "Provider nach Quota-Fehler pausiert (30m; [c] hebt auf)."},
-		{"Repair-Lock", "Cross-Session-Lock / 5m-unfixable-Cache ([x] leert Cache)."},
+	addSec("Kopfzeile & Visualisierung", [][2]string{
+		{"Pipeline-Balken", "Prestrip (Cyan) + Cloud/Lokal (Grün) + Rest (Grau)."},
+		{"Quiet-Normal", "✓ OK wenn gesund; Badges nur bei Spool, CD, Lock, Bal < $1."},
+		{"Sparklines", "7d-Verlauf (▁..█) für Calls, Kosten, p90 & Ersparnis-%."},
+		{"DS PEAK/OFF-PEAK", "Peak Mo–Fr 01–04/06–10 UTC; sonst Off-Peak (50% Rabatt)."},
+		{"Bal", "DeepSeek-Guthaben ([r] Refresh; Auto-Refresh 5m)."},
 	})
 
-	addSec("Kennzahlen (Tab 1 Übersicht & Tab 3 Workspaces)", [][2]string{
-		{"Calls (Heu)", "Gesamtaufrufe und heutige Aufrufe in Klammern."},
-		{"Roh → Filter", "Eingangs-Tokens vor Filterung vs. verdichtete Ausgabe-Tokens."},
-		{"Gespart (%)", "Eingesparte Tokens (Roh − Filter) & Quote (Header-Balken)."},
-		{"Ø Zeit", "Durchschnittliche Laufzeit pro Aufruf."},
-		{"Heute/Gesamt $", "Tatsächliche API-Kosten (DeepSeek/OpenAI); lokal = $0.00."},
-		{"Netto ×5", "Geschätzte Netto-Ersparnis am Hauptmodell (Gespart×5×$3/1M − Filter-$), da gesparter Kontext in Multi-Turn-Sessions mehrfach gelesen würde."},
+	addSec("Views & Kennzahlen (Tabs 1–4)", [][2]string{
+		{"Tab 1 Übersicht", "Backend-Vergleich ([t] Gesamt/7d/Heute) & Sparklines."},
+		{"Tab 2 Aufrufe", "Filter/Suche inkl. cmd_slug, Sort [s/S], Inspector [i]."},
+		{"Tab 3 Audit (7d)", "Verlauf, Kostentreiber (Enter→Calls), Anomalien & Tee."},
+		{"Tab 4 Workspaces", "Repo-Filter [f] (alle/heute/≥5) & scrollbarer Health [h/l]."},
+		{"Netto ×5", "Netto-Ersparnis am Hauptmodell (Gespart×5×$3/1M − Filter-$)."},
 	})
 
-	addSec("Lokal / Prestrip & Aufrufe (Tab 1 & Tab 2)", [][2]string{
-		{"map", "Lokale Symbol-Übersicht eines Ordners (0 API-Tokens)."},
-		{"pass-strip", "Nach ANSI-/Lockfile-Stripping kurz genug (0 API-Tokens)."},
-		{"pass-direct", "Bereits kurz (≤120 Z. & ≤6 KB), 1:1 ausgegeben ([p] ein/aus)."},
-		{"cache-hit", "Identische Anfrage lokal aus SHA-256-Cache bedient (0 API-Tokens)."},
-		{"Prestrip vor API", "Schon vor dem Cloud-Aufruf lokal entfernte Tokens."},
-		{"Tier", "Peak/Off-Peak (DeepSeek), flex/std+effort (OpenAI) od. lokal."},
-		{"Sp (SP)", "Aufruf liegt noch im Sandbox-Spool (noch nicht gedrainet)."},
+	addSec("Lokal / Prestrip & Token-Felder", [][2]string{
+		{"cmd_slug", "Normalisierter Befehls-Slug bei run (z. B. run:go_test)."},
+		{"map / pass-strip", "Lokale Map bzw. nach Prestrip direkt durchgereicht (0-$)."},
+		{"cache-hit", "Identische Anfrage lokal aus SHA-256-Cache (0 API-Tokens)."},
+		{"pass-direct", "Kurz (≤120 Z. & ≤6 KB), 1:1 ausgegeben ([p] ein/aus)."},
+		{"Sp (SP)", "Aufruf liegt noch im Sandbox-Spool ([d] drainen)."},
 	})
 
 	addSec("Tastenkürzel", [][2]string{
-		{"1–3 · Tab", "Views wechseln (Shift+Tab rückwärts)."},
-		{"j/k · ↑/↓ · PgUp", "Scrollen (g/G = Anfang/Ende; Mausrad & Klicks analog)."},
-		{"Enter", "Aufruf-Details (Tab 2) bzw. Workspace filtern (Tab 3)."},
-		{"b/o/w · / · s", "Backend/Modus/WS filtern · Suche · Sortieren (Esc = Reset)."},
+		{"1–4 · Tab", "Views wechseln (Shift+Tab rückwärts)."},
+		{"j/k · ↑/↓ · PgUp/Dn", "Scrollen (g/G = Anfang/Ende; auch im Detail-Modal)."},
+		{"Space / R", "Live-Refresh pausieren/fortsetzen · Alles sofort neu laden."},
+		{"t", "Zeitraum (Tab 1: Gesamt/7d/Heu) bzw. Audit (7d/14d/30d)."},
+		{"i", "Split-Pane Aufruf-Inspector in Tab 2 ein/aus (≥96 Sp.)."},
+		{"b/o/w · f · / · s/S", "Filter · Suche · Sort & Richtung (Esc = Reset)."},
+		{"h/l · ←/→", "Audit-Bereich (Tab 3) bzw. Workspaces/Health (Tab 4)."},
 		{"p / m", "pass-direct ein/aus · Maus an/aus (aus = Text markieren)."},
 		{"r / d / c / x", "Balance · Spool drainen · Cooldown · Repair-Lock Cache."},
 		{"? / q / Ctrl+C", "Hilfe öffnen/schließen · Beenden."},
@@ -1128,7 +639,7 @@ func (m Model) renderHelpModal(innerW, bodyCap int) string {
 	}
 	end := minInt(total, start+bodyCap)
 
-	titleLeft := m.styles.Title.Render("ctx-filter Hilfe — Statistik & Tastenkürzel")
+	titleLeft := m.styles.Title.Render("ctx-filter Hilfe — Darstellung & Tastenkürzel")
 	if innerW < 52 {
 		titleLeft = m.styles.Title.Render("ctx-filter Hilfe")
 	}
@@ -1162,6 +673,13 @@ func (m Model) renderHelpModal(innerW, bodyCap int) string {
 	return strings.Join(out, "\n")
 }
 
+func callNet5xUSD(c data.CallEntry, frontierPricePerM float64) float64 {
+	if frontierPricePerM <= 0 {
+		frontierPricePerM = 3.0
+	}
+	return (float64(c.SavedTokens)*5.0/1_000_000.0)*frontierPricePerM - c.CostUSD
+}
+
 func (m Model) renderDetailModal(innerW int) string {
 	if m.detailEntry == nil {
 		return "Keine Details ausgewählt."
@@ -1169,26 +687,158 @@ func (m Model) renderDetailModal(innerW int) string {
 	c := *m.detailEntry
 	spoolStr := "nein"
 	if c.FromSpool {
-		spoolStr = "ja (aus Spool)"
+		spoolStr = m.styles.Warning.Render("ja (aus Spool)")
 	}
+	slugStr := FormatCallSlug(c.Mode, c.CmdSlug)
+	barW := minInt(34, maxInt(10, innerW-22))
+	bar := RenderPipelineBar(c.RawTokens, c.PrestripSavedTokens, c.FilteredTokens, barW, m.styles)
+	net5x := callNet5xUSD(c, m.snap.FrontierPricePerM)
+
 	lines := []string{
-		m.styles.Title.Render("Aufruf-Details"),
-		"",
+		m.styles.Title.Render("Aufruf-Details") + "  " + m.styleProvider(c.Provider, c.Provider, true) + m.styles.Muted.Render(" ("+c.Backend+")"),
+		m.styles.Divider.Render(strings.Repeat("─", innerW)),
 		fmt.Sprintf("  Zeitstempel : %s", c.TS),
-		fmt.Sprintf("  Provider    : %s (%s)", c.Provider, c.Backend),
-		fmt.Sprintf("  Modus / Tier: %s / %s", c.Mode, c.Tier),
-		fmt.Sprintf("  Workspace   : %s", c.Workspace),
-		fmt.Sprintf("  CWD         : %s", Truncate(c.CWD, maxInt(20, innerW-16))),
-		fmt.Sprintf("  Roh-Tokens  : %s", FormatInt(c.RawTokens)),
-		fmt.Sprintf("  Filter-Tok  : %s", FormatInt(c.FilteredTokens)),
-		fmt.Sprintf("  Prestrip    : %s", FormatInt(c.PrestripSavedTokens)),
-		fmt.Sprintf("  Gespart     : %s (%s)", FormatSignedInt(c.SavedTokens), FormatPct(c.SavedPct)),
-		fmt.Sprintf("  Dauer / Cost: %s / %s", FormatDuration(c.ElapsedS), FormatUSD(c.CostUSD)),
-		fmt.Sprintf("  From Spool  : %s", spoolStr),
-		"",
-		m.hint("Esc/Enter/q", "Schließen"),
+		fmt.Sprintf("  Modus/Slug  : %s   Tier: %s", m.styles.Cyan.Render(slugStr), c.Tier),
+		fmt.Sprintf("  Workspace   : %s   Spool: %s", c.Workspace, spoolStr),
+		fmt.Sprintf("  CWD         : %s", Truncate(c.CWD, maxInt(14, innerW-16))),
+	}
+	if m.height > 18 {
+		lines = append(lines, "")
+	}
+	lines = append(lines,
+		fmt.Sprintf("  Pipeline    : %s  %s", bar, m.styleSavingsPct(c.SavedPct, FormatPct(c.SavedPct), true)),
+		fmt.Sprintf("  Roh → Filter: %s → %s  (Pre: %s)", FormatCompactTokens(c.RawTokens), FormatCompactTokens(c.FilteredTokens), FormatCompactTokens(c.PrestripSavedTokens)),
+		fmt.Sprintf("  Gespart     : %s (%s)", m.styleSigned(c.SavedTokens, FormatSignedInt(c.SavedTokens), true), FormatPct(c.SavedPct)),
+		fmt.Sprintf("  API-Tokens  : P:%s O:%s R:%s C:%s",
+			FormatCompactTokens(c.PromptTokens),
+			FormatCompactTokens(c.CompletionTokens),
+			FormatCompactTokens(c.ReasoningTokens),
+			FormatCompactTokens(c.CacheHitTokens)),
+		fmt.Sprintf("  Dauer/Kosten: %s · %s · Net×5 %s",
+			m.styleLatency(c.ElapsedS, FormatDuration(c.ElapsedS)),
+			FormatUSD(c.CostUSD),
+			m.renderSignedUSDStyled(net5x)),
+	)
+	if m.height > 18 {
+		lines = append(lines, "")
+	}
+	footer := m.hint("Esc/Enter/q", "Schließen")
+	if m.detailNavigable {
+		footer = m.hint("j/k", "Vorher/Nächst") + "   " + footer
+	}
+	lines = append(lines, footer)
+	for i := range lines {
+		lines[i] = ansi.Truncate(lines[i], innerW, "…")
 	}
 	return strings.Join(lines, "\n")
+}
+
+type styledCell struct {
+	text  string
+	fg    *lipgloss.AdaptiveColor
+	bold  bool
+	align int // 0=left, 1=right
+	w     int
+}
+
+func (m Model) renderStyledRow(cells []styledCell, availW int, selected bool) string {
+	var b strings.Builder
+	prefix := "  "
+	if selected {
+		prefix = m.styles.RowSelectedMarker.Render("▌") + lipgloss.NewStyle().Background(m.styles.SelBg).Render(" ")
+	}
+	b.WriteString(prefix)
+
+	spaceSep := " "
+	if selected {
+		spaceSep = lipgloss.NewStyle().Background(m.styles.SelBg).Render(" ")
+	}
+
+	for i, c := range cells {
+		if i > 0 {
+			b.WriteString(spaceSep)
+		}
+		var txt string
+		if c.align == 1 {
+			txt = PadLeft(c.text, c.w)
+		} else {
+			txt = PadRight(c.text, c.w)
+		}
+		st := lipgloss.NewStyle()
+		if c.fg != nil {
+			st = st.Foreground(*c.fg)
+		} else if selected {
+			st = st.Foreground(m.styles.SelFg)
+		}
+		if c.bold || selected {
+			st = st.Bold(true)
+		}
+		if selected {
+			st = st.Background(m.styles.SelBg)
+		}
+		b.WriteString(st.Render(txt))
+	}
+
+	out := b.String()
+	curW := lipgloss.Width(out)
+	if curW > availW {
+		out = ansi.Truncate(out, availW, "…")
+		curW = lipgloss.Width(out)
+	}
+	if curW < availW {
+		pad := strings.Repeat(" ", availW-curW)
+		if selected {
+			pad = lipgloss.NewStyle().Background(m.styles.SelBg).Render(pad)
+		}
+		out += pad
+	}
+	return out
+}
+
+func (m Model) providerColor(prov string) *lipgloss.AdaptiveColor {
+	switch prov {
+	case "openai":
+		return &m.styles.CyanColor
+	case "deepseek":
+		return &m.styles.YellowColor
+	case "local":
+		return &m.styles.LocalColor
+	default:
+		return nil
+	}
+}
+
+func (m Model) savingsColor(pct float64) *lipgloss.AdaptiveColor {
+	switch {
+	case pct >= 90.0:
+		return &m.styles.GreenColor
+	case pct >= 60.0:
+		return &m.styles.CyanColor
+	case pct >= 20.0:
+		return &m.styles.YellowColor
+	default:
+		return &m.styles.RedColor
+	}
+}
+
+func (m Model) latencyColor(s float64) *lipgloss.AdaptiveColor {
+	switch {
+	case s > 20.0:
+		return &m.styles.RedColor
+	case s >= 8.0:
+		return &m.styles.YellowColor
+	case s > 0 && s < 2.0:
+		return &m.styles.GreenColor
+	default:
+		return nil
+	}
+}
+
+func (m Model) signedColor(val float64) *lipgloss.AdaptiveColor {
+	if val < 0 {
+		return &m.styles.RedColor
+	}
+	return &m.styles.GreenColor
 }
 
 func (m Model) styleProvider(prov, text string, bold bool) string {
@@ -1199,7 +849,7 @@ func (m Model) styleProvider(prov, text string, bold bool) string {
 	case "deepseek":
 		st = m.styles.Warning
 	case "local":
-		st = m.styles.Muted
+		st = m.styles.Local
 	default:
 		st = m.styles.Bold
 	}
@@ -1207,6 +857,23 @@ func (m Model) styleProvider(prov, text string, bold bool) string {
 		st = st.Bold(true)
 	}
 	return st.Render(text)
+}
+
+func (m Model) styleSavingsPct(pct float64, text string, bold bool) string {
+	c := m.savingsColor(pct)
+	st := lipgloss.NewStyle().Foreground(*c)
+	if bold {
+		st = st.Bold(true)
+	}
+	return st.Render(text)
+}
+
+func (m Model) styleLatency(s float64, text string) string {
+	c := m.latencyColor(s)
+	if c == nil {
+		return text
+	}
+	return lipgloss.NewStyle().Foreground(*c).Render(text)
 }
 
 func (m Model) styleSigned(val int64, text string, bold bool) string {
@@ -1232,7 +899,7 @@ func (m Model) styleSignedFloat(val float64, text string, bold bool) string {
 }
 
 func (m Model) renderSignedUSDStyled(v float64) string {
-	txt := FormatSignedUSD(v)
+	txt := FormatSignedUSDAdaptive(v)
 	if v < 0 {
 		return m.styles.Error.Bold(true).Render(txt)
 	}
@@ -1244,6 +911,11 @@ func joinLeftRight(left, right string, totalW int) string {
 	rw := lipgloss.Width(right)
 	if lw+rw+1 <= totalW {
 		return left + strings.Repeat(" ", totalW-lw-rw) + right
+	}
+	if rw < totalW-4 {
+		truncLeft := ansi.Truncate(left, totalW-rw-1, "…")
+		gap := maxInt(1, totalW-lipgloss.Width(truncLeft)-rw)
+		return truncLeft + strings.Repeat(" ", gap) + right
 	}
 	return ansi.Truncate(left+" "+right, totalW, "…")
 }
