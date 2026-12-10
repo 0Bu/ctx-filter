@@ -26,6 +26,7 @@ type lockedCountBuffer struct {
 	start        int
 	bytesWritten int64
 	linesWritten int64
+	binary       bool
 }
 
 func (b *lockedCountBuffer) Write(p []byte) (int, error) {
@@ -33,6 +34,7 @@ func (b *lockedCountBuffer) Write(p []byte) (int, error) {
 	defer b.mu.Unlock()
 	b.bytesWritten += int64(len(p))
 	b.linesWritten += int64(bytes.Count(p, []byte{'\n'}))
+	b.binary = b.binary || bytes.IndexByte(p, 0) >= 0
 	tail := p
 	if len(tail) > MaxCaptureBytes {
 		tail = tail[len(tail)-MaxCaptureBytes:]
@@ -52,6 +54,12 @@ func (b *lockedCountBuffer) Stats() (bytesWritten, linesWritten int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	return b.bytesWritten, b.linesWritten
+}
+
+func (b *lockedCountBuffer) IsBinary() bool {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.binary
 }
 
 func (b *lockedCountBuffer) Bytes() []byte {
@@ -85,20 +93,32 @@ func formatShortBytes(n int64) string {
 	}
 }
 
-func terminateProcessGroup(pid int, done <-chan error) {
+func terminateProcessGroup(pid int, leaderExited <-chan struct{}) {
 	if pid <= 0 {
 		return
 	}
 	_ = syscall.Kill(-pid, syscall.SIGTERM)
 	select {
-	case <-done:
+	case <-leaderExited:
+		// Leader is still unreaped here, so PGID pid remains pinned while killing descendants.
+		_ = syscall.Kill(-pid, syscall.SIGKILL)
 		return
 	case <-time.After(2 * time.Second):
 	}
 	_ = syscall.Kill(-pid, syscall.SIGKILL)
 	select {
-	case <-done:
+	case <-leaderExited:
 	case <-time.After(2 * time.Second):
+	}
+}
+
+func drainPipeAfterKill(closeReader func(), pipeEOF <-chan struct{}) {
+	select {
+	case <-pipeEOF:
+		return
+	case <-time.After(250 * time.Millisecond):
+		closeReader()
+		<-pipeEOF
 	}
 }
 
@@ -207,7 +227,7 @@ func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
 }
 
 func runGitDiff(ctx context.Context, args []string, stderr io.Writer) ([]byte, error) {
-	gitArgs := append([]string{"diff"}, args...)
+	gitArgs := append([]string{"-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "diff"}, args...)
 	cmd := exec.CommandContext(ctx, "git", gitArgs...)
 	var output lockedCountBuffer
 	cmd.Stdout = &output
@@ -226,6 +246,23 @@ func runGitDiff(ctx context.Context, args []string, stderr io.Writer) ([]byte, e
 		return nil, fmt.Errorf("Git-Diff überschreitet das Eingabelimit (%d Bytes)", MaxCaptureBytes)
 	}
 	return output.Bytes(), nil
+}
+
+// useGitDiff selects the working-tree input when no upstream data source exists.
+func useGitDiff(args []string, stdin io.Reader, stdinIsTTY bool) bool {
+	if stdinIsTTY || len(args) > 0 {
+		return true
+	}
+	file, ok := stdin.(*os.File)
+	if !ok {
+		return false
+	}
+	info, err := file.Stat()
+	if err != nil {
+		return false
+	}
+	devNull, err := os.Stat(os.DevNull)
+	return err == nil && os.SameFile(info, devNull)
 }
 
 func readDiffInput(stdin io.Reader) ([]byte, error) {
@@ -664,15 +701,22 @@ func RunCLI(
 		} else {
 			cmd = exec.Command(rest[0], rest[1:]...)
 		}
+		pr, pw, pipeErr := os.Pipe()
+		if pipeErr != nil {
+			fmt.Fprintf(stderr, "[ctx] Ausführungsfehler: %v\n", pipeErr)
+			return 1
+		}
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 		var outBuf lockedCountBuffer
 		// A separate process group cannot read directly from the controlling terminal.
 		if !stdinIsTTY {
 			cmd.Stdin = stdin
 		}
-		cmd.Stdout = &outBuf
-		cmd.Stderr = &outBuf
+		cmd.Stdout = pw
+		cmd.Stderr = pw
 		if startErr := cmd.Start(); startErr != nil {
+			_ = pw.Close()
+			_ = pr.Close()
 			if errors.Is(startErr, exec.ErrNotFound) || errors.Is(startErr, os.ErrNotExist) {
 				fmt.Fprintf(stderr, "[ctx] Befehl nicht gefunden: %v\n", startErr)
 				return 127
@@ -680,10 +724,23 @@ func RunCLI(
 			fmt.Fprintf(stderr, "[ctx] Ausführungsfehler: %v\n", startErr)
 			return 1
 		}
+		_ = pw.Close()
 
-		done := make(chan error, 1)
+		closeReader := sync.OnceFunc(func() {
+			_ = pr.Close()
+		})
+		pipeEOF := make(chan struct{})
 		go func() {
-			done <- cmd.Wait()
+			_, _ = io.Copy(&outBuf, pr)
+			closeReader()
+			close(pipeEOF)
+		}()
+
+		pid := cmd.Process.Pid
+		leaderExited := make(chan struct{})
+		go func() {
+			_ = waitProcessNoReap(pid)
+			close(leaderExited)
 		}()
 
 		runTimeout := ResolveRunTimeout()
@@ -702,19 +759,33 @@ func RunCLI(
 			hbChan = ticker.C
 		}
 
-		var runErr error
-		waitFinished := false
-		for !waitFinished {
+		reapAndDrain := func() {
+			terminateProcessGroup(pid, leaderExited)
+			waitDone := make(chan error, 1)
+			go func() {
+				waitDone <- cmd.Wait()
+			}()
 			select {
-			case runErr = <-done:
-				waitFinished = true
+			case <-waitDone:
+			case <-time.After(1 * time.Second):
+			}
+			drainPipeAfterKill(closeReader, pipeEOF)
+		}
+
+		leaderCh := (<-chan struct{})(leaderExited)
+		eofCh := (<-chan struct{})(pipeEOF)
+		for leaderCh != nil || eofCh != nil {
+			select {
+			case <-leaderCh:
+				leaderCh = nil
+			case <-eofCh:
+				eofCh = nil
 			case <-hbChan:
 				bw, lw := outBuf.Stats()
 				elapsedS := int(time.Since(tRun).Seconds())
 				fmt.Fprintf(stderr, "[ctx] aktiv: Befehl läuft seit %ds (%d Zeilen, %s erfasst)…\n", elapsedS, lw, formatShortBytes(bw))
 			case <-timeoutChan:
-				pid := cmd.Process.Pid
-				terminateProcessGroup(pid, done)
+				reapAndDrain()
 				timeoutS := int(runTimeout.Seconds())
 				if timeoutS < 1 {
 					timeoutS = int(time.Since(tRun).Seconds())
@@ -731,19 +802,23 @@ func RunCLI(
 					fmt.Fprintln(stdout, strings.Join(tailLines, "\n"))
 				}
 				fmt.Fprintf(stdout, "\n[ctx: COMMAND_TIMEOUT nach %ds — Prozessgruppe beendet | Exit-Code: 124]\n", timeoutS)
-				if bytes.IndexByte(tailBytes[:min(4096, len(tailBytes))], 0) < 0 {
+				if !outBuf.IsBinary() {
 					writeTeeHint(stderr, BuildTeeSlug(rest), tailBytes, false, nil)
 				}
 				return 124
 			case <-ctx.Done():
-				pid := cmd.Process.Pid
-				terminateProcessGroup(pid, done)
+				reapAndDrain()
 				if stderr != nil {
 					fmt.Fprintf(stderr, "[ctx] ABGEBROCHEN (%v) — Prozessgruppe %d beendet.\n", ctx.Err(), pid)
+				}
+				if !outBuf.IsBinary() {
+					writeTeeHint(stderr, BuildTeeSlug(rest), outBuf.Bytes(), false, nil)
 				}
 				return 130
 			}
 		}
+
+		runErr := cmd.Wait()
 
 		if runErr != nil {
 			var exitErr *exec.ExitError
@@ -760,13 +835,19 @@ func RunCLI(
 				return 1
 			}
 		}
-		rawBytes = outBuf.Bytes()
-
-		probeLen := minInt(4096, len(rawBytes))
-		if bytes.IndexByte(rawBytes[:probeLen], 0) >= 0 {
-			_, _ = stdout.Write(rawBytes)
+		if outBuf.IsBinary() {
+			if size, _ := outBuf.Stats(); size > MaxCaptureBytes {
+				fmt.Fprintf(stderr, "[ctx] Binäre Befehlsausgabe überschreitet das Ausgabelimit (%d Bytes).\n", MaxCaptureBytes)
+				if exitCode == 0 {
+					return 1
+				}
+				return exitCode
+			}
+			_, _ = stdout.Write(outBuf.Bytes())
 			return exitCode
 		}
+		rawBytes = outBuf.Bytes()
+
 		if len(bytes.TrimSpace(rawBytes)) == 0 {
 			if len(rawBytes) > 0 {
 				_, _ = stdout.Write(rawBytes)
@@ -841,7 +922,7 @@ func RunCLI(
 			"3) offensichtliche Bugs (Buffer-Overflows, Resource-/FD-Leaks, uninitialisierte Felder, Null-Derefs). " +
 			"Nenne exakt Datei:Zeile pro Befund oder 'CLEAN', falls unauffällig."
 		tHyg := time.Now()
-		if stdinIsTTY || len(rest) > 0 {
+		if useGitDiff(rest, stdin, stdinIsTTY) {
 			rawBytes, err = runGitDiff(ctx, rest, stderr)
 			if err == nil && len(bytes.TrimSpace(rawBytes)) == 0 && len(rest) == 0 {
 				rawBytes, err = runGitDiff(ctx, []string{"--staged"}, stderr)
@@ -858,8 +939,12 @@ func RunCLI(
 			return 0
 		}
 		origLen := len(rawBytes)
-		var onlyGenerated bool
-		rawBytes, _, onlyGenerated = prestripDiff(rawBytes, true, false)
+		var withheld, onlyGenerated bool
+		rawBytes, withheld, onlyGenerated = prestripDiff(rawBytes, true, false)
+		if withheld {
+			fmt.Fprintln(stderr, "[ctx] Hygiene-Prüfung unvollständig: sensible oder nicht eindeutig zuordenbare Dateien im Diff. Bitte getrennt lokal prüfen.")
+			return 1
+		}
 		if origLen > len(rawBytes) {
 			prestripSavedTokens = (origLen - len(rawBytes)) / 4
 		}
@@ -941,7 +1026,7 @@ func RunCLI(
 	case "diff":
 		tDiff := time.Now()
 		taskPrompt = "Fasse die Änderungen dieses Git-Diffs kompakt pro Datei zusammen und nenne potenzielle Risiken oder Fehler."
-		if stdinIsTTY || len(rest) > 0 {
+		if useGitDiff(rest, stdin, stdinIsTTY) {
 			rawBytes, err = runGitDiff(ctx, rest, stderr)
 		} else {
 			rawBytes, err = readDiffInput(stdin)

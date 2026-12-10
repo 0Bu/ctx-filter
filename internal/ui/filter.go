@@ -3,6 +3,7 @@ package ui
 import (
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/0Bu/ctx-filter/internal/data"
 )
@@ -247,6 +248,13 @@ func SortCalls(calls []data.CallEntry, sortBy CallSort) []data.CallEntry {
 func SortCallsDir(calls []data.CallEntry, sortBy CallSort, reverse bool) []data.CallEntry {
 	out := make([]data.CallEntry, len(calls))
 	copy(out, calls)
+	// Parse once per unique timestamp for time sorting and metric tie-breakers.
+	timestamps := make(map[string]time.Time)
+	for _, call := range out {
+		if _, ok := timestamps[call.TS]; !ok {
+			timestamps[call.TS], _ = time.Parse(time.RFC3339, call.TS)
+		}
+	}
 	sort.SliceStable(out, func(i, j int) bool {
 		a, b := out[i], out[j]
 		cmp := 0
@@ -295,13 +303,7 @@ func SortCallsDir(calls []data.CallEntry, sortBy CallSort, reverse bool) []data.
 		case SortTime:
 			fallthrough
 		default:
-			if a.TS != b.TS {
-				if a.TS > b.TS {
-					cmp = -1
-				} else {
-					cmp = 1
-				}
-			}
+			cmp = timestamps[b.TS].Compare(timestamps[a.TS])
 		}
 		if cmp != 0 {
 			if reverse {
@@ -309,7 +311,7 @@ func SortCallsDir(calls []data.CallEntry, sortBy CallSort, reverse bool) []data.
 			}
 			return cmp < 0
 		}
-		return a.TS > b.TS
+		return timestamps[a.TS].After(timestamps[b.TS])
 	})
 	return out
 }

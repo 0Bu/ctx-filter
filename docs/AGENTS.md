@@ -18,6 +18,7 @@ Default backend is OpenAI (`gpt-6-luna` standard tier via `OPENAI_API_KEY`) with
 - **PreToolUse auto-rewrite (`ctx rewrite`, `ctx hook <pre-tool|antigravity|claude>`):** When the PreToolUse hook is enabled, single unchained heavy commands are wrapped into `ctx run ...` automatically; **chained, piped, or redirected commands (`&&`, `|`, `;`, `>`) are intentionally never rewritten and MUST still be wrapped explicitly with `ctx run`**. Set `CTX_FILTER_NO_REWRITE=1` to opt out for a single command.
 - **Raw-log `tee` rule (`[Roh-Log: <path>]`):** On failed `run` calls (`exit != 0`) or truncated outputs (`>= 16 KB`), `ctx` archives the sanitized, secret-redacted raw log, prints `[Roh-Log: <path>]`, and appends `[Roh-Log-Anker: L... | Suche: ctx tee search latest "<muster>"]` when real error signals are detected.
   - When `[Roh-Log: <path>]` appears, **do not re-run the same command** until you have inspected the archived tee file first using `ctx tee search [-C N] [-i] [-m MAX] latest "<pattern>"` (or targeted line-range reads / `rg`).
+  - Text captured before a cancelled run can also be found in the tee archive. Check stderr for the archive path.
   - Use `ctx tee list` to inspect recently archived tee logs (`0` API tokens).
 - For existing log files or piped output, use `ctx log [-q "question"] [file...]` (or pipe via `stdin`; `ctx log` fails fast with exit `2` on a TTY `stdin` without a file argument).
 
@@ -29,6 +30,7 @@ Default backend is OpenAI (`gpt-6-luna` standard tier via `OPENAI_API_KEY`) with
 ### 3. Diffs, Hygiene, Commits & Audits (`diff`, `hygiene`, `commit`, `stats`)
 - Use `ctx diff [git-diff-args]` for change and risk summaries (auto-strips lockfiles, generated files, and caps per-file hunks; small diffs pass through locally with 0 API tokens).
 - Always pass `--backend flex` for `ctx --backend flex hygiene [git-diff-args]` to screen changes for privacy leaks (private IPs, MACs, VINs, keys/tokens), language issues, and obvious bugs at 50% lower API cost.
+- Use `ctx diff --` to select the working tree when the caller provides a stdin pipe. If hygiene reports an incomplete check because a file was withheld, review the withheld changes locally.
 - Use `ctx commit` to draft a concise Conventional Commit message from `git diff --staged` (or `git diff`).
 - Use `ctx stats --audit [--days 7] [--json]` (strictly read-only) to review 24h/multi-day trends, top cost drivers by `cmd_slug`, anomalies, `tee` logs, and 24h agent usage compliance.
 
