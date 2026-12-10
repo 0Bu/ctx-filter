@@ -41,21 +41,32 @@ func (m Model) auditBarLayout() auditBarInfo {
 		secChips = append(secChips, chip)
 	}
 	info.left = " " + winChip + "  " + strings.Join(secChips, " ")
+	lw := lipgloss.Width(info.left)
+	availRight := maxInt(0, maxInt(60, m.width)-lw-1)
 
 	if !m.hasAudit {
 		if m.auditErr != "" {
-			info.right = m.styles.Error.Render("Fehler: "+Truncate(m.auditErr, 28)) + " "
+			info.right = m.styles.Error.Render("Fehler: "+Truncate(m.auditErr, maxInt(8, minInt(28, availRight-9)))) + " "
 		} else {
 			info.right = m.styles.Muted.Render("lädt…") + " "
 		}
 	} else {
 		l24 := m.audit.Last24h
-		info.right = fmt.Sprintf("24h: %d · %s · %s · p90 %.1fs ",
-			l24.Calls,
-			m.styleSavingsPct(l24.SavedPct, FormatPct(l24.SavedPct), true),
-			FormatUSDAdaptive(l24.CostUSD),
-			l24.CloudP90ElapsedS,
-		)
+		pctStr := m.styleSavingsPct(l24.SavedPct, FormatPct(l24.SavedPct), true)
+		costStr := FormatUSDAdaptive(l24.CostUSD)
+		candidates := []string{
+			fmt.Sprintf("24h: %d · %s · %s · p90 %.1fs ", l24.Calls, pctStr, costStr, l24.CloudP90ElapsedS),
+			fmt.Sprintf("24h: %d · %s · %s ", l24.Calls, pctStr, costStr),
+			fmt.Sprintf("24h: %d · %s ", l24.Calls, pctStr),
+			fmt.Sprintf("24h:%d ", l24.Calls),
+		}
+		info.right = candidates[len(candidates)-1]
+		for _, cand := range candidates {
+			if lipgloss.Width(cand) <= availRight {
+				info.right = cand
+				break
+			}
+		}
 	}
 	return info
 }
@@ -118,9 +129,17 @@ func (m Model) renderAuditDailyPanel(outerW, outerH, page int, active bool) stri
 	lines = append(lines, m.styles.TableHeaderRow.Render(PadOrTruncateANSI(hdr, avail))+" ")
 
 	daily := m.audit.Daily
+	if !m.hasAudit {
+		if m.auditErr != "" {
+			lines = append(lines, m.styles.Error.Render("  Fehler: "+Truncate(m.auditErr, maxInt(12, avail-10))))
+		} else {
+			lines = append(lines, m.styles.Muted.Render("  Audit-Daten werden geladen…"))
+		}
+		return RenderTitledBox(m.styles.Accent.Render(fmt.Sprintf("Tagesverlauf (%dd)", m.auditDays)), "", lines, outerW, outerH, active, m.styles)
+	}
 	if len(daily) == 0 {
 		lines = append(lines, m.styles.Muted.Render("  (keine Tagesdaten im Fenster)"))
-		return RenderTitledBox(m.styles.Accent.Render("Tagesverlauf"), "", lines, outerW, outerH, active, m.styles)
+		return RenderTitledBox(m.styles.Accent.Render(fmt.Sprintf("Tagesverlauf (%dd)", m.auditDays)), "", lines, outerW, outerH, active, m.styles)
 	}
 
 	// Show newest dates first for scannability, or chronological? Chronological keeps sparkline direction,
@@ -169,10 +188,25 @@ func (m Model) renderAuditDriversPanel(outerW, outerH, page int, active bool) st
 
 	showBar := avail >= 54
 	barW := 6
-	keyW := maxInt(12, avail-25)
-	if showBar {
-		keyW = maxInt(12, avail-32)
+	if avail >= 66 {
+		barW = minInt(10, 6+(avail-60)/6)
 	}
+	drivers := m.audit.TopByCost
+	maxCost := 0.0
+	for _, d := range drivers {
+		if d.CostUSD > maxCost {
+			maxCost = d.CostUSD
+		}
+	}
+	costW := 8
+	if avail >= 64 || maxCost >= 1000 {
+		costW = 9
+	}
+	fixed := 17 + costW
+	if showBar {
+		fixed += 1 + barW
+	}
+	keyW := maxInt(10, avail-fixed)
 
 	var hdr string
 	if showBar {
@@ -181,29 +215,29 @@ func (m Model) renderAuditDriversPanel(outerW, outerH, page int, active bool) st
 			PadLeft("CALLS", 6),
 			PadLeft("P90", 6),
 			PadRight("ANTEIL", barW),
-			PadLeft("KOSTEN", 8),
+			PadLeft("KOSTEN", costW),
 		)
 	} else {
 		hdr = fmt.Sprintf("  %s %s %s %s",
 			PadRight("SLUG / MODUS", keyW),
 			PadLeft("CALLS", 6),
 			PadLeft("P90", 6),
-			PadLeft("KOSTEN", 8),
+			PadLeft("KOSTEN", costW),
 		)
 	}
 	lines := []string{m.styles.TableHeaderRow.Render(PadOrTruncateANSI(hdr, avail)) + " "}
 
-	drivers := m.audit.TopByCost
+	if !m.hasAudit {
+		if m.auditErr != "" {
+			lines = append(lines, m.styles.Error.Render("  Fehler: "+Truncate(m.auditErr, maxInt(12, avail-10))))
+		} else {
+			lines = append(lines, m.styles.Muted.Render("  Audit-Daten werden geladen…"))
+		}
+		return RenderTitledBox(m.styles.Accent.Render("Top-Kostentreiber"), "", lines, outerW, outerH, active, m.styles)
+	}
 	if len(drivers) == 0 {
 		lines = append(lines, m.styles.Muted.Render("  (keine Kostentreiber im Fenster)"))
 		return RenderTitledBox(m.styles.Accent.Render("Top-Kostentreiber"), "", lines, outerW, outerH, active, m.styles)
-	}
-
-	maxCost := drivers[0].CostUSD
-	for _, d := range drivers {
-		if d.CostUSD > maxCost {
-			maxCost = d.CostUSD
-		}
 	}
 
 	cursor, scroll := clampCursorAndScroll(m.auditCursor[1], m.auditScroll[1], len(drivers), page)
@@ -217,14 +251,14 @@ func (m Model) renderAuditDriversPanel(outerW, outerH, page int, active bool) st
 		}
 		d := drivers[idx]
 		if showBar {
-			row := m.renderDriverRowWithBar(d.Key, d.Calls, d.P90ElapsedS, d.CostUSD, maxCost, keyW, barW, avail, active && idx == cursor)
+			row := m.renderDriverRowWithBar(d.Key, d.Calls, d.P90ElapsedS, d.CostUSD, maxCost, keyW, barW, costW, avail, active && idx == cursor)
 			lines = append(lines, row+" "+sb[rowIdx])
 		} else {
 			cells := []styledCell{
 				{text: d.Key, fg: &m.styles.CyanColor, w: keyW},
 				{text: fmt.Sprintf("%d", d.Calls), align: 1, w: 6},
 				{text: FormatDurationSmart(d.P90ElapsedS), fg: m.latencyColor(d.P90ElapsedS), align: 1, w: 6},
-				{text: FormatUSDAdaptive(d.CostUSD), bold: true, align: 1, w: 8},
+				{text: FormatUSDAdaptive(d.CostUSD), bold: true, align: 1, w: costW},
 			}
 			row := m.renderStyledRow(cells, avail, active && idx == cursor)
 			lines = append(lines, row+" "+sb[rowIdx])
@@ -238,7 +272,7 @@ func (m Model) renderAuditDriversPanel(outerW, outerH, page int, active bool) st
 	)
 }
 
-func (m Model) renderDriverRowWithBar(key string, calls int, p90, cost, maxCost float64, keyW, barW, avail int, selected bool) string {
+func (m Model) renderDriverRowWithBar(key string, calls int, p90, cost, maxCost float64, keyW, barW, costW, avail int, selected bool) string {
 	leftCells := []styledCell{
 		{text: key, fg: &m.styles.CyanColor, w: keyW},
 		{text: fmt.Sprintf("%d", calls), align: 1, w: 6},
@@ -250,7 +284,7 @@ func (m Model) renderDriverRowWithBar(key string, calls int, p90, cost, maxCost 
 		barEmpty = barEmpty.Background(m.styles.SelBg)
 	}
 	bar := RenderRatioBar(cost, maxCost, barW, barFilled, barEmpty)
-	costTxt := PadLeft(FormatUSDAdaptive(cost), 8)
+	costTxt := PadLeft(FormatUSDAdaptive(cost), costW)
 	if selected {
 		costTxt = m.styles.RowSelected.Render(costTxt)
 	} else {
@@ -278,6 +312,15 @@ func (m Model) renderAuditAnomaliesPanel(outerW, outerH, page int, active bool) 
 		PadLeft("ERSP", 6),
 	)
 	lines := []string{m.styles.TableHeaderRow.Render(PadOrTruncateANSI(hdr, avail)) + " "}
+
+	if !m.hasAudit {
+		if m.auditErr != "" {
+			lines = append(lines, m.styles.Error.Render("  Fehler: "+Truncate(m.auditErr, maxInt(12, avail-10))))
+		} else {
+			lines = append(lines, m.styles.Muted.Render("  Audit-Daten werden geladen…"))
+		}
+		return RenderTitledBox(m.styles.Accent.Render("24h-Anomalien"), "", lines, outerW, outerH, active, m.styles)
+	}
 
 	items := m.auditAnomalyItems()
 	a := m.audit.Anomalies24h
@@ -334,9 +377,15 @@ func (m Model) auditPanel3Lines(avail int) []string {
 		}
 		out = append(out, m.styles.Muted.Render("  "+reason))
 	} else {
-		out = append(out, fmt.Sprintf("  Sessions:%d/%d · ctx:%d · Unwrapped:%d · Tee-Ign:%d",
-			au.SessionsUsingFilter, au.SessionsScanned, au.FilterInvocations,
-			au.UnwrappedHeavyCommands, au.TeeIgnoredReruns))
+		if avail < 56 {
+			out = append(out, fmt.Sprintf("  Sess:%d/%d · ctx:%d · Unwr:%d · Tee:%d",
+				au.SessionsUsingFilter, au.SessionsScanned, au.FilterInvocations,
+				au.UnwrappedHeavyCommands, au.TeeIgnoredReruns))
+		} else {
+			out = append(out, fmt.Sprintf("  Sessions:%d/%d · ctx:%d · Unwrapped:%d · Tee-Ign:%d",
+				au.SessionsUsingFilter, au.SessionsScanned, au.FilterInvocations,
+				au.UnwrappedHeavyCommands, au.TeeIgnoredReruns))
+		}
 		for i, sig := range au.CoachingSignals {
 			if i >= 2 {
 				break
@@ -351,11 +400,15 @@ func (m Model) auditPanel3Lines(avail int) []string {
 		out = append(out, m.styles.Muted.Render("  Keine Tee-Archive vorhanden."))
 	} else {
 		for _, tf := range m.audit.TeeFiles {
+			modDisp := tf.ModTime
+			if len(modDisp) >= 16 && modDisp[10] == 'T' {
+				modDisp = strings.Replace(modDisp[5:16], "T", " ", 1)
+			}
 			nameW := maxInt(10, avail-24)
 			out = append(out, fmt.Sprintf("  %s  %s  %s",
 				PadRight(tf.Name, nameW),
 				PadLeft(FormatBytesCompact(tf.SizeBytes), 7),
-				m.styles.Muted.Render(Truncate(tf.ModTime, 11)),
+				m.styles.Muted.Render(Truncate(modDisp, 11)),
 			))
 		}
 	}

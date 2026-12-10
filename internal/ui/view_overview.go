@@ -5,6 +5,7 @@ import (
 	"strings"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/mattn/go-runewidth"
 
 	"github.com/0Bu/ctx-filter/internal/data"
 )
@@ -47,26 +48,120 @@ func (m Model) renderOverviewTab() string {
 	return lipgloss.JoinVertical(lipgloss.Left, parts...)
 }
 
+func growUpTo(extra *int, cur *int, target int) {
+	if *extra <= 0 || target <= *cur {
+		return
+	}
+	need := target - *cur
+	if need > *extra {
+		need = *extra
+	}
+	*cur += need
+	*extra -= need
+}
+
 func (m Model) renderOverviewCompPanel(outerW, innerW, outerH int) string {
 	sec := m.overviewTotalsSection()
 	tod := m.snap.Today
 	wide := innerW >= 106
 	ultraNarrow := innerW < 66
 
+	oaModel := strings.TrimSpace(m.snap.Badges.OpenAIModel)
+	if oaModel == "" {
+		oaModel = "gpt-6-luna"
+	}
+	orModel := strings.TrimSpace(m.snap.Badges.OpenRouter)
+	if orModel == "" {
+		orModel = "—"
+	}
+
+	type compRow struct {
+		backend string
+		model   string
+		agg     data.Aggregate
+		tod     data.Aggregate
+		prov    string
+		bold    bool
+
+		callsTxt string
+		rfTxt    string
+		savTxt   string
+		pctTxt   string
+		durTxt   string
+		costTxt  string
+		netTxt   string
+	}
+
+	rawRows := []compRow{
+		{backend: "openai", model: oaModel, agg: sec.OpenAI, tod: tod.OpenAI, prov: "openai"},
+		{backend: "openrouter", model: orModel, agg: sec.OpenRouter, tod: tod.OpenRouter, prov: "openrouter"},
+		{backend: "local", model: "prestrip/map", agg: sec.Local, tod: tod.Local, prov: "local"},
+		{backend: "GESAMT", model: "", agg: sec.All, tod: tod.All, prov: "all", bold: true},
+	}
+
+	needBackend := runewidth.StringWidth("BACKEND")
+	needModel := runewidth.StringWidth("MODELL")
+	needCalls := runewidth.StringWidth("CALLS")
+	if wide && m.overviewScope == ScopeAll {
+		needCalls = runewidth.StringWidth("CALLS (HEU)")
+	}
+	needRF := runewidth.StringWidth("ROH → FILTER")
+	needSav := runewidth.StringWidth("GESPART")
+	needPct := 6 // "100.0%"
+	needDur := runewidth.StringWidth("Ø ZEIT")
+	needCost := runewidth.StringWidth("KOSTEN")
+	needNet := runewidth.StringWidth("NETTO ×5")
+
+	for i := range rawRows {
+		r := &rawRows[i]
+		r.callsTxt = FormatInt(int64(r.agg.Calls))
+		if m.overviewScope == ScopeAll {
+			r.callsTxt = fmt.Sprintf("%s (%d)", FormatInt(int64(r.agg.Calls)), r.tod.Calls)
+		}
+		r.rfTxt = fmt.Sprintf("%s→%s", FormatCompactTokens(r.agg.RawSum), FormatCompactTokens(r.agg.FilteredSum))
+		r.savTxt = FormatSignedCompactTokens(r.agg.SavedDirect)
+		r.pctTxt = FormatPct(r.agg.PctDirect)
+		r.durTxt = FormatDurationSmart(r.agg.AvgElapsedS)
+		r.costTxt = FormatUSDAdaptive(r.agg.CostSum)
+		r.netTxt = FormatSignedUSDAdaptive(r.agg.Net5x)
+
+		needBackend = maxInt(needBackend, runewidth.StringWidth(r.backend))
+		needModel = maxInt(needModel, runewidth.StringWidth(r.model))
+		needCalls = maxInt(needCalls, runewidth.StringWidth(r.callsTxt))
+		needRF = maxInt(needRF, runewidth.StringWidth(r.rfTxt))
+		needSav = maxInt(needSav, runewidth.StringWidth(r.savTxt))
+		needPct = maxInt(needPct, runewidth.StringWidth(r.pctTxt))
+		needDur = maxInt(needDur, runewidth.StringWidth(r.durTxt))
+		needCost = maxInt(needCost, runewidth.StringWidth(r.costTxt))
+		needNet = maxInt(needNet, runewidth.StringWidth(r.netTxt))
+	}
+
 	var (
-		backendW, callsW, rfW, savW, pctW, durW, costW, netW int
-		hdr                                                  string
+		backendW, modelW, callsW, rfW, savW, pctW, durW, costW, netW int
+		hdr                                                          string
 	)
 	switch {
 	case wide:
-		backendW, callsW, rfW, savW, pctW, durW, costW, netW = 21, 12, 17, 9, 6, 7, 9, 11
-		distributeExtra(innerW-101, &backendW, &callsW, &rfW, &savW, &pctW, &durW, &costW, &netW)
+		backendW, modelW, callsW, rfW, savW, pctW, durW, costW, netW = 10, 12, 11, 14, 9, 6, 6, 8, 10
+		extra := innerW - 96
+		growUpTo(&extra, &callsW, needCalls)
+		growUpTo(&extra, &rfW, needRF)
+		growUpTo(&extra, &savW, needSav)
+		growUpTo(&extra, &pctW, needPct)
+		growUpTo(&extra, &durW, needDur)
+		growUpTo(&extra, &costW, needCost)
+		growUpTo(&extra, &netW, needNet)
+		growUpTo(&extra, &modelW, needModel)
+		growUpTo(&extra, &backendW, needBackend)
+		distributeExtra(extra, &backendW, &modelW, &callsW, &rfW, &savW, &pctW, &durW, &costW, &netW)
+
 		callsHdr := "CALLS"
 		if m.overviewScope == ScopeAll {
 			callsHdr = "CALLS (HEU)"
 		}
-		hdr = fmt.Sprintf("  %s %s %s %s %s %s %s %s",
+		hdr = fmt.Sprintf("  %s %s %s %s %s %s %s %s %s",
 			PadRight("BACKEND", backendW),
+			PadRight("MODELL", modelW),
 			PadLeft(callsHdr, callsW),
 			PadLeft("ROH → FILTER", rfW),
 			PadLeft("GESPART", savW),
@@ -76,8 +171,15 @@ func (m Model) renderOverviewCompPanel(outerW, innerW, outerH int) string {
 			PadLeft("NETTO ×5", netW),
 		)
 	case ultraNarrow:
-		backendW, callsW, savW, pctW, costW, netW = 9, 7, 8, 5, 7, 10
-		distributeExtra(innerW-53, &backendW, &callsW, &savW, &pctW, &costW, &netW)
+		backendW, callsW, savW, pctW, costW, netW = 10, 7, 8, 6, 7, 10
+		extra := innerW - 55
+		growUpTo(&extra, &callsW, needCalls)
+		growUpTo(&extra, &savW, needSav)
+		growUpTo(&extra, &pctW, needPct)
+		growUpTo(&extra, &costW, needCost)
+		growUpTo(&extra, &netW, needNet)
+		growUpTo(&extra, &backendW, needBackend)
+		distributeExtra(extra, &backendW, &callsW, &savW, &pctW, &costW, &netW)
 		hdr = fmt.Sprintf("  %s %s %s %s %s %s",
 			PadRight("BACKEND", backendW),
 			PadLeft("CALLS", callsW),
@@ -87,98 +189,80 @@ func (m Model) renderOverviewCompPanel(outerW, innerW, outerH int) string {
 			PadLeft("NETTO×5", netW),
 		)
 	default:
-		backendW, callsW, savW, pctW, costW, netW = 15, 9, 9, 6, 8, 11
-		extra := innerW - 65
-		if extra > 0 {
-			addBackend := minInt(6, extra)
-			backendW += addBackend
-			extra -= addBackend
-			distributeExtra(extra, &backendW, &callsW, &savW, &pctW, &costW, &netW)
+		backendW, modelW, callsW, savW, pctW, costW, netW = 10, 9, 8, 8, 6, 7, 10
+		extra := innerW - 66
+		growUpTo(&extra, &callsW, needCalls)
+		growUpTo(&extra, &savW, needSav)
+		growUpTo(&extra, &pctW, needPct)
+		growUpTo(&extra, &costW, needCost)
+		growUpTo(&extra, &netW, needNet)
+		growUpTo(&extra, &modelW, needModel)
+		growUpTo(&extra, &backendW, needBackend)
+		if m.overviewScope == ScopeAll {
+			growUpTo(&extra, &callsW, 11)
 		}
-		hdr = fmt.Sprintf("  %s %s %s %s %s %s",
+		distributeExtra(extra, &backendW, &modelW, &callsW, &savW, &pctW, &costW, &netW)
+		callsHdr := "CALLS"
+		if m.overviewScope == ScopeAll && callsW >= 11 {
+			callsHdr = "CALLS (HEU)"
+		}
+		hdr = fmt.Sprintf("  %s %s %s %s %s %s %s",
 			PadRight("BACKEND", backendW),
-			PadLeft("CALLS", callsW),
+			PadRight("MODELL", modelW),
+			PadLeft(callsHdr, callsW),
 			PadLeft("GESPART", savW),
 			PadLeft("%", pctW),
 			PadLeft("KOSTEN", costW),
-			PadLeft("NETTO×5", netW),
+			PadLeft("NETTO ×5", netW),
 		)
-	}
-
-	orBadge := strings.TrimSpace(m.snap.Badges.OpenRouter)
-	orLabel := "openrouter"
-	if orBadge != "" {
-		cand := "openrouter (" + orBadge + ")"
-		if len([]rune(cand)) <= 21 {
-			orLabel = cand
-		} else {
-			orLabel = Truncate("openrouter ("+orBadge, 20) + ")"
-		}
-	}
-
-	rows := []struct {
-		label      string
-		shortLabel string
-		agg        data.Aggregate
-		tod        data.Aggregate
-		prov       string
-		bold       bool
-	}{
-		{"openai (gpt-6-luna)", "openai", sec.OpenAI, tod.OpenAI, "openai", false},
-		{orLabel, "openrouter", sec.OpenRouter, tod.OpenRouter, "openrouter", false},
-		{"local (prestrip/map)", "local", sec.Local, tod.Local, "local", false},
-		{"GESAMT", "GESAMT", sec.All, tod.All, "all", true},
 	}
 
 	lines := make([]string, 0, 5)
 	lines = append(lines, m.styles.TableHeaderRow.Render(PadOrTruncateANSI(hdr, innerW)))
 
-	for _, r := range rows {
-		callsTxt := FormatInt(int64(r.agg.Calls))
-		if m.overviewScope == ScopeAll {
-			callsTxt = fmt.Sprintf("%s (%d)", FormatInt(int64(r.agg.Calls)), r.tod.Calls)
-		}
-		savTxt := FormatSignedCompactTokens(r.agg.SavedDirect)
-		pctTxt := FormatPct(r.agg.PctDirect)
-		costTxt := FormatUSDAdaptive(r.agg.CostSum)
-		netTxt := FormatSignedUSDAdaptive(r.agg.Net5x)
-
+	for _, r := range rawRows {
 		switch {
 		case wide:
-			rohFilt := fmt.Sprintf("%s→%s", FormatCompactTokens(r.agg.RawSum), FormatCompactTokens(r.agg.FilteredSum))
 			cells := []styledCell{
-				{text: r.label, fg: m.providerColor(r.prov), bold: r.bold, w: backendW},
-				{text: callsTxt, bold: r.bold, align: 1, w: callsW},
-				{text: rohFilt, fg: &m.styles.MutedColor, bold: r.bold, align: 1, w: rfW},
-				{text: savTxt, fg: m.signedColor(float64(r.agg.SavedDirect)), bold: r.bold, align: 1, w: savW},
-				{text: pctTxt, fg: m.savingsColor(r.agg.PctDirect), bold: r.bold, align: 1, w: pctW},
-				{text: FormatDurationSmart(r.agg.AvgElapsedS), fg: m.latencyColor(r.agg.AvgElapsedS), bold: r.bold, align: 1, w: durW},
-				{text: costTxt, bold: r.bold, align: 1, w: costW},
-				{text: netTxt, fg: m.signedColor(r.agg.Net5x), bold: true, align: 1, w: netW},
+				{text: r.backend, fg: m.providerColor(r.prov), bold: r.bold, w: backendW},
+				{text: r.model, bold: r.bold, w: modelW},
+				{text: r.callsTxt, bold: r.bold, align: 1, w: callsW},
+				{text: r.rfTxt, fg: &m.styles.MutedColor, bold: r.bold, align: 1, w: rfW},
+				{text: r.savTxt, fg: m.signedColor(float64(r.agg.SavedDirect)), bold: r.bold, align: 1, w: savW},
+				{text: r.pctTxt, fg: m.savingsColor(r.agg.PctDirect), bold: r.bold, align: 1, w: pctW},
+				{text: r.durTxt, fg: m.latencyColor(r.agg.AvgElapsedS), bold: r.bold, align: 1, w: durW},
+				{text: r.costTxt, bold: r.bold, align: 1, w: costW},
+				{text: r.netTxt, fg: m.signedColor(r.agg.Net5x), bold: true, align: 1, w: netW},
 			}
 			lines = append(lines, m.renderStyledRow(cells, innerW, false))
 		case ultraNarrow:
-			narrowCalls := FormatCompactTokens(int64(r.agg.Calls))
-			if m.overviewScope == ScopeAll && len(fmt.Sprintf("%d(%d)", r.agg.Calls, r.tod.Calls)) <= callsW {
-				narrowCalls = fmt.Sprintf("%d(%d)", r.agg.Calls, r.tod.Calls)
+			narrowCalls := r.callsTxt
+			if runewidth.StringWidth(narrowCalls) > callsW {
+				compactPair := fmt.Sprintf("%d(%d)", r.agg.Calls, r.tod.Calls)
+				if m.overviewScope == ScopeAll && runewidth.StringWidth(compactPair) <= callsW {
+					narrowCalls = compactPair
+				} else {
+					narrowCalls = FormatCompactTokens(int64(r.agg.Calls))
+				}
 			}
 			cells := []styledCell{
-				{text: r.shortLabel, fg: m.providerColor(r.prov), bold: r.bold, w: backendW},
+				{text: r.backend, fg: m.providerColor(r.prov), bold: r.bold, w: backendW},
 				{text: narrowCalls, bold: r.bold, align: 1, w: callsW},
-				{text: savTxt, fg: m.signedColor(float64(r.agg.SavedDirect)), bold: r.bold, align: 1, w: savW},
-				{text: pctTxt, fg: m.savingsColor(r.agg.PctDirect), bold: r.bold, align: 1, w: pctW},
-				{text: costTxt, bold: r.bold, align: 1, w: costW},
-				{text: netTxt, fg: m.signedColor(r.agg.Net5x), bold: true, align: 1, w: netW},
+				{text: r.savTxt, fg: m.signedColor(float64(r.agg.SavedDirect)), bold: r.bold, align: 1, w: savW},
+				{text: r.pctTxt, fg: m.savingsColor(r.agg.PctDirect), bold: r.bold, align: 1, w: pctW},
+				{text: r.costTxt, bold: r.bold, align: 1, w: costW},
+				{text: r.netTxt, fg: m.signedColor(r.agg.Net5x), bold: true, align: 1, w: netW},
 			}
 			lines = append(lines, m.renderStyledRow(cells, innerW, false))
 		default:
 			cells := []styledCell{
-				{text: r.label, fg: m.providerColor(r.prov), bold: r.bold, w: backendW},
-				{text: callsTxt, bold: r.bold, align: 1, w: callsW},
-				{text: savTxt, fg: m.signedColor(float64(r.agg.SavedDirect)), bold: r.bold, align: 1, w: savW},
-				{text: pctTxt, fg: m.savingsColor(r.agg.PctDirect), bold: r.bold, align: 1, w: pctW},
-				{text: costTxt, bold: r.bold, align: 1, w: costW},
-				{text: netTxt, fg: m.signedColor(r.agg.Net5x), bold: true, align: 1, w: netW},
+				{text: r.backend, fg: m.providerColor(r.prov), bold: r.bold, w: backendW},
+				{text: r.model, bold: r.bold, w: modelW},
+				{text: r.callsTxt, bold: r.bold, align: 1, w: callsW},
+				{text: r.savTxt, fg: m.signedColor(float64(r.agg.SavedDirect)), bold: r.bold, align: 1, w: savW},
+				{text: r.pctTxt, fg: m.savingsColor(r.agg.PctDirect), bold: r.bold, align: 1, w: pctW},
+				{text: r.costTxt, bold: r.bold, align: 1, w: costW},
+				{text: r.netTxt, fg: m.signedColor(r.agg.Net5x), bold: true, align: 1, w: netW},
 			}
 			lines = append(lines, m.renderStyledRow(cells, innerW, false))
 		}
@@ -270,10 +354,14 @@ func (m Model) renderOverviewMidSection(w, midH int) string {
 	leftInner := maxInt(20, leftW-4)
 	rightInner := maxInt(20, rightW-4)
 
-	sparkW := 7
-	if leftInner >= 50 {
-		sparkW = 10
+	dataN := maxInt(7, len(callsS))
+	maxSparkW := 7
+	if leftInner >= 60 {
+		maxSparkW = minInt(30, leftInner-44)
+	} else if leftInner >= 50 {
+		maxSparkW = 10
 	}
+	sparkW := maxInt(7, minInt(dataN, maxSparkW))
 	leftLines := []string{
 		fmt.Sprintf("Calls/d  %s  %s heute · Ø %.0f/d",
 			RenderSparkline(callsS, sparkW, m.styles.Sparkline),
@@ -290,6 +378,9 @@ func (m Model) renderOverviewMidSection(w, midH int) string {
 		fmt.Sprintf("Ersparn  %s  %.1f%% heute · %.1f%% / 24h",
 			RenderSparkline(pctS, sparkW, m.styles.Success),
 			m.snap.Today.All.PctDirect, pct24h),
+	}
+	for i := range leftLines {
+		leftLines[i] = PadOrTruncateANSI(leftLines[i], leftInner)
 	}
 	leftPanel := RenderTitledBox(
 		m.styles.Accent.Render(fmt.Sprintf("%d-Tage-Trend (Sparklines)", m.auditDays)),
@@ -308,27 +399,46 @@ func (m Model) renderOverviewMidSection(w, midH int) string {
 	if len(modeParts) > 0 {
 		modeStr = strings.Join(modeParts, " · ")
 	}
+	tightRight := rightInner < 56
 	anomLine := m.styles.Muted.Render("Anom 24h  lädt…")
 	if m.hasAudit {
 		a := m.audit.Anomalies24h
 		if len(a.LargePayloads) > 0 || len(a.SlowCalls) > 0 || len(a.LowSavings) > 0 || a.DuplicateSuspects > 0 {
-			anomLine = fmt.Sprintf("%s %s",
-				m.styles.Warning.Render("Anom 24h !"),
-				fmt.Sprintf(">60k:%d · >20s:%d · <20%%:%d · Dupl:%d · Tee:%d",
-					len(a.LargePayloads), len(a.SlowCalls), len(a.LowSavings), a.DuplicateSuspects, len(m.audit.TeeFiles)),
-			)
+			if tightRight {
+				anomLine = fmt.Sprintf("%s %s",
+					m.styles.Warning.Render("Anom 24h!"),
+					fmt.Sprintf(">60k:%d >20s:%d <20%%:%d Dup:%d T:%d",
+						len(a.LargePayloads), len(a.SlowCalls), len(a.LowSavings), a.DuplicateSuspects, len(m.audit.TeeFiles)),
+				)
+			} else {
+				anomLine = fmt.Sprintf("%s %s",
+					m.styles.Warning.Render("Anom 24h !"),
+					fmt.Sprintf(">60k:%d · >20s:%d · <20%%:%d · Dupl:%d · Tee:%d",
+						len(a.LargePayloads), len(a.SlowCalls), len(a.LowSavings), a.DuplicateSuspects, len(m.audit.TeeFiles)),
+				)
+			}
 		} else {
 			anomLine = fmt.Sprintf("%s keine Ausreißer · Tee:%d",
 				m.styles.Success.Render("Anom 24h ✓"), len(m.audit.TeeFiles))
 		}
 	}
 
-	rightLines := []string{
-		fmt.Sprintf("Lokal     map:%d · strip:%d · cache:%d · direct:%d",
-			lb.Map, lb.PassStrip, lb.CacheHit, lb.PassDirect),
-		fmt.Sprintf("Prestrip  %s gesamt · %s heute (vor API)",
+	lokalLine := fmt.Sprintf("Lokal     map:%d · strip:%d · cache:%d · direct:%d",
+		lb.Map, lb.PassStrip, lb.CacheHit, lb.PassDirect)
+	prestripLine := fmt.Sprintf("Prestrip  %s gesamt · %s heute (vor API)",
+		m.styles.Cyan.Render("+"+FormatCompactTokens(lb.PrestripTotalTokens)),
+		"+"+FormatCompactTokens(lb.PrestripTodayTokens))
+	if tightRight {
+		lokalLine = fmt.Sprintf("Lokal     map:%d · strip:%d · cache:%d · pd:%d",
+			lb.Map, lb.PassStrip, lb.CacheHit, lb.PassDirect)
+		prestripLine = fmt.Sprintf("Prestrip  %s ges. · %s heute",
 			m.styles.Cyan.Render("+"+FormatCompactTokens(lb.PrestripTotalTokens)),
-			"+"+FormatCompactTokens(lb.PrestripTodayTokens)),
+			"+"+FormatCompactTokens(lb.PrestripTodayTokens))
+	}
+
+	rightLines := []string{
+		lokalLine,
+		prestripLine,
 		anomLine,
 		fmt.Sprintf("Top-Modi  %s", m.styles.Muted.Render(modeStr)),
 	}

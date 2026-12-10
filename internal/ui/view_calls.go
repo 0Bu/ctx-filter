@@ -51,15 +51,26 @@ func (m Model) renderCallsTab() string {
 		sortChip := m.styles.Cyan.Render("[s/S] " + m.callSort.LabelWithArrow(m.callSortRev))
 		hitsStr := m.styles.Bold.Render(fmt.Sprintf("%d Treffer", len(calls)))
 
-		if m.width >= 115 {
-			filterBar = " " + strings.Join([]string{
+		if m.width >= 135 {
+			chipsStr := " " + strings.Join([]string{
+				chip("[b]", be, m.callBackend != ""),
+				chip("[o]", Truncate(mo, 14), m.callMode != ""),
+				chip("[w]", Truncate(ws, 24), m.callWs != ""),
+				chip("[/]", Truncate(q, 20), m.callSearch != ""),
+				sortChip,
+				chip("[i] Insp", inspVal, inspOpen),
+			}, "  ")
+			filterBar = joinLeftRight(chipsStr, hitsStr+" ", m.width)
+		} else if m.width >= 115 {
+			chipsStr := " " + strings.Join([]string{
 				chip("[b]", be, m.callBackend != ""),
 				chip("[o]", Truncate(mo, 10), m.callMode != ""),
 				chip("[w]", Truncate(ws, 16), m.callWs != ""),
 				chip("[/]", Truncate(q, 14), m.callSearch != ""),
 				sortChip,
 				chip("[i] Insp", inspVal, inspOpen),
-			}, "  ") + "   " + hitsStr
+			}, "  ")
+			filterBar = joinLeftRight(chipsStr, hitsStr+" ", m.width)
 		} else {
 			parts := []string{
 				chip("[b]", be, m.callBackend != ""),
@@ -71,8 +82,9 @@ func (m Model) renderCallsTab() string {
 			if m.width >= 96 {
 				parts = append(parts, chip("[i]", inspVal, inspOpen))
 			}
-			parts = append(parts, fmt.Sprintf("(%d)", len(calls)))
-			filterBar = " " + strings.Join(parts, " ")
+			chipsStr := " " + strings.Join(parts, " ")
+			hitsCompact := m.styles.Bold.Render(fmt.Sprintf("(%d)", len(calls))) + " "
+			filterBar = joinLeftRight(chipsStr, hitsCompact, m.width)
 		}
 	}
 	filterBar = PadOrTruncateANSI(filterBar, m.width)
@@ -139,18 +151,33 @@ func (m Model) renderCallsTableHeader(availW int, cols callsTableCols, showSortA
 		return PadRight(txt, colWidthForCallSort(cols, s))
 	}
 
+	slugHdr := "MODUS / SLUG"
+	if cols.slugW < 9 {
+		slugHdr = "MODUS"
+	} else if cols.slugW < 12 {
+		slugHdr = "MOD/SLUG"
+	}
+	savTitle := "GESPART"
+	if showSortArrow && m.callSort == SortSaved && cols.savW < 8 {
+		savTitle = "GESP"
+	}
+	durTitle := "DAUER"
+	if showSortArrow && m.callSort == SortDuration && cols.durW < 6 {
+		durTitle = "DAU"
+	}
+
 	parts := []string{
 		colTitle("ZEIT", SortTime, false),
 		PadRight("PROV", cols.provW),
-		PadRight("MODUS / SLUG", cols.slugW),
+		PadRight(slugHdr, cols.slugW),
 	}
 	if cols.showWS {
 		parts = append(parts, colTitle("WORKSPACE", SortWorkspace, false))
 	}
 	parts = append(parts,
-		colTitle("GESPART", SortSaved, true),
+		colTitle(savTitle, SortSaved, true),
 		PadLeft("%", cols.pctW),
-		colTitle("DAUER", SortDuration, true),
+		colTitle(durTitle, SortDuration, true),
 	)
 	if cols.showCost {
 		parts = append(parts, colTitle("KOSTEN", SortCost, true))
@@ -192,6 +219,9 @@ func (m Model) renderCallTableRow(c data.CallEntry, availW int, cols callsTableC
 	ts := c.TSShort
 	if ts == "" {
 		ts = c.TS
+		if len(ts) >= 19 && ts[10] == 'T' {
+			ts = strings.Replace(ts[5:19], "T", " ", 1)
+		}
 	}
 	if cols.compactTS && len(ts) >= 11 {
 		ts = ts[:11]
@@ -280,9 +310,18 @@ func (m Model) renderCallInspectorPane(c *data.CallEntry, outerW, outerH int) st
 	net5x := callNet5xUSD(*c, m.snap.FrontierPricePerM)
 
 	tsDisp := c.TS
-	if len(tsDisp) >= 19 {
-		tsDisp = strings.Replace(tsDisp[:19], "T", " ", 1)
+	if len(tsDisp) >= 19 && tsDisp[10] == 'T' {
+		if innerW < 32 {
+			tsDisp = strings.Replace(tsDisp[5:19], "T", " ", 1)
+		} else {
+			tsDisp = strings.Replace(tsDisp[:19], "T", " ", 1)
+		}
 	}
+	enterHint := "[Enter] Vollbild"
+	if innerW < 36 {
+		enterHint = "[Enter] Det"
+	}
+	showDividers := outerH-2 >= 14
 
 	lines := []string{
 		fmt.Sprintf("%s · %s", m.styles.Muted.Render(tsDisp), m.styleProvider(c.Provider, c.Provider, true)),
@@ -291,7 +330,11 @@ func (m Model) renderCallInspectorPane(c *data.CallEntry, outerW, outerH int) st
 		fmt.Sprintf("Tier     %s · Spool %s", c.Tier, spoolStr),
 		fmt.Sprintf("Repo     %s", m.styles.Bold.Render(Truncate(c.Workspace, maxInt(10, innerW-9)))),
 		fmt.Sprintf("CWD      %s", m.styles.Muted.Render(Truncate(c.CWD, maxInt(10, innerW-9)))),
-		m.styles.Divider.Render(strings.Repeat("─", innerW)),
+	}
+	if showDividers {
+		lines = append(lines, m.styles.Divider.Render(strings.Repeat("─", innerW)))
+	}
+	lines = append(lines,
 		fmt.Sprintf("Roh      %s   Prestrip %s",
 			PadLeft(FormatCompactTokens(c.RawTokens), 7),
 			m.styles.Cyan.Render(FormatCompactTokens(c.PrestripSavedTokens))),
@@ -304,12 +347,16 @@ func (m Model) renderCallInspectorPane(c *data.CallEntry, outerW, outerH int) st
 			FormatCompactTokens(c.CompletionTokens),
 			FormatCompactTokens(c.ReasoningTokens),
 			FormatCompactTokens(c.CacheHitTokens)),
-		m.styles.Divider.Render(strings.Repeat("─", innerW)),
+	)
+	if showDividers {
+		lines = append(lines, m.styles.Divider.Render(strings.Repeat("─", innerW)))
+	}
+	lines = append(lines,
 		fmt.Sprintf("Dauer    %s   Kosten %s",
 			m.styleLatency(c.ElapsedS, FormatDuration(c.ElapsedS)),
 			FormatUSD(c.CostUSD)),
-		fmt.Sprintf("Netto×5  %s   [Enter] Vollbild", m.renderSignedUSDStyled(net5x)),
-	}
+		fmt.Sprintf("Netto×5  %s   %s", m.renderSignedUSDStyled(net5x), enterHint),
+	)
 	for i := range lines {
 		lines[i] = ansi.Truncate(lines[i], innerW, "…")
 	}

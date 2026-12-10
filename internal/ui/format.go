@@ -181,7 +181,19 @@ func FormatPct(p float64) string {
 	return fmt.Sprintf("%.1f%%", p)
 }
 
+func sanitizeSingleLine(s string) string {
+	if !strings.ContainsAny(s, "\r\n\t") {
+		return s
+	}
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\t", " ")
+	return s
+}
+
 func Truncate(s string, maxCols int) string {
+	s = sanitizeSingleLine(s)
 	if maxCols <= 0 {
 		return ""
 	}
@@ -213,6 +225,7 @@ func PadLeft(s string, width int) string {
 }
 
 func PadOrTruncateANSI(s string, width int) string {
+	s = sanitizeSingleLine(s)
 	if width <= 0 {
 		return ""
 	}
@@ -423,32 +436,46 @@ func RenderTitledBox(titleLeft, titleRight string, lines []string, outerW, outer
 
 	// Top border: ╭─ <left> ─── <right> ─╮
 	var topLine string
-	leftPart := ""
-	if titleLeft != "" {
-		leftPart = " " + titleLeft + " "
-	}
-	rightPart := ""
-	if titleRight != "" {
-		rightPart = " " + titleRight + " "
-	}
+	leftRaw := sanitizeSingleLine(titleLeft)
+	rightRaw := sanitizeSingleLine(titleRight)
 	maxTextW := maxInt(2, innerBoxW-2)
-	lw := lipgloss.Width(leftPart)
-	rw := lipgloss.Width(rightPart)
+
+	leftPad := 0
+	if leftRaw != "" {
+		leftPad = 2
+	}
+	rightPad := 0
+	if rightRaw != "" {
+		rightPad = 2
+	}
+	lw := lipgloss.Width(leftRaw) + leftPad
+	rw := lipgloss.Width(rightRaw) + rightPad
 	if lw+rw+1 > maxTextW {
-		// Shrink rightPart first, then leftPart
+		// Shrink rightRaw first, then leftRaw before wrapping in spaces so padding survives truncation
 		availRight := maxInt(0, maxTextW-lw-1)
-		if availRight < 4 {
-			rightPart = ""
+		if availRight < 4 || rightRaw == "" {
+			rightRaw = ""
+			rightPad = 0
 			rw = 0
 		} else {
-			rightPart = ansi.Truncate(rightPart, availRight, "…")
-			rw = lipgloss.Width(rightPart)
+			rightRaw = ansi.Truncate(rightRaw, availRight-2, "…")
+			rw = lipgloss.Width(rightRaw) + 2
 		}
-		if lw+rw > maxTextW {
-			leftPart = ansi.Truncate(leftPart, maxInt(1, maxTextW-rw), "…")
-			lw = lipgloss.Width(leftPart)
+		if lw+rw > maxTextW && leftRaw != "" {
+			availLeft := maxInt(1, maxTextW-rw-2)
+			leftRaw = ansi.Truncate(leftRaw, availLeft, "…")
+			lw = lipgloss.Width(leftRaw) + 2
 		}
 	}
+	leftPart := ""
+	if leftRaw != "" {
+		leftPart = " " + leftRaw + " "
+	}
+	rightPart := ""
+	if rightRaw != "" {
+		rightPart = " " + rightRaw + " "
+	}
+
 	fillDash := innerBoxW - 1 - lw - rw
 	if rightPart != "" {
 		fillDash--
@@ -468,13 +495,17 @@ func RenderTitledBox(titleLeft, titleRight string, lines []string, outerW, outer
 		topB.WriteString(rightPart)
 		topB.WriteString(borderStyle.Render("─"))
 	}
-	// Ensure exact innerBoxW width before closing corner
+	// Ensure exact innerBoxW width before closing corner so ╮ is never truncated off
 	curInnerW := lipgloss.Width(topB.String()) - 1 // minus leading ╭
-	if curInnerW < innerBoxW {
-		topB.WriteString(borderStyle.Render(strings.Repeat("─", innerBoxW-curInnerW)))
+	if curInnerW > innerBoxW {
+		topLine = ansi.Truncate(topB.String(), outerW-1, "") + borderStyle.Render("╮")
+	} else {
+		if curInnerW < innerBoxW {
+			topB.WriteString(borderStyle.Render(strings.Repeat("─", innerBoxW-curInnerW)))
+		}
+		topB.WriteString(borderStyle.Render("╮"))
+		topLine = topB.String()
 	}
-	topB.WriteString(borderStyle.Render("╮"))
-	topLine = ansi.Truncate(topB.String(), outerW, "")
 
 	rows := make([]string, 0, outerH)
 	rows = append(rows, topLine)

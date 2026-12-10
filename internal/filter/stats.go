@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/0Bu/ctx-filter/internal/data"
+	"github.com/mattn/go-runewidth"
 )
 
 // RawEntry represents one JSONL log record from stats.jsonl or spool/*.jsonl.
@@ -904,9 +905,10 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 		DefaultBackend:    defaultBackend,
 		FallbackEnabled:   fallbackEnabled,
 		Badges: data.Badges{
-			OpenAI:     OpenAIBadgeLabel(),
-			OpenRouter: OpenRouterBadgeLabel(),
-			Local:      "0-API",
+			OpenAI:      OpenAIBadgeLabel(),
+			OpenAIModel: ResolveOpenAIModel(),
+			OpenRouter:  OpenRouterBadgeLabel(),
+			Local:       "0-API",
 		},
 		Totals: data.TotalsSection{
 			All:        totalsAll,
@@ -1169,26 +1171,47 @@ func providerStatusBadge(useColor bool, keyOK bool, cd *QuotaCooldown) string {
 	return ansiColor(useColor, "● Key fehlt", "1", "31")
 }
 
-func openRouterRowLabel(maxRunes int) string {
-	short := ShortOpenRouterModelLabel(ResolveOpenRouterModel())
-	full := "openrouter (" + short + ")"
-	runes := []rune(full)
-	if len(runes) <= maxRunes {
-		return full
+func cleanSingleLine(s string) string {
+	if !strings.ContainsAny(s, "\r\n\t") {
+		return s
 	}
-	if maxRunes <= 14 {
-		return "openrouter"
+	s = strings.ReplaceAll(s, "\r\n", " ")
+	s = strings.ReplaceAll(s, "\r", " ")
+	s = strings.ReplaceAll(s, "\n", " ")
+	s = strings.ReplaceAll(s, "\t", " ")
+	return s
+}
+
+func padRightDisplay(s string, width int) string {
+	s = cleanSingleLine(s)
+	w := runewidth.StringWidth(s)
+	if w >= width {
+		return s
 	}
-	// Keep "openrouter (" + truncated model + "…)"
-	keep := maxRunes - len([]rune("openrouter (…)"))
-	if keep < 1 {
-		return string(runes[:maxRunes])
+	return s + strings.Repeat(" ", width-w)
+}
+
+func padLeftDisplay(s string, width int) string {
+	s = cleanSingleLine(s)
+	w := runewidth.StringWidth(s)
+	if w >= width {
+		return s
 	}
-	sRunes := []rune(short)
-	if len(sRunes) > keep {
-		short = string(sRunes[:keep])
+	return strings.Repeat(" ", width-w) + s
+}
+
+func truncDisplay(s string, maxCols int) string {
+	s = cleanSingleLine(s)
+	if maxCols <= 0 {
+		return ""
 	}
-	return "openrouter (" + short + "…)"
+	if runewidth.StringWidth(s) <= maxCols {
+		return s
+	}
+	if maxCols == 1 {
+		return "…"
+	}
+	return runewidth.Truncate(s, maxCols, "…")
 }
 
 func formatOpenRouterBalanceText(c func(string, ...string) string, bal *data.Balance) string {
@@ -1324,25 +1347,52 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 	oaBadge := c("OpenAI: "+OpenAIBadgeLabel(), "1", "96")
 	locBadge := c("Lokal: 0-API", "1", "90")
 
-	section := func(title string) {
+	section := func(title string, ruleW int) {
 		out = append(out, "\n"+c(title, "1", "36"))
-		out = append(out, c(strings.Repeat("─", 124), "90"))
+		out = append(out, c(strings.Repeat("─", maxInt(124, ruleW)), "90"))
+	}
+	makeSep := func(widths []int) string {
+		segs := make([]string, len(widths))
+		for i, w := range widths {
+			segs[i] = strings.Repeat("─", w)
+		}
+		return c("  "+strings.Join(segs, "─┼─"), "90")
+	}
+	tableWidth := func(widths []int) int {
+		if len(widths) == 0 {
+			return 0
+		}
+		total := 2 + (len(widths)-1)*3
+		for _, w := range widths {
+			total += w
+		}
+		return total
 	}
 
 	out = append(out, fmt.Sprintf("%s  [%s · %s · %s]", c("━━ ctx-filter Statistik (OpenAI + OpenRouter + Lokal) ━━", "1", "96"), oaBadge, orBadge, locBadge))
 
-	section("1. Backend-Vergleich")
-	hdr := fmt.Sprintf("  %-21s │ %11s │ %19s │ %19s │ %6s │ %8s │ %8s │ %10s",
-		"Backend", "Calls (Heu)", "Roh → Filter", "Gespart", "Ø Zeit", "Heute $", "Gesamt $", "Netto (×5)")
-	out = append(out, c(hdr, "2"))
-	sepRow := c(fmt.Sprintf("  %s─┼─%s─┼─%s─┼─%s─┼─%s─┼─%s─┼─%s─┼─%s",
-		strings.Repeat("─", 21), strings.Repeat("─", 11), strings.Repeat("─", 19),
-		strings.Repeat("─", 19), strings.Repeat("─", 6), strings.Repeat("─", 8),
-		strings.Repeat("─", 8), strings.Repeat("─", 10)), "90")
-	out = append(out, sepRow)
+	oaModel := ResolveOpenAIModel()
+	orModel := ShortOpenRouterModelLabel(ResolveOpenRouterModel())
+	if strings.TrimSpace(orModel) == "" {
+		orModel = "—"
+	}
 
-	pipe := c("│", "90")
-	formatCompRow := func(label string, sub []RawEntry, colorCode string, bold bool) string {
+	type compRowData struct {
+		backend   string
+		model     string
+		callsStr  string
+		rfStr     string
+		savedStr  string
+		avgStr    string
+		dailyStr  string
+		totalStr  string
+		netStr    string
+		colorCode string
+		bold      bool
+		savedNeg  bool
+		netNeg    bool
+	}
+	buildCompRow := func(backend, model string, sub []RawEntry, colorCode string, bold bool) compRowData {
 		agg := AggregateEntries(sub)
 		var subToday []RawEntry
 		for _, e := range sub {
@@ -1351,81 +1401,194 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 			}
 		}
 		tAgg := AggregateEntries(subToday)
-		callsStr := fmt.Sprintf("%d (%d)", agg.Calls, tAgg.Calls)
-		rfStr := fmt.Sprintf("%s → %s", formatCommaInt64(agg.RawSum), formatCommaInt64(agg.FilteredSum))
-		savedStr := fmt.Sprintf("%s (%.1f%%)", formatSignedCommaInt64(agg.SavedDirect), agg.PctDirect)
-		avgStr := fmt.Sprintf("%.1fs", agg.AvgElapsedS)
-		dailyStr := fmt.Sprintf("$%.4f", tAgg.CostSum)
-		totalStr := fmt.Sprintf("$%.4f", agg.CostSum)
-		netStr := fmt.Sprintf("$%+.4f", agg.Net5x)
-
-		lblCol := c(fmt.Sprintf("%-21s", label), colorCode)
-		netCode := "92"
-		if agg.Net5x < 0 {
-			netCode = "31"
+		return compRowData{
+			backend:   backend,
+			model:     model,
+			callsStr:  fmt.Sprintf("%d (%d)", agg.Calls, tAgg.Calls),
+			rfStr:     fmt.Sprintf("%s → %s", formatCommaInt64(agg.RawSum), formatCommaInt64(agg.FilteredSum)),
+			savedStr:  fmt.Sprintf("%s (%.1f%%)", formatSignedCommaInt64(agg.SavedDirect), agg.PctDirect),
+			avgStr:    fmt.Sprintf("%.1fs", agg.AvgElapsedS),
+			dailyStr:  fmt.Sprintf("$%.4f", tAgg.CostSum),
+			totalStr:  fmt.Sprintf("$%.4f", agg.CostSum),
+			netStr:    fmt.Sprintf("$%+.4f", agg.Net5x),
+			colorCode: colorCode,
+			bold:      bold,
+			savedNeg:  agg.SavedDirect < 0,
+			netNeg:    agg.Net5x < 0,
 		}
-		netCol := c(fmt.Sprintf("%10s", netStr), netCode)
-		if bold {
-			lblCol = c(fmt.Sprintf("%-21s", label), "1", colorCode)
-			netCol = c(fmt.Sprintf("%10s", netStr), "1", netCode)
-		}
-		savCode := "92"
-		if agg.SavedDirect < 0 {
-			savCode = "31"
-		}
-		savCol := c(fmt.Sprintf("%19s", savedStr), savCode)
-		return fmt.Sprintf("  %s %s %11s %s %19s %s %s %s %6s %s %8s %s %8s %s %s",
-			lblCol, pipe, callsStr, pipe, rfStr, pipe, savCol, pipe, avgStr, pipe, dailyStr, pipe, totalStr, pipe, netCol)
 	}
 
-	orRowLbl := openRouterRowLabel(21)
-	out = append(out, formatCompRow("openai (gpt-6-luna)", oaEntries, "96", false))
-	out = append(out, formatCompRow(orRowLbl, orEntries, "33", false))
-	out = append(out, formatCompRow("local (prestrip/map)", locEntries, "90", false))
+	compRows := []compRowData{
+		buildCompRow("openai", oaModel, oaEntries, "96", false),
+		buildCompRow("openrouter", orModel, orEntries, "33", false),
+		buildCompRow("local", "prestrip/map", locEntries, "90", false),
+		buildCompRow("GESAMT", "", entries, "97", true),
+	}
+
+	w1 := []int{10, 12, 11, 19, 19, 6, 8, 8, 10}
+	for _, r := range compRows {
+		w1[0] = maxInt(w1[0], runewidth.StringWidth(r.backend))
+		w1[1] = maxInt(w1[1], runewidth.StringWidth(r.model))
+		w1[2] = maxInt(w1[2], runewidth.StringWidth(r.callsStr))
+		w1[3] = maxInt(w1[3], runewidth.StringWidth(r.rfStr))
+		w1[4] = maxInt(w1[4], runewidth.StringWidth(r.savedStr))
+		w1[5] = maxInt(w1[5], runewidth.StringWidth(r.avgStr))
+		w1[6] = maxInt(w1[6], runewidth.StringWidth(r.dailyStr))
+		w1[7] = maxInt(w1[7], runewidth.StringWidth(r.totalStr))
+		w1[8] = maxInt(w1[8], runewidth.StringWidth(r.netStr))
+	}
+
+	section("1. Backend-Vergleich", tableWidth(w1))
+	hdr := fmt.Sprintf("  %s │ %s │ %s │ %s │ %s │ %s │ %s │ %s │ %s",
+		padRightDisplay("Backend", w1[0]),
+		padRightDisplay("Modell", w1[1]),
+		padLeftDisplay("Calls (Heu)", w1[2]),
+		padLeftDisplay("Roh → Filter", w1[3]),
+		padLeftDisplay("Gespart", w1[4]),
+		padLeftDisplay("Ø Zeit", w1[5]),
+		padLeftDisplay("Heute $", w1[6]),
+		padLeftDisplay("Gesamt $", w1[7]),
+		padLeftDisplay("Netto (×5)", w1[8]),
+	)
+	out = append(out, c(hdr, "2"))
+	sepRow := makeSep(w1)
 	out = append(out, sepRow)
-	out = append(out, formatCompRow("GESAMT", entries, "97", true))
 
-	section("2. Tagesbilanz & Kontext (OpenAI + OpenRouter + Lokal)")
-	tHdr := fmt.Sprintf("  %-21s │ %5s │ %18s │ %14s │ %11s │ %8s │ %10s",
-		"Heute / Backend", "Calls", "Gespart (direkt)", "Session (×5)", "Frontier ×5", "Heute $", "Netto (×5)")
-	out = append(out, c(tHdr, "2"))
-	tSep := c(fmt.Sprintf("  %s─┼─%s─┼─%s─┼─%s─┼─%s─┼─%s─┼─%s",
-		strings.Repeat("─", 21), strings.Repeat("─", 5), strings.Repeat("─", 18),
-		strings.Repeat("─", 14), strings.Repeat("─", 11), strings.Repeat("─", 8), strings.Repeat("─", 10)), "90")
-	out = append(out, tSep)
-
-	formatTodayRow := func(label string, sub []RawEntry, colorCode string, bold bool) string {
-		agg := AggregateEntries(sub)
-		savStr := fmt.Sprintf("%s (%.1f%%)", formatSignedCommaInt64(agg.SavedDirect), agg.PctDirect)
-		s5xStr := "~" + formatSignedCommaInt64(agg.Saved5x)
-		f5xStr := fmt.Sprintf("$%.4f", agg.Frontier5x)
-		costStr := fmt.Sprintf("$%.4f", agg.CostSum)
-		netStr := fmt.Sprintf("$%+.4f", agg.Net5x)
-
-		lblCol := c(fmt.Sprintf("%-21s", label), colorCode)
+	pipe := c("│", "90")
+	renderCompRow := func(r compRowData) string {
+		lblText := padRightDisplay(r.backend, w1[0])
+		mdlText := padRightDisplay(r.model, w1[1])
+		lblCol := c(lblText, r.colorCode)
 		netCode := "92"
-		if agg.Net5x < 0 {
+		if r.netNeg {
 			netCode = "31"
 		}
-		netCol := c(fmt.Sprintf("%10s", netStr), netCode)
-		if bold {
-			lblCol = c(fmt.Sprintf("%-21s", label), "1", colorCode)
-			netCol = c(fmt.Sprintf("%10s", netStr), "1", netCode)
+		netCol := c(padLeftDisplay(r.netStr, w1[8]), netCode)
+		if r.bold {
+			lblCol = c(lblText, "1", r.colorCode)
+			netCol = c(padLeftDisplay(r.netStr, w1[8]), "1", netCode)
 		}
 		savCode := "92"
-		if agg.SavedDirect < 0 {
+		if r.savedNeg {
 			savCode = "31"
 		}
-		savCol := c(fmt.Sprintf("%18s", savStr), savCode)
-		return fmt.Sprintf("  %s %s %5d %s %s %s %14s %s %11s %s %8s %s %s",
-			lblCol, pipe, agg.Calls, pipe, savCol, pipe, s5xStr, pipe, f5xStr, pipe, costStr, pipe, netCol)
+		savCol := c(padLeftDisplay(r.savedStr, w1[4]), savCode)
+		return fmt.Sprintf("  %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s",
+			lblCol, pipe, mdlText, pipe,
+			padLeftDisplay(r.callsStr, w1[2]), pipe,
+			padLeftDisplay(r.rfStr, w1[3]), pipe,
+			savCol, pipe,
+			padLeftDisplay(r.avgStr, w1[5]), pipe,
+			padLeftDisplay(r.dailyStr, w1[6]), pipe,
+			padLeftDisplay(r.totalStr, w1[7]), pipe,
+			netCol)
 	}
 
-	out = append(out, formatTodayRow("openai (gpt-6-luna)", oaToday, "96", false))
-	out = append(out, formatTodayRow(orRowLbl, orToday, "33", false))
-	out = append(out, formatTodayRow("local (prestrip/map)", locToday, "90", false))
+	out = append(out, renderCompRow(compRows[0]))
+	out = append(out, renderCompRow(compRows[1]))
+	out = append(out, renderCompRow(compRows[2]))
+	out = append(out, sepRow)
+	out = append(out, renderCompRow(compRows[3]))
+
+	type todayRowData struct {
+		backend   string
+		model     string
+		callsStr  string
+		savStr    string
+		s5xStr    string
+		f5xStr    string
+		costStr   string
+		netStr    string
+		colorCode string
+		bold      bool
+		savedNeg  bool
+		netNeg    bool
+	}
+	buildTodayRow := func(backend, model string, sub []RawEntry, colorCode string, bold bool) todayRowData {
+		agg := AggregateEntries(sub)
+		return todayRowData{
+			backend:   backend,
+			model:     model,
+			callsStr:  fmt.Sprintf("%d", agg.Calls),
+			savStr:    fmt.Sprintf("%s (%.1f%%)", formatSignedCommaInt64(agg.SavedDirect), agg.PctDirect),
+			s5xStr:    "~" + formatSignedCommaInt64(agg.Saved5x),
+			f5xStr:    fmt.Sprintf("$%.4f", agg.Frontier5x),
+			costStr:   fmt.Sprintf("$%.4f", agg.CostSum),
+			netStr:    fmt.Sprintf("$%+.4f", agg.Net5x),
+			colorCode: colorCode,
+			bold:      bold,
+			savedNeg:  agg.SavedDirect < 0,
+			netNeg:    agg.Net5x < 0,
+		}
+	}
+
+	todayRows := []todayRowData{
+		buildTodayRow("openai", oaModel, oaToday, "96", false),
+		buildTodayRow("openrouter", orModel, orToday, "33", false),
+		buildTodayRow("local", "prestrip/map", locToday, "90", false),
+		buildTodayRow("GESAMT (Heute)", "", todayEntries, "97", true),
+	}
+
+	w2 := []int{15, 12, 5, 18, 14, 11, 8, 10}
+	for _, r := range todayRows {
+		w2[0] = maxInt(w2[0], runewidth.StringWidth(r.backend))
+		w2[1] = maxInt(w2[1], runewidth.StringWidth(r.model))
+		w2[2] = maxInt(w2[2], runewidth.StringWidth(r.callsStr))
+		w2[3] = maxInt(w2[3], runewidth.StringWidth(r.savStr))
+		w2[4] = maxInt(w2[4], runewidth.StringWidth(r.s5xStr))
+		w2[5] = maxInt(w2[5], runewidth.StringWidth(r.f5xStr))
+		w2[6] = maxInt(w2[6], runewidth.StringWidth(r.costStr))
+		w2[7] = maxInt(w2[7], runewidth.StringWidth(r.netStr))
+	}
+
+	section("2. Tagesbilanz & Kontext (OpenAI + OpenRouter + Lokal)", tableWidth(w2))
+	tHdr := fmt.Sprintf("  %s │ %s │ %s │ %s │ %s │ %s │ %s │ %s",
+		padRightDisplay("Heute / Backend", w2[0]),
+		padRightDisplay("Modell", w2[1]),
+		padLeftDisplay("Calls", w2[2]),
+		padLeftDisplay("Gespart (direkt)", w2[3]),
+		padLeftDisplay("Session (×5)", w2[4]),
+		padLeftDisplay("Frontier ×5", w2[5]),
+		padLeftDisplay("Heute $", w2[6]),
+		padLeftDisplay("Netto (×5)", w2[7]),
+	)
+	out = append(out, c(tHdr, "2"))
+	tSep := makeSep(w2)
 	out = append(out, tSep)
-	out = append(out, formatTodayRow("GESAMT (Heute)", todayEntries, "97", true))
+
+	renderTodayRow := func(r todayRowData) string {
+		lblText := padRightDisplay(r.backend, w2[0])
+		mdlText := padRightDisplay(r.model, w2[1])
+		lblCol := c(lblText, r.colorCode)
+		netCode := "92"
+		if r.netNeg {
+			netCode = "31"
+		}
+		netCol := c(padLeftDisplay(r.netStr, w2[7]), netCode)
+		if r.bold {
+			lblCol = c(lblText, "1", r.colorCode)
+			netCol = c(padLeftDisplay(r.netStr, w2[7]), "1", netCode)
+		}
+		savCode := "92"
+		if r.savedNeg {
+			savCode = "31"
+		}
+		savCol := c(padLeftDisplay(r.savStr, w2[3]), savCode)
+		return fmt.Sprintf("  %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s",
+			lblCol, pipe, mdlText, pipe,
+			padLeftDisplay(r.callsStr, w2[2]), pipe,
+			savCol, pipe,
+			padLeftDisplay(r.s5xStr, w2[4]), pipe,
+			padLeftDisplay(r.f5xStr, w2[5]), pipe,
+			padLeftDisplay(r.costStr, w2[6]), pipe,
+			netCol)
+	}
+
+	out = append(out, renderTodayRow(todayRows[0]))
+	out = append(out, renderTodayRow(todayRows[1]))
+	out = append(out, renderTodayRow(todayRows[2]))
+	out = append(out, tSep)
+	out = append(out, renderTodayRow(todayRows[3]))
 
 	oaTot := AggregateEntries(oaEntries)
 	orTot := AggregateEntries(orEntries)
@@ -1539,31 +1702,33 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 	} else if hiddenPD > 0 {
 		sec3Title = fmt.Sprintf("3. Letzte 10 Aufrufe (neueste oben · ohne pass-direct; %s ausgeblendet)", formatCommaInt64(int64(hiddenPD)))
 	}
-	section(sec3Title)
-
-	hdr2 := fmt.Sprintf("  %-14s │ %-10s │ %-7s │ %-22s │ %13s │ %6s │ %-11s │ %7s",
-		"Zeit", "Backend", "Modus", "Workspace", "Gespart", "Dauer", "Tier/Effort", "Cost")
-	out = append(out, c(hdr2, "2"))
-	sep2 := c(fmt.Sprintf("  %s─┼─%s─┼─%s─┼─%s─┼─%s─┼─%s─┼─%s─┼─%s",
-		strings.Repeat("─", 14), strings.Repeat("─", 10), strings.Repeat("─", 7),
-		strings.Repeat("─", 22), strings.Repeat("─", 13), strings.Repeat("─", 6),
-		strings.Repeat("─", 11), strings.Repeat("─", 7)), "90")
-	out = append(out, sep2)
-
-	if len(recentPool) == 0 {
-		out = append(out, c("  (keine gefilterten Aufrufe — --all bzw. Taste p zeigt pass-direct)", "90"))
-	}
 	startIdx := 0
 	if len(recentPool) > 10 {
 		startIdx = len(recentPool) - 10
 	}
+
+	type recentRowData struct {
+		tsShort  string
+		prov     string
+		provCode string
+		mode     string
+		ws       string
+		savTxt   string
+		savedNeg bool
+		durTxt   string
+		tier     string
+		costTxt  string
+	}
+	recentRows := make([]recentRowData, 0, len(recentPool)-startIdx)
+	w3 := []int{14, 10, 7, 22, 13, 6, 11, 7}
+
 	for i := len(recentPool) - 1; i >= startIdx; i-- {
 		e := recentPool[i]
-		tsShort := e.TS
-		if len(e.TS) >= 19 {
-			tsShort = strings.Replace(e.TS[5:19], "T", " ", 1)
+		tsShort := cleanSingleLine(e.TS)
+		if len(tsShort) >= 19 && tsShort[10] == 'T' {
+			tsShort = strings.Replace(tsShort[5:19], "T", " ", 1)
 		}
-		prov := e.provider
+		prov := cleanSingleLine(e.provider)
 		if prov == "" {
 			prov = "?"
 		}
@@ -1573,49 +1738,94 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 		} else if prov == "openrouter" {
 			provCode = "33"
 		}
-		provCol := c(fmt.Sprintf("%-10s", prov), provCode)
-		ws := ShortWorkspace(e.CWD)
-		wsRunes := []rune(ws)
-		if len(wsRunes) > 22 {
-			ws = string(wsRunes[:21]) + "…"
-		}
+		modeStr := cleanSingleLine(e.Mode)
+		ws := truncDisplay(ShortWorkspace(e.CWD), 32)
 		saved := EntrySavedTokens(e)
 		cost := EntryCostUSD(e)
-		tier := ResolveEntryTier(e)
-		tierRunes := []rune(tier)
-		if len(tierRunes) > 11 {
-			tier = string(tierRunes[:11])
+		tier := truncDisplay(ResolveEntryTier(e), 18)
+		savTxt := fmt.Sprintf("%s Tok", formatSignedCommaInt64(saved))
+		durTxt := fmt.Sprintf("%.1fs", e.ElapsedS)
+		costTxt := fmt.Sprintf("$%.4f", cost)
+
+		r := recentRowData{
+			tsShort:  tsShort,
+			prov:     prov,
+			provCode: provCode,
+			mode:     modeStr,
+			ws:       ws,
+			savTxt:   savTxt,
+			savedNeg: saved < 0,
+			durTxt:   durTxt,
+			tier:     tier,
+			costTxt:  costTxt,
 		}
-		tierCol := fmt.Sprintf("%-11s", tier)
-		if prov == "local" {
-			if tier == "cache-hit" {
+		recentRows = append(recentRows, r)
+
+		w3[0] = maxInt(w3[0], runewidth.StringWidth(r.tsShort))
+		w3[1] = maxInt(w3[1], runewidth.StringWidth(r.prov))
+		w3[2] = maxInt(w3[2], runewidth.StringWidth(r.mode))
+		w3[3] = maxInt(w3[3], runewidth.StringWidth(r.ws))
+		w3[4] = maxInt(w3[4], runewidth.StringWidth(r.savTxt))
+		w3[5] = maxInt(w3[5], runewidth.StringWidth(r.durTxt))
+		w3[6] = maxInt(w3[6], runewidth.StringWidth(r.tier))
+		w3[7] = maxInt(w3[7], runewidth.StringWidth(r.costTxt))
+	}
+
+	section(sec3Title, tableWidth(w3))
+	hdr2 := fmt.Sprintf("  %s │ %s │ %s │ %s │ %s │ %s │ %s │ %s",
+		padRightDisplay("Zeit", w3[0]),
+		padRightDisplay("Backend", w3[1]),
+		padRightDisplay("Modus", w3[2]),
+		padRightDisplay("Workspace", w3[3]),
+		padLeftDisplay("Gespart", w3[4]),
+		padLeftDisplay("Dauer", w3[5]),
+		padRightDisplay("Tier/Effort", w3[6]),
+		padLeftDisplay("Cost", w3[7]),
+	)
+	out = append(out, c(hdr2, "2"))
+	out = append(out, makeSep(w3))
+
+	if len(recentPool) == 0 {
+		out = append(out, c("  (keine gefilterten Aufrufe — --all bzw. Taste p zeigt pass-direct)", "90"))
+	}
+	for _, r := range recentRows {
+		provCol := c(padRightDisplay(r.prov, w3[1]), r.provCode)
+		tierCol := padRightDisplay(r.tier, w3[6])
+		if r.prov == "local" {
+			if r.tier == "cache-hit" {
 				tierCol = c(tierCol, "32")
 			} else {
 				tierCol = c(tierCol, "90")
 			}
-		} else if prov == "deepseek" {
-			if tier == "Peak" {
+		} else if r.prov == "deepseek" {
+			if r.tier == "Peak" {
 				tierCol = c(tierCol, "33")
 			} else {
 				tierCol = c(tierCol, "32")
 			}
-		} else if prov == "openrouter" && tier != "-" {
+		} else if r.prov == "openrouter" && r.tier != "-" {
 			tierCol = c(tierCol, "36")
-		} else if prov == "openai" && strings.HasPrefix(tier, "flex") {
+		} else if r.prov == "openai" && strings.HasPrefix(r.tier, "flex") {
 			tierCol = c(tierCol, "32")
-		} else if tier != "-" {
+		} else if r.tier != "-" {
 			tierCol = c(tierCol, "36")
 		}
-		savTxt := fmt.Sprintf("%s Tok", formatSignedCommaInt64(saved))
 		savCode := "92"
-		if saved < 0 {
+		if r.savedNeg {
 			savCode = "31"
 		}
-		savCol := c(fmt.Sprintf("%13s", savTxt), savCode)
-		modeCol := c(fmt.Sprintf("%-7s", e.Mode), "36")
-		tsCol := c(fmt.Sprintf("%-14s", tsShort), "90")
-		out = append(out, fmt.Sprintf("  %s %s %s %s %s %s %-22s %s %s %s %5.1fs %s %s %s $%6.4f",
-			tsCol, pipe, provCol, pipe, modeCol, pipe, ws, pipe, savCol, pipe, e.ElapsedS, pipe, tierCol, pipe, cost))
+		savCol := c(padLeftDisplay(r.savTxt, w3[4]), savCode)
+		modeCol := c(padRightDisplay(r.mode, w3[2]), "36")
+		tsCol := c(padRightDisplay(r.tsShort, w3[0]), "90")
+		out = append(out, fmt.Sprintf("  %s %s %s %s %s %s %s %s %s %s %s %s %s %s %s",
+			tsCol, pipe,
+			provCol, pipe,
+			modeCol, pipe,
+			padRightDisplay(r.ws, w3[3]), pipe,
+			savCol, pipe,
+			padLeftDisplay(r.durTxt, w3[5]), pipe,
+			tierCol, pipe,
+			padLeftDisplay(r.costTxt, w3[7])))
 	}
 
 	out = append(out, fmt.Sprintf("\n%s  %s  %s",

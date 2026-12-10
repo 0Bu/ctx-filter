@@ -8,6 +8,7 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+	"github.com/mattn/go-runewidth"
 
 	"github.com/0Bu/ctx-filter/internal/data"
 )
@@ -83,22 +84,6 @@ func (m Model) renderHeader() string {
 		defPill = m.styles.BadgeAccent.Render(oaLabel)
 	}
 
-	var orPill string
-	orModel := Truncate(strings.TrimSpace(m.snap.Badges.OpenRouter), 16)
-	orLbl := "OR"
-	if orModel != "" {
-		if w >= 120 {
-			orLbl = "OR·" + orModel
-		} else {
-			orLbl = "OR·" + Truncate(orModel, 10)
-		}
-	}
-	if defBackend == "openrouter" {
-		orPill = m.styles.BadgeOK.Render(orLbl)
-	} else {
-		orPill = m.styles.Warning.Render(orLbl)
-	}
-
 	balPill := m.renderBalanceBadge()
 	healthPills := m.renderQuietHealthBadges(w >= 100)
 
@@ -112,8 +97,41 @@ func (m Model) renderHeader() string {
 		standStr = "Stand " + standStr
 	}
 
+	titlePart := " " + m.styles.Title.Render("ctx-filter")
+	right1 := m.styles.Muted.Render(standStr) + " "
+
+	otherLeftW := lipgloss.Width(titlePart) + lipgloss.Width(liveBadge) + lipgloss.Width(defPill) + lipgloss.Width(balPill)
+	numSpaces := 4
+	if healthPills != "" {
+		otherLeftW += lipgloss.Width(healthPills)
+		numSpaces++
+	}
+	orChrome := 0
+	if defBackend == "openrouter" {
+		orChrome = 2 // BadgeOK Padding(0, 1)
+	}
+	remForOR := w - otherLeftW - numSpaces - lipgloss.Width(right1) - 1
+	maxORText := remForOR - orChrome
+
+	orRaw := strings.TrimSpace(m.snap.Badges.OpenRouter)
+	orLbl := "OR"
+	if orRaw != "" {
+		fullOR := "OR·" + orRaw
+		if runewidth.StringWidth(fullOR) <= maxORText {
+			orLbl = fullOR
+		} else if maxORText >= 7 {
+			orLbl = "OR·" + Truncate(orRaw, maxORText-3)
+		}
+	}
+	var orPill string
+	if defBackend == "openrouter" {
+		orPill = m.styles.BadgeOK.Render(orLbl)
+	} else {
+		orPill = m.styles.Warning.Render(orLbl)
+	}
+
 	leftParts := []string{
-		" " + m.styles.Title.Render("ctx-filter"),
+		titlePart,
 		liveBadge,
 		defPill,
 		orPill,
@@ -123,7 +141,6 @@ func (m Model) renderHeader() string {
 		leftParts = append(leftParts, healthPills)
 	}
 	left1 := strings.Join(leftParts, " ")
-	right1 := m.styles.Muted.Render(standStr) + " "
 	row1 := joinLeftRight(left1, right1, w)
 
 	// Row 2: Today KPIs + htop multi-segment pipeline bar (without duplicate "Heute:")
@@ -132,36 +149,44 @@ func (m Model) renderHeader() string {
 	todayOa := m.snap.Today.OpenAI
 	todayLoc := m.snap.Today.Local
 
-	barW := 16
-	if w < 88 {
-		barW = 8
-	} else if w >= 130 {
-		barW = 24
-	}
-	bar := RenderPipelineBar(todayAll.RawSum, todayAll.PrestripSum, todayAll.FilteredSum, barW, m.styles)
 	pctStyled := m.styleSavingsPct(todayAll.PctDirect, FormatPct(todayAll.PctDirect), true)
 
+	fullPrefix := fmt.Sprintf(" Heute: %s Calls (%dO/%dOR/%dL)  ",
+		m.styles.Bold.Render(FormatInt(int64(todayAll.Calls))),
+		todayOa.Calls, todayOr.Calls, todayLoc.Calls,
+	)
+	fullSuffix := fmt.Sprintf(" %s (%s)  %s  Net×5 %s",
+		pctStyled,
+		m.styles.Success.Render(FormatSignedCompactTokens(todayAll.SavedDirect)),
+		m.styles.Bold.Render(FormatUSDAdaptive(todayAll.CostSum)),
+		m.renderSignedUSDStyled(todayAll.Net5x),
+	)
+	availFullBar := w - lipgloss.Width(fullPrefix) - lipgloss.Width(fullSuffix)
+
 	var row2Raw string
-	if w < 88 {
-		row2Raw = fmt.Sprintf(" Heu %s(%dO/%dOR/%dL) %s %s(%s) %s N×5:%s",
-			m.styles.Bold.Render(FormatInt(int64(todayAll.Calls))),
-			todayOa.Calls, todayOr.Calls, todayLoc.Calls,
-			bar,
-			pctStyled,
-			m.styles.Success.Render(FormatSignedCompactTokens(todayAll.SavedDirect)),
-			m.styles.Bold.Render(FormatUSDAdaptive(todayAll.CostSum)),
-			m.renderSignedUSDStyled(todayAll.Net5x),
-		)
+	if w >= 88 && availFullBar >= 8 {
+		barW := minInt(32, availFullBar)
+		bar := RenderPipelineBar(todayAll.RawSum, todayAll.PrestripSum, todayAll.FilteredSum, barW, m.styles)
+		row2Raw = fullPrefix + bar + fullSuffix
 	} else {
-		row2Raw = fmt.Sprintf(" Heute: %s Calls (%dO/%dOR/%dL)  %s %s (%s)  %s  Net×5 %s",
+		compactPrefix := fmt.Sprintf(" Heu %s(%dO/%dOR/%dL) ",
 			m.styles.Bold.Render(FormatInt(int64(todayAll.Calls))),
 			todayOa.Calls, todayOr.Calls, todayLoc.Calls,
-			bar,
+		)
+		compactSuffix := fmt.Sprintf(" %s(%s) %s N×5:%s",
 			pctStyled,
 			m.styles.Success.Render(FormatSignedCompactTokens(todayAll.SavedDirect)),
 			m.styles.Bold.Render(FormatUSDAdaptive(todayAll.CostSum)),
 			m.renderSignedUSDStyled(todayAll.Net5x),
 		)
+		availCompactBar := w - lipgloss.Width(compactPrefix) - lipgloss.Width(compactSuffix)
+		if availCompactBar >= 4 {
+			barW := minInt(16, availCompactBar)
+			bar := RenderPipelineBar(todayAll.RawSum, todayAll.PrestripSum, todayAll.FilteredSum, barW, m.styles)
+			row2Raw = compactPrefix + bar + compactSuffix
+		} else {
+			row2Raw = compactPrefix + strings.TrimLeft(compactSuffix, " ")
+		}
 	}
 	row2 := PadOrTruncateANSI(row2Raw, innerW+2)
 	row3 := m.styles.HeaderRule.Render(strings.Repeat("─", w))
@@ -329,19 +354,7 @@ func (m Model) tabBarLayout() tabBarInfo {
 	info.left = " " + strings.Join(rendered, " ")
 
 	var mousePill, passPill, rightSep string
-	if m.width < 74 {
-		rightSep = " "
-		if m.mouseEnabled {
-			mousePill = m.styles.Accent.Render("[m]M")
-		} else {
-			mousePill = m.styles.Warning.Render("[m]M")
-		}
-		if m.showPassDirect {
-			passPill = m.styles.Accent.Render("[p]P")
-		} else {
-			passPill = m.styles.Muted.Render("[p]P")
-		}
-	} else if m.width < 108 {
+	if m.width < 108 {
 		rightSep = " "
 		if m.mouseEnabled {
 			mousePill = m.styles.Accent.Render("[m]M:an")
@@ -352,6 +365,19 @@ func (m Model) tabBarLayout() tabBarInfo {
 			passPill = m.styles.Accent.Render("[p]PD:an")
 		} else {
 			passPill = m.styles.Muted.Render("[p]PD:aus")
+		}
+		candRight := mousePill + rightSep + passPill + " "
+		if m.width < 74 && lipgloss.Width(info.left)+lipgloss.Width(candRight)+1 > m.width {
+			if m.mouseEnabled {
+				mousePill = m.styles.Accent.Render("[m]M")
+			} else {
+				mousePill = m.styles.Warning.Render("[m]M")
+			}
+			if m.showPassDirect {
+				passPill = m.styles.Accent.Render("[p]P")
+			} else {
+				passPill = m.styles.Muted.Render("[p]P")
+			}
 		}
 	} else {
 		rightSep = "  "
@@ -371,7 +397,7 @@ func (m Model) tabBarLayout() tabBarInfo {
 	lw := lipgloss.Width(info.left)
 	rw := lipgloss.Width(info.right)
 	rightStart := lw + 1
-	if lw+rw+1 <= m.width {
+	if lw+rw+1 <= m.width || rw < m.width-4 {
 		rightStart = m.width - rw
 	}
 	info.mouseStartX = rightStart
@@ -387,11 +413,10 @@ func (m Model) renderTabs() string {
 }
 
 func (m Model) renderFooter() string {
-	var hints []string
-	sep := "  "
-	if m.width < 105 {
-		sep = " "
-		hints = append(hints, m.hint("1-4", "Tab"))
+	availW := maxInt(10, m.width-2)
+
+	compactHints := func(includeSpace bool) string {
+		hints := []string{m.hint("1-4", "Tab")}
 		switch m.activeTab {
 		case TabOverview:
 			hints = append(hints, m.hint("t", "Zeit"), m.hint("Ent", "Det"))
@@ -405,36 +430,74 @@ func (m Model) renderFooter() string {
 		case TabWorkspaces:
 			hints = append(hints, m.hint("f", "Filt"), m.hint("s/S", "Sort"), m.hint("h/l", "Fok"))
 		}
-		hints = append(hints,
-			m.hint("Spc", "Pause"),
-			m.hint("?", "Hilfe"),
-			m.hint("q", "Ende"),
-		)
-	} else {
-		hints = append(hints, m.hint("1-4/Tab", "Views"))
+		if includeSpace {
+			hints = append(hints, m.hint("Spc", "Pause"))
+		}
+		hints = append(hints, m.hint("?", "Hilfe"), m.hint("q", "Ende"))
+		return strings.Join(hints, " ")
+	}
+
+	var line1Content string
+	if m.width >= 105 {
+		base := []string{m.hint("1-4/Tab", "Views")}
 		switch m.activeTab {
 		case TabOverview:
-			hints = append(hints, m.hint("t", "Zeitraum"), m.hint("j/k", "Vorschau"), m.hint("Enter", "Details"))
+			base = append(base, m.hint("t", "Zeitraum"), m.hint("j/k", "Vorschau"), m.hint("Enter", "Details"))
 		case TabCalls:
-			hints = append(hints, m.hint("j/k", "Nav"), m.hint("Enter", "Details"),
+			base = append(base, m.hint("j/k", "Nav"), m.hint("Enter", "Details"),
 				m.hint("b/o/w", "Filter"), m.hint("/", "Suche"), m.hint("s/S", "Sort↕"), m.hint("i", "Inspector"))
 		case TabAudit:
-			hints = append(hints, m.hint("t", "Fenster"), m.hint("h/l", "Bereich"), m.hint("j/k", "Nav"), m.hint("Enter", "Drilldown"))
+			base = append(base, m.hint("t", "Fenster"), m.hint("h/l", "Bereich"), m.hint("j/k", "Nav"), m.hint("Enter", "Drilldown"))
 		case TabWorkspaces:
-			hints = append(hints, m.hint("j/k", "Nav"), m.hint("Enter", "Aufrufe"),
+			base = append(base, m.hint("j/k", "Nav"), m.hint("Enter", "Aufrufe"),
 				m.hint("f", "Filter"), m.hint("/", "Suche"), m.hint("s/S", "Sort↕"), m.hint("h/l", "Health"))
 		}
-		hints = append(hints,
+		mid := []string{
 			m.hint("Space", "Pause"),
 			m.hint("R", "Reload"),
 			m.hint("m", "Maus"),
 			m.hint("r", "Bal"),
 			m.hint("d", "Drain"),
+		}
+		tail := []string{
 			m.hint("?", "Hilfe"),
 			m.hint("q", "Ende"),
-		)
+		}
+
+		tryJoin := func(sep string, midCount int) (string, bool) {
+			parts := make([]string, 0, len(base)+midCount+len(tail))
+			parts = append(parts, base...)
+			parts = append(parts, mid[:midCount]...)
+			parts = append(parts, tail...)
+			s := strings.Join(parts, sep)
+			return s, lipgloss.Width(s) <= availW
+		}
+
+		if s, ok := tryJoin("  ", len(mid)); ok {
+			line1Content = s
+		} else {
+			found := false
+			for keep := len(mid); keep >= 0; keep-- {
+				if s, ok := tryJoin(" ", keep); ok {
+					line1Content = s
+					found = true
+					break
+				}
+			}
+			if !found {
+				line1Content = compactHints(true)
+				if lipgloss.Width(line1Content) > availW {
+					line1Content = compactHints(false)
+				}
+			}
+		}
+	} else {
+		line1Content = compactHints(true)
+		if lipgloss.Width(line1Content) > availW {
+			line1Content = compactHints(false)
+		}
 	}
-	line1 := " " + ansi.Truncate(strings.Join(hints, sep), maxInt(10, m.width-2), "…")
+	line1 := " " + ansi.Truncate(line1Content, availW, "…")
 
 	var line2 string
 	if m.toastText != "" && time.Now().Before(m.toastUntil) {
@@ -475,7 +538,8 @@ func (m Model) hint(key, desc string) string {
 
 func (m Model) renderModalScreen() string {
 	maxModalW := minInt(maxInt(54, m.width-6), 88)
-	innerW := maxModalW - 6
+	maxModalW = minInt(maxModalW, maxInt(24, m.width-2))
+	innerW := maxInt(20, maxModalW-4)
 
 	var content string
 	switch m.modal {
@@ -527,7 +591,8 @@ func (m Model) renderModalScreen() string {
 
 func (m Model) helpModalDims() (maxModalW, innerW, bodyCap int) {
 	maxModalW = minInt(maxInt(54, m.width-6), 94)
-	innerW = maxInt(20, maxModalW-6)
+	maxModalW = minInt(maxModalW, maxInt(24, m.width-2))
+	innerW = maxInt(20, maxModalW-4)
 	vChrome := 4
 	if m.height <= 26 {
 		vChrome = 2
@@ -707,6 +772,11 @@ func (m Model) renderDetailModal(innerW int) string {
 		spoolStr = m.styles.Warning.Render("ja (aus Spool)")
 	}
 	slugStr := FormatCallSlug(c.Mode, c.CmdSlug)
+	maxSlugW := maxInt(10, innerW-25-runewidth.StringWidth(c.Tier))
+	if runewidth.StringWidth(slugStr) > maxSlugW {
+		slugStr = Truncate(slugStr, maxSlugW)
+	}
+	wsStr := Truncate(c.Workspace, maxInt(10, innerW-26-lipgloss.Width(spoolStr)))
 	barW := minInt(34, maxInt(10, innerW-22))
 	bar := RenderPipelineBar(c.RawTokens, c.PrestripSavedTokens, c.FilteredTokens, barW, m.styles)
 	net5x := callNet5xUSD(c, m.snap.FrontierPricePerM)
@@ -716,7 +786,7 @@ func (m Model) renderDetailModal(innerW int) string {
 		m.styles.Divider.Render(strings.Repeat("─", innerW)),
 		fmt.Sprintf("  Zeitstempel : %s", c.TS),
 		fmt.Sprintf("  Modus/Slug  : %s   Tier: %s", m.styles.Cyan.Render(slugStr), c.Tier),
-		fmt.Sprintf("  Workspace   : %s   Spool: %s", c.Workspace, spoolStr),
+		fmt.Sprintf("  Workspace   : %s   Spool: %s", wsStr, spoolStr),
 		fmt.Sprintf("  CWD         : %s", Truncate(c.CWD, maxInt(14, innerW-16))),
 	}
 	if m.height > 18 {

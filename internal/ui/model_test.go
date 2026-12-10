@@ -89,9 +89,10 @@ func sampleSnapshot() data.Snapshot {
 		DefaultBackend:  "openrouter",
 		FallbackEnabled: true,
 		Badges: data.Badges{
-			OpenAI:     "FLAT",
-			OpenRouter: "deepseek-v4.1-flash-1017",
-			Local:      "0-API",
+			OpenAI:      "FLAT",
+			OpenAIModel: "gpt-6-luna",
+			OpenRouter:  "deepseek-v4.1-flash-1017",
+			Local:       "0-API",
 		},
 		Totals: data.TotalsSection{
 			All:        data.Aggregate{Calls: 14, RawSum: 105104444, FilteredSum: 6255627, SavedDirect: 98848817, PctDirect: 94.05, CostSum: 16.7839, Net5x: 1465.9483},
@@ -945,14 +946,25 @@ func TestTableFullWidthExpansion(t *testing.T) {
 		t.Fatalf("TabCalls (with insp) exceeded 188x40: %dx%d", lipgloss.Width(callsWithInsp), lipgloss.Height(callsWithInsp))
 	}
 
-	// 3. Backend-Vergleich at 100x30 (default mode, innerW=96) renders full backend names untruncated
-	next, _ = m.Update(tea.WindowSizeMsg{Width: 100, Height: 30})
-	m = next.(Model)
+	// 3. Backend-Vergleich renders dedicated BACKEND & MODELL columns untruncated at 100x30, 120x35, and 188x40
 	m.activeTab = TabOverview
-	ov100 := m.View()
-	for _, label := range []string{"openai (gpt-6-luna)", "local (prestrip/map)"} {
-		if !strings.Contains(ov100, label) {
-			t.Fatalf("expected %q untruncated in Backend-Vergleich at 100x30, got:\n%s", label, ov100)
+	for _, sz := range []struct{ w, h int }{{100, 30}, {120, 35}, {188, 40}} {
+		next, _ = m.Update(tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
+		m = next.(Model)
+		ov := m.View()
+		for _, label := range []string{"BACKEND", "MODELL", "openai", "gpt-6-luna", "openrouter", "deepseek-v4.1-flash-1017", "local", "prestrip/map"} {
+			if !strings.Contains(ov, label) {
+				t.Fatalf("expected %q untruncated in Backend-Vergleich at %dx%d, got:\n%s", label, sz.w, sz.h, ov)
+			}
+		}
+	}
+	// Ultra-narrow 60x16 omits MODELL cleanly and keeps backend + Net5x untruncated
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 60, Height: 16})
+	m = next.(Model)
+	ov60 := m.View()
+	for _, label := range []string{"openrouter", "+$1,465.95"} {
+		if !strings.Contains(ov60, label) {
+			t.Fatalf("expected %q untruncated in Backend-Vergleich at 60x16, got:\n%s", label, ov60)
 		}
 	}
 
@@ -1338,5 +1350,141 @@ func TestOpenRouterBalanceModesAndLegacyDeepSeekRendering(t *testing.T) {
 	callsView := m.View()
 	if !strings.Contains(callsView, "legacy-re") {
 		t.Fatalf("expected legacy deepseek call visible in TabCalls, got:\n%s", callsView)
+	}
+}
+
+func TestComprehensiveDisplayLayoutAndAuditFixes(t *testing.T) {
+	st := NewStyles()
+
+	// 1. RenderTitledBox & PadOrTruncateANSI sanitize embedded newlines/tabs and preserve right border corner
+	box := RenderTitledBox(
+		st.Accent.Render("Sehr langer Titel für ein schmales Panel"),
+		st.Muted.Render("Rechter Titel"),
+		[]string{"Zeile1\nUmbruch\tTab", "Zeile2\r\nCR"},
+		30, 5, true, st,
+	)
+	if lipgloss.Width(box) != 30 || lipgloss.Height(box) != 5 {
+		t.Fatalf("expected sanitized RenderTitledBox exact 30x5, got %dx%d\n%s", lipgloss.Width(box), lipgloss.Height(box), box)
+	}
+	firstLine := strings.Split(box, "\n")[0]
+	if !strings.HasSuffix(ansi.Strip(firstLine), "╮") {
+		t.Fatalf("expected top border to keep closing ╮, got %q", ansi.Strip(firstLine))
+	}
+
+	m, _ := newLoadedModel(t)
+
+	// 2. Header Row 1 shows full OR model when healthy at 120 cols (and at 140 even with 3 alert badges),
+	// while preserving Bal and alert badges at 60x16 and 120x35.
+	next, _ := m.Update(tea.WindowSizeMsg{Width: 120, Height: 35})
+	m = next.(Model)
+	v120Alerts := m.View()
+	for _, badge := range []string{"Bal $20.18", "Spool 1", "CD OR 15m", "Lock-Cache!"} {
+		if !strings.Contains(v120Alerts, badge) {
+			t.Fatalf("expected alert/balance badge %q preserved at 120 cols, got:\n%s", badge, v120Alerts)
+		}
+	}
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	m = next.(Model)
+	if v140 := m.View(); !strings.Contains(v140, "OR·deepseek-v4.1-flash-1017") {
+		t.Fatalf("expected full OR model badge in header at 140 cols even with 3 alerts, got:\n%s", v140)
+	}
+
+	mHealthy, _ := newLoadedModel(t)
+	mHealthy.snap.Spool.Pending = 0
+	mHealthy.snap.Providers.OpenRouter.Cooldown = nil
+	mHealthy.lockStatus.UnfixableCacheActive = false
+	next, _ = mHealthy.Update(tea.WindowSizeMsg{Width: 120, Height: 35})
+	mHealthy = next.(Model)
+	if v120 := mHealthy.View(); !strings.Contains(v120, "OR·deepseek-v4.1-flash-1017") {
+		t.Fatalf("expected full OR model badge in healthy header at 120 cols, got:\n%s", v120)
+	}
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 60, Height: 16})
+	m = next.(Model)
+	v60 := m.View()
+	for _, needle := range []string{"Bal $20.18", "N×5:+$0.1905", "? Hilfe", "q Ende"} {
+		if !strings.Contains(v60, needle) {
+			t.Fatalf("expected %q preserved at 60x16, got:\n%s", needle, v60)
+		}
+	}
+
+	// 3. Footer always preserves "? Hilfe" and "q Ende" across widths and tabs
+	for _, sz := range []struct{ w, h int }{{60, 16}, {80, 24}, {105, 30}, {120, 35}, {140, 40}, {188, 45}} {
+		next, _ = m.Update(tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
+		m = next.(Model)
+		for _, tab := range []Tab{TabOverview, TabCalls, TabAudit, TabWorkspaces} {
+			m.activeTab = tab
+			v := m.View()
+			if !strings.Contains(v, "? Hilfe") || !strings.Contains(v, "q Ende") {
+				t.Fatalf("expected '? Hilfe' and 'q Ende' in footer at %dx%d tab %v, got:\n%s", sz.w, sz.h, tab, v)
+			}
+		}
+	}
+
+	// 4. TabAudit loading state never claims "Keine 24h-Anomalien", formats RFC3339 tee ModTime, keeps nav chips at 60x16
+	mLoading := NewModel(&mockClient{snap: sampleSnapshot()}, Config{Interval: 2 * time.Second, Limit: 50})
+	next, _ = mLoading.Update(tea.WindowSizeMsg{Width: 120, Height: 35})
+	mLoading = next.(Model)
+	mLoading.activeTab = TabAudit
+	loadingView := mLoading.View()
+	if strings.Contains(loadingView, "Keine 24h-Anomalien") {
+		t.Fatalf("expected loading state not to falsely report zero anomalies:\n%s", loadingView)
+	}
+	if !strings.Contains(loadingView, "Audit-Daten werden geladen") {
+		t.Fatalf("expected explicit loading indicator in TabAudit:\n%s", loadingView)
+	}
+
+	m.activeTab = TabAudit
+	m.audit.TeeFiles = []data.AuditTeeFile{
+		{Path: "/tmp/tee/run_test.log", Name: "run_test.log", SizeBytes: 24576, ModTime: "2026-12-10T15:40:12+01:00"},
+	}
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 140, Height: 40})
+	m = next.(Model)
+	aud140 := m.View()
+	if !strings.Contains(aud140, "12-10 15:40") {
+		t.Fatalf("expected RFC3339 tee ModTime formatted as '12-10 15:40', got:\n%s", aud140)
+	}
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 60, Height: 16})
+	m = next.(Model)
+	aud60 := m.View()
+	for _, chip := range []string{"Verl", "Kost", "Anom", "Tee"} {
+		if !strings.Contains(aud60, chip) {
+			t.Fatalf("expected audit chip %q visible at 60x16, got:\n%s", chip, aud60)
+		}
+	}
+
+	// 5. TabWorkspaces Health wraps cleanly at 120x35 (no truncated [r]/[d]/[x]) & mouse wheel over wsPanel scrolls workspaces
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 120, Height: 35})
+	m = next.(Model)
+	m.activeTab = TabWorkspaces
+	ws120 := m.View()
+	for _, needle := range []string{"[r]", "[d]", "[x]", "OpenRouter aktiv"} {
+		if !strings.Contains(ws120, needle) {
+			t.Fatalf("expected %q visible in Health panel at 120x35, got:\n%s", needle, ws120)
+		}
+	}
+	m.wsFocusHealth = true
+	m.wsCursor = 0
+	lay := m.computeLayout()
+	m, _ = sendMouse(m, lay.wsRowsRect.x+2, lay.wsRowsRect.y, tea.MouseActionPress, tea.MouseButtonWheelDown)
+	if m.wsFocusHealth || m.wsCursor != 1 {
+		t.Fatalf("expected wheel over wsPanelRect to switch focus and scroll wsCursor to 1, got focusHealth=%v cursor=%d", m.wsFocusHealth, m.wsCursor)
+	}
+
+	// 6. ModalDetail keeps Tier: and Spool: visible even with very long slug/workspace at 60x16
+	m.detailEntry = &data.CallEntry{
+		TS: "2026-12-10T16:00:00+01:00", Provider: "openai", Backend: "gpt-6-luna",
+		Mode: "run", CmdSlug: "very_long_command_slug_name_example_for_modal",
+		Workspace: "very-long-workspace-name-that-would-overflow",
+		Tier:      "flex/low", FromSpool: true, RawTokens: 5000, FilteredTokens: 500, SavedTokens: 4500, SavedPct: 90.0,
+	}
+	next, _ = m.Update(tea.WindowSizeMsg{Width: 60, Height: 16})
+	m = next.(Model)
+	m.modal = ModalDetail
+	md60 := m.View()
+	if lipgloss.Width(md60) > 60 || lipgloss.Height(md60) > 16 {
+		t.Fatalf("ModalDetail exceeded 60x16: %dx%d", lipgloss.Width(md60), lipgloss.Height(md60))
+	}
+	if !strings.Contains(md60, "Tier: flex/low") || !strings.Contains(md60, "Spool:") {
+		t.Fatalf("expected Tier and Spool preserved in ModalDetail at 60x16, got:\n%s", md60)
 	}
 }

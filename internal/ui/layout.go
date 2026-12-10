@@ -180,6 +180,14 @@ func callsColsSpec(innerW int, inspectorOpen, hasScroll bool) callsTableCols {
 			c.rfW++
 			extra--
 		}
+		if c.showRF && extra >= 30 {
+			c.rfW++
+			extra--
+		}
+		if c.showCost && extra >= 36 {
+			c.costW++
+			extra--
+		}
 		if c.showTier && extra >= 34 {
 			add := minInt(2, extra)
 			c.tierW += add
@@ -242,6 +250,18 @@ func wsColsSpec(innerW int) wsTableCols {
 		fixed += 1 + c.barW + 1 + c.pctW
 	}
 	c.nameW = maxInt(10, avail-fixed-3)
+	if c.showBar && c.nameW > 40 {
+		surplus := c.nameW - 40
+		addBar := minInt(4, surplus)
+		c.barW += addBar
+		c.nameW -= addBar
+		surplus -= addBar
+		if c.showCost && surplus > 0 {
+			addCost := minInt(2, surplus)
+			c.costW += addCost
+			c.nameW -= addCost
+		}
+	}
 	return c
 }
 

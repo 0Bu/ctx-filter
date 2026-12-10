@@ -181,6 +181,18 @@ func (m Model) renderWorkspaceRow(w data.WorkspaceStat, cols wsTableCols, select
 
 func (m Model) buildHealthLines(avail int) []string {
 	var lines []string
+	appendWrap := func(primary, continuation string) {
+		if continuation == "" {
+			lines = append(lines, primary)
+			return
+		}
+		if lipgloss.Width(primary+" "+continuation) <= avail {
+			lines = append(lines, primary+" "+continuation)
+			return
+		}
+		lines = append(lines, primary)
+		lines = append(lines, "  "+continuation)
+	}
 
 	oaKey := m.styles.Error.Render("fehlt")
 	if m.snap.Providers.OpenAI.KeyOK {
@@ -190,7 +202,7 @@ func (m Model) buildHealthLines(avail int) []string {
 	if m.snap.Providers.OpenRouter.KeyOK {
 		orKey = m.styles.Success.Render("aktiv")
 	}
-	lines = append(lines, fmt.Sprintf("API-Keys     OpenAI %s · OpenRouter %s", oaKey, orKey))
+	appendWrap(fmt.Sprintf("API-Keys     OpenAI %s", oaKey), fmt.Sprintf("· OpenRouter %s", orKey))
 
 	if m.balance != nil {
 		if m.balance.OK {
@@ -208,8 +220,10 @@ func (m Model) buildHealthLines(avail int) []string {
 				if m.balance.Usage != nil {
 					usd = *m.balance.Usage
 				}
-				lines = append(lines, fmt.Sprintf("OR-Credits   $%s %s (Ges %s · Used $%s)  [r]",
-					tot, m.balance.Currency, "$"+lim, usd))
+				appendWrap(
+					fmt.Sprintf("OR-Credits   $%s %s", tot, m.balance.Currency),
+					fmt.Sprintf("(Ges %s · Used $%s)  [r]", "$"+lim, usd),
+				)
 			case "key_limit":
 				tot := "0.00"
 				if m.balance.Total != nil {
@@ -223,8 +237,10 @@ func (m Model) buildHealthLines(avail int) []string {
 				if m.balance.Usage != nil {
 					used = *m.balance.Usage
 				}
-				lines = append(lines, fmt.Sprintf("OR-Balance   $%s %s (Heu $%s · Ges $%s)  [r]",
-					tot, m.balance.Currency, day, used))
+				appendWrap(
+					fmt.Sprintf("OR-Balance   $%s %s", tot, m.balance.Currency),
+					fmt.Sprintf("(Heu $%s · Ges $%s)  [r]", day, used),
+				)
 			default:
 				day := "0.00"
 				if m.balance.UsageDaily != nil {
@@ -234,10 +250,16 @@ func (m Model) buildHealthLines(avail int) []string {
 				if m.balance.Usage != nil {
 					used = *m.balance.Usage
 				}
-				lines = append(lines, fmt.Sprintf("OR-Usage     Heu $%s · Ges $%s (kein Limit)  [r]", day, used))
+				appendWrap(
+					fmt.Sprintf("OR-Usage     Heu $%s · Ges $%s", day, used),
+					"(kein Limit)  [r]",
+				)
 			}
 		} else if m.balance.Error != nil {
-			lines = append(lines, "OR-Balance   "+m.styles.Warning.Render(*m.balance.Error)+"  [r]")
+			appendWrap(
+				"OR-Balance   "+m.styles.Warning.Render(Truncate(*m.balance.Error, maxInt(10, avail-16))),
+				"[r]",
+			)
 		}
 	} else {
 		lines = append(lines, m.styles.Muted.Render("OR-Balance   —  [r]"))
@@ -249,9 +271,15 @@ func (m Model) buildHealthLines(avail int) []string {
 		spByProv += fmt.Sprintf(" D:%d", dsSp)
 	}
 	if sp.Pending > 0 {
-		lines = append(lines, m.styles.Warning.Render(fmt.Sprintf("Spool        %d offen (%s)  [d] drain", sp.Pending, spByProv)))
+		appendWrap(
+			m.styles.Warning.Render(fmt.Sprintf("Spool        %d offen (%s)", sp.Pending, spByProv)),
+			m.styles.Warning.Render(" [d] drain"),
+		)
 	} else {
-		lines = append(lines, fmt.Sprintf("Spool        %s (%s)  [d]", m.styles.Success.Render("0 offen"), spByProv))
+		appendWrap(
+			fmt.Sprintf("Spool        %s (%s)", m.styles.Success.Render("0 offen"), spByProv),
+			" [d]",
+		)
 	}
 
 	cdText := m.styles.Success.Render("keine aktiv")
@@ -263,9 +291,13 @@ func (m Model) buildHealthLines(avail int) []string {
 		cdList = append(cdList, fmt.Sprintf("OA %s (%s)", cd.RemainingLabel, Truncate(cd.Reason, 16)))
 	}
 	if len(cdList) > 0 {
-		cdText = m.styles.Warning.Render(strings.Join(cdList, "; ") + "  [c]")
+		appendWrap(
+			"Cooldowns    "+m.styles.Warning.Render(strings.Join(cdList, "; ")),
+			m.styles.Warning.Render(" [c]"),
+		)
+	} else {
+		lines = append(lines, "Cooldowns    "+cdText)
 	}
-	lines = append(lines, "Cooldowns    "+cdText)
 
 	if !m.hasLock {
 		errPart := m.styles.Muted.Render("lädt…")
@@ -276,14 +308,20 @@ func (m Model) buildHealthLines(avail int) []string {
 	} else {
 		if m.lockStatus.ActiveLock != nil {
 			lk := m.lockStatus.ActiveLock
-			lines = append(lines, fmt.Sprintf("Repair-Lock  %s · Owner=%s · %s",
-				m.styles.Warning.Render("AKTIV"),
-				lk.Owner, Truncate(lk.Reason, 22)))
+			appendWrap(
+				fmt.Sprintf("Repair-Lock  %s · Owner=%s", m.styles.Warning.Render("AKTIV"), Truncate(lk.Owner, 14)),
+				"· "+Truncate(lk.Reason, maxInt(14, avail-4)),
+			)
 		} else if m.lockStatus.UnfixableCacheActive {
-			lines = append(lines, fmt.Sprintf("Repair-Lock  frei · %s  [x] leeren",
-				m.styles.Error.Render("unfixable-Cache AKTIV")))
+			appendWrap(
+				"Repair-Lock  frei · "+m.styles.Error.Render("unfixable-Cache AKTIV"),
+				" [x] leeren",
+			)
 		} else {
-			lines = append(lines, "Repair-Lock  "+m.styles.Success.Render("frei")+" · Cache: inaktiv  [x]")
+			appendWrap(
+				"Repair-Lock  "+m.styles.Success.Render("frei")+" · Cache: inaktiv",
+				" [x]",
+			)
 		}
 
 		if m.lockStatus.LastResult != nil {
@@ -304,8 +342,10 @@ func (m Model) buildHealthLines(avail int) []string {
 	}
 
 	if m.hasAudit {
-		lines = append(lines, fmt.Sprintf("Audit/Tee    %d Tee-Logs · %d Cache-Hits (24h)",
-			len(m.audit.TeeFiles), m.audit.Last24h.CacheHits))
+		appendWrap(
+			fmt.Sprintf("Audit/Tee    %d Tee-Logs", len(m.audit.TeeFiles)),
+			fmt.Sprintf("· %d Cache-Hits (24h)", m.audit.Last24h.CacheHits),
+		)
 	}
 
 	for i := range lines {
