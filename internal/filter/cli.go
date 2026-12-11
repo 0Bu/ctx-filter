@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -246,6 +247,62 @@ func runGitDiff(ctx context.Context, args []string, stderr io.Writer) ([]byte, e
 		return nil, fmt.Errorf("Git-Diff überschreitet das Eingabelimit (%d Bytes)", MaxCaptureBytes)
 	}
 	return output.Bytes(), nil
+}
+
+func gitDiffOptionTakesValue(arg string) bool {
+	switch arg {
+	case "-S", "-G", "-O", "--diff-filter", "--src-prefix", "--dst-prefix",
+		"--line-prefix", "--inter-hunk-context", "--diff-algorithm",
+		"--ws-error-highlight", "--word-diff-regex", "--anchored",
+		"--rotate-to", "--skip-to", "--output-indicator-new",
+		"--output-indicator-old", "--output-indicator-context":
+		return true
+	}
+	return false
+}
+
+func runHygieneGitDiff(ctx context.Context, args []string, stderr io.Writer) ([]byte, error) {
+	beforePaths := slices.Index(args, "--")
+	if beforePaths < 0 {
+		beforePaths = len(args)
+	}
+	patchArgs := make([]string, 0, len(args)+3)
+	patchArgs = append(patchArgs, "--patch", "--no-color", "--no-ext-diff")
+	skipNextValue := false
+	for _, arg := range args[:beforePaths] {
+		if skipNextValue {
+			patchArgs = append(patchArgs, arg)
+			skipNextValue = false
+			continue
+		}
+		if gitDiffOptionTakesValue(arg) {
+			patchArgs = append(patchArgs, arg)
+			skipNextValue = true
+			continue
+		}
+		switch {
+		case arg == "--quiet" || arg == "--check" || arg == "--name-only" || arg == "--name-status" ||
+			arg == "--ext-diff" || arg == "--output" || strings.HasPrefix(arg, "--output=") ||
+			arg == "--color-words" || strings.HasPrefix(arg, "--color-words=") || arg == "--word-diff=color":
+			return nil, fmt.Errorf("Hygiene benötigt einen ungefärbten Patch auf stdout: Option %s ist nicht zulässig", arg)
+		case arg == "--no-patch" || arg == "-s" || arg == "--color" || strings.HasPrefix(arg, "--color="):
+			// Dropped so prepended --patch --no-color stays effective regardless of argument order.
+			continue
+		default:
+			patchArgs = append(patchArgs, arg)
+		}
+	}
+	patchArgs = append(patchArgs, args[beforePaths:]...)
+	return runGitDiff(ctx, patchArgs, stderr)
+}
+
+func containsGitPatch(raw []byte) bool {
+	for line := range bytes.Lines(raw) {
+		if isGitDiffHeader(string(line)) {
+			return true
+		}
+	}
+	return false
 }
 
 // useGitDiff selects the working-tree input when no upstream data source exists.
@@ -923,9 +980,9 @@ func RunCLI(
 			"Nenne exakt Datei:Zeile pro Befund oder 'CLEAN', falls unauffällig."
 		tHyg := time.Now()
 		if useGitDiff(rest, stdin, stdinIsTTY) {
-			rawBytes, err = runGitDiff(ctx, rest, stderr)
+			rawBytes, err = runHygieneGitDiff(ctx, rest, stderr)
 			if err == nil && len(bytes.TrimSpace(rawBytes)) == 0 && len(rest) == 0 {
-				rawBytes, err = runGitDiff(ctx, []string{"--staged"}, stderr)
+				rawBytes, err = runHygieneGitDiff(ctx, []string{"--staged"}, stderr)
 			}
 		} else {
 			rawBytes, err = readDiffInput(stdin)
@@ -937,6 +994,10 @@ func RunCLI(
 		if len(bytes.TrimSpace(rawBytes)) == 0 {
 			fmt.Fprintln(stdout, "Kein Diff für Hygiene-Prüfung gefunden.")
 			return 0
+		}
+		if !containsGitPatch(rawBytes) {
+			fmt.Fprintln(stderr, "[ctx] Hygiene benötigt einen Git-Patch mit Datei-Headern. Bitte git diff --patch verwenden.")
+			return 1
 		}
 		origLen := len(rawBytes)
 		var withheld, onlyGenerated bool

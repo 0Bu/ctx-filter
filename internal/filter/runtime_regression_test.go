@@ -2,6 +2,7 @@ package filter
 
 import (
 	"bytes"
+	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -118,6 +119,13 @@ func assertProcessTerminated(t *testing.T, pid int) {
 		err := syscall.Kill(pid, 0)
 		if err == syscall.ESRCH {
 			return
+		}
+		// A container's PID 1 may leave an exited orphan as a zombie.
+		// Its PID still exists, but the process can no longer execute.
+		if stat, readErr := os.ReadFile(fmt.Sprintf("/proc/%d/stat", pid)); readErr == nil {
+			if end := bytes.LastIndexByte(stat, ')'); end >= 0 && bytes.HasPrefix(stat[end+1:], []byte(" Z ")) {
+				return
+			}
 		}
 		if time.Now().After(deadline) {
 			_ = syscall.Kill(pid, syscall.SIGKILL)

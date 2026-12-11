@@ -32,7 +32,7 @@ Default backend is OpenAI (`gpt-6-luna` standard tier via `OPENAI_API_KEY`) with
 ### 3. Diffs, Hygiene, Commits & Audits (`diff`, `hygiene`, `commit`, `stats`)
 - Use `ctx diff [git-diff-args]` for change and risk summaries (auto-strips lockfiles, generated files, and caps per-file hunks; small diffs pass through locally with 0 API tokens).
 - Use `ctx hygiene [git-diff-args]` to screen changes for privacy leaks (private IPs, MACs, VINs, keys/tokens), language issues, and obvious bugs (standard tier interactively; `--backend flex` / `CTX_OPENAI_SERVICE_TIER=flex` optional for batch/unattended runs).
-- Use `ctx diff --` to select the working tree when the caller provides a stdin pipe. If hygiene reports an incomplete check because a file was withheld, review the withheld changes locally.
+- Use `ctx diff --` to select the working tree when the caller provides a stdin pipe. Pipe a Git patch to `ctx hygiene` when reviewing stdin. If hygiene reports an incomplete check because a file was withheld, review the withheld changes locally.
 - Use `ctx commit` to draft a concise Conventional Commit message from `git diff --staged` (or `git diff`).
 - Use `ctx stats --audit [--days 7] [--json]` (strictly read-only) to review 24h/multi-day trends, top cost drivers by `cmd_slug`, anomalies, `tee` logs, and 24h agent usage compliance.
 

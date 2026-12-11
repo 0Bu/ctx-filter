@@ -41,7 +41,7 @@ ctx commit                       # draft Conventional Commit message
 ctx stats --audit                # inspect savings, anomalies & agent usage
 ```
 
-Use `ctx diff --` to select the working-tree diff when stdin is connected to a pipe. Command and log capture is bounded. Oversized binary command output fails with a diagnostic.
+Use `git diff --patch | ctx hygiene` to review piped changes. Use `ctx diff --` to select the working-tree diff when stdin is connected to a pipe. Command and log capture is bounded. Oversized binary command output fails with a diagnostic.
 
 ## Documentation
 
