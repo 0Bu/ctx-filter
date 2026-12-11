@@ -36,10 +36,13 @@ var (
 			`|(?:ccache|ninja: Entering directory)\b` +
 			`|NOTICE:\s+(?:Skipping optional dependency:|Following dependencies\b|Processing \d+ dependencies:|\[\d+/\d+\]\s+)` +
 			`|Loading defaults file\s+` +
-			`|Creating esp32\S* image\.\.\.` +
-			`|Merged \d+ ELF sections` +
-			`|Successfully created esp32\S* image\.` +
-			`|--\s+(?:Installing|Up-to-date|Set non-toolchain|Subproject|Project|Building ESP-IDF|Target|Git revision|Configuring done|Generating done)\b)` +
+			`|(?i:Creating esp32\S* image\.\.\.)` +
+			`|Merged \d+ ELF sections\.?` +
+			`|(?i:Successfully created esp32\S* image\.)` +
+			`|--\s+(?:Installing|Up-to-date|Set non-toolchain|Subproject|Project|Building ESP-IDF|Target|Git revision|Configuring done|Generating done)\b` +
+			`|--\s+->\s+Preprocessing \.in script:\s+` +
+			`|NOTE:\s+\S*Kconfig\S*:\d+:\s+(?:Deprecation notice:|Choice symbol\s+\S+.*is defined with a warning, which has no effect\b)` +
+			`|\*\s+\[new tag\]\s+)` +
 			`|^Start\s+\d+:\s+\S+$` +
 			`|^\d+/\d+\s+Test\s+#\d+:.*\s+Passed\s+\d+(?:\.\d+)?\s+sec$` +
 			`|^===\s+(?:RUN|PAUSE|CONT)\s+` +
@@ -54,13 +57,22 @@ var (
 			`|.*\s+\.\.\.\s+ok$` +
 			`|.*\s+PASSED(?:\s+\[\s*\d+%\])?$` +
 			`|\s*---\s+PASS:\s+` +
-			`|\s*PASS:\s+` +
+			`|\s*PASS(?::\s+|\s{2,}\S)` +
+			`|CASE\s+\S.*\sPASS$` +
 			`|\S+:\d+:test_\S+:PASS$` +
 			`|\d+/\d+\s+Test\s+#\d+:.*\s+Passed\s+\d+(?:\.\d+)?\s+sec$` +
 			`|\s*ok\s+\d+\s+-\s+` +
+			`|\s*ok:\s+\S` +
+			`|\s*(?i:negative control\s+\S[^:]*:\s+(?:rejected|blocked|caught)\b)` +
+			`|.*\bselftest(?::\s+detected\s+—\s+| passed:\s+)\S` +
 			`|\s*ℹ\s+(?:tests|suites|pass|fail 0|cancelled 0|skipped 0|todo 0|duration_ms)\b)`,
 	)
 	rePassSummaryWithFail = regexp.MustCompile(`(?i)\b(?:fail(?:ed|s|ures?)?|errors?)\s*[:=]\s*[1-9]`)
+	reNotPassingOk        = regexp.MustCompile(`(?i)^\s*ok:\s*(?:false|0|no|fail(?:ed|ure)?|error)\b`)
+	reTAPSubtest          = regexp.MustCompile(`^#\s+Subtest:\s+`)
+	reTAPOk               = regexp.MustCompile(`^ok\s+\d+\s+-\s+`)
+	reTAPMetaField        = regexp.MustCompile(`^\s*(?:duration_ms|type):\s+`)
+	reTAPPlan             = regexp.MustCompile(`^1\.\.\d+$`)
 	reGHRunLine           = regexp.MustCompile("^([^\t]+)\t([^\t]+)\t\ufeff?\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z ?(.*)$")
 	reGHRunnerNoise       = regexp.MustCompile(
 		`^(?:Current runner version:|Runner name:|Runner group name:|Machine name:|Secret source:|Cache mode:|` +
@@ -247,7 +259,7 @@ func isPassingTestLine(trimmed string) bool {
 	if trimmed == "" {
 		return false
 	}
-	if rePassSummaryWithFail.MatchString(trimmed) {
+	if rePassSummaryWithFail.MatchString(trimmed) || reNotPassingOk.MatchString(trimmed) {
 		return false
 	}
 	return rePassingTest.MatchString(trimmed)
@@ -496,6 +508,7 @@ func foldRepetitiveLogLines(lines []string) ([]string, int) {
 	pass1FoldProtected := make([]bool, 0, n)
 	pass1IsSignal := make([]bool, 0, n)
 	pass1Templates := make([]string, 0, n)
+	pass1IsPlaceholder := make([]bool, 0, n)
 	folded := 0
 	for i := 0; i < n; {
 		if isProtected[i] || templates[i] == "" {
@@ -509,6 +522,7 @@ func foldRepetitiveLogLines(lines []string) ([]string, int) {
 				pass1IsSignal = append(pass1IsSignal, false)
 				pass1Templates = append(pass1Templates, "")
 			}
+			pass1IsPlaceholder = append(pass1IsPlaceholder, false)
 			i++
 			continue
 		}
@@ -519,19 +533,22 @@ func foldRepetitiveLogLines(lines []string) ([]string, int) {
 		runLen := j - i
 		if runLen >= 4 {
 			pass1 = append(pass1, lines[i])
-			pass1FoldProtected = append(pass1FoldProtected, true)
+			pass1FoldProtected = append(pass1FoldProtected, false)
 			pass1IsSignal = append(pass1IsSignal, false)
-			pass1Templates = append(pass1Templates, "")
+			pass1Templates = append(pass1Templates, templates[i])
+			pass1IsPlaceholder = append(pass1IsPlaceholder, false)
 
 			pass1 = append(pass1, fmt.Sprintf("[... %d ähnliche Zeilen ausgelassen ...]", runLen-2))
 			pass1FoldProtected = append(pass1FoldProtected, true)
 			pass1IsSignal = append(pass1IsSignal, false)
 			pass1Templates = append(pass1Templates, "")
+			pass1IsPlaceholder = append(pass1IsPlaceholder, true)
 
 			pass1 = append(pass1, lines[j-1])
-			pass1FoldProtected = append(pass1FoldProtected, true)
+			pass1FoldProtected = append(pass1FoldProtected, false)
 			pass1IsSignal = append(pass1IsSignal, false)
-			pass1Templates = append(pass1Templates, "")
+			pass1Templates = append(pass1Templates, templates[i])
+			pass1IsPlaceholder = append(pass1IsPlaceholder, false)
 			folded += runLen - 2
 		} else {
 			for k := i; k < j; k++ {
@@ -539,6 +556,7 @@ func foldRepetitiveLogLines(lines []string) ([]string, int) {
 				pass1FoldProtected = append(pass1FoldProtected, false)
 				pass1IsSignal = append(pass1IsSignal, false)
 				pass1Templates = append(pass1Templates, templates[k])
+				pass1IsPlaceholder = append(pass1IsPlaceholder, false)
 			}
 		}
 		i = j
@@ -585,6 +603,14 @@ func foldRepetitiveLogLines(lines []string) ([]string, int) {
 	if droppedPass2 == 0 {
 		return pass1, folded
 	}
+	for idx, isPH := range pass1IsPlaceholder {
+		if !isPH {
+			continue
+		}
+		if (idx > 0 && drop[idx-1]) || (idx+1 < len(pass1) && drop[idx+1]) {
+			drop[idx] = true
+		}
+	}
 
 	out := make([]string, 0, len(pass1)-droppedPass2+1)
 	insertedNote := false
@@ -605,6 +631,117 @@ func foldRepetitiveLogLines(lines []string) ([]string, int) {
 	return out, folded + droppedPass2
 }
 
+func leadingSpaces(s string) int {
+	n := 0
+	for n < len(s) && s[n] == ' ' {
+		n++
+	}
+	return n
+}
+
+func markPassingTestBlocks(lines []string) []bool {
+	n := len(lines)
+	skip := make([]bool, n)
+	for i := 0; i < n; i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if reTAPOk.MatchString(trimmed) && isPassingTestLine(trimmed) {
+			skip[i] = true
+			if i+1 < n && strings.TrimSpace(lines[i+1]) == "---" {
+				j := i + 2
+				allMeta := true
+				for j < n && strings.TrimSpace(lines[j]) != "..." {
+					if !reTAPMetaField.MatchString(lines[j]) {
+						allMeta = false
+						break
+					}
+					j++
+				}
+				if allMeta && j < n && strings.TrimSpace(lines[j]) == "..." {
+					for k := i + 1; k <= j; k++ {
+						skip[k] = true
+					}
+					i = j
+				}
+			}
+		}
+	}
+
+	for i := n - 1; i >= 0; i-- {
+		trimmed := strings.TrimSpace(lines[i])
+		if !reTAPSubtest.MatchString(trimmed) {
+			continue
+		}
+		baseIndent := leadingSpaces(lines[i])
+		j := i + 1
+		for j < n && strings.TrimSpace(lines[j]) == "" {
+			j++
+		}
+		if j >= n {
+			continue
+		}
+		jTrimmed := strings.TrimSpace(lines[j])
+		if reTAPOk.MatchString(jTrimmed) && skip[j] {
+			skip[i] = true
+			continue
+		}
+		if leadingSpaces(lines[j]) > baseIndent {
+			allSkipped := true
+			for j < n {
+				lt := strings.TrimSpace(lines[j])
+				if lt == "" {
+					j++
+					continue
+				}
+				if leadingSpaces(lines[j]) <= baseIndent {
+					break
+				}
+				if !skip[j] && !reTAPPlan.MatchString(lt) {
+					allSkipped = false
+					break
+				}
+				j++
+			}
+			if allSkipped && j < n && leadingSpaces(lines[j]) == baseIndent &&
+				reTAPOk.MatchString(strings.TrimSpace(lines[j])) && skip[j] {
+				skip[i] = true
+			}
+		}
+	}
+
+	for i := 0; i < n; i++ {
+		trimmed := strings.TrimSpace(lines[i])
+		if !strings.HasPrefix(trimmed, "▶ ") {
+			continue
+		}
+		baseIndent := leadingSpaces(lines[i])
+		j := i + 1
+		allPassingChildren := true
+		for j < n {
+			lt := strings.TrimSpace(lines[j])
+			if lt == "" {
+				j++
+				continue
+			}
+			ind := leadingSpaces(lines[j])
+			if ind <= baseIndent {
+				break
+			}
+			if !strings.HasPrefix(lt, "✔ ") && !strings.HasPrefix(lt, "✓ ") && !strings.HasPrefix(lt, "▶ ") {
+				allPassingChildren = false
+				break
+			}
+			j++
+		}
+		if allPassingChildren && j < n && leadingSpaces(lines[j]) == baseIndent {
+			lt := strings.TrimSpace(lines[j])
+			if strings.HasPrefix(lt, "✔ ") || strings.HasPrefix(lt, "✓ ") {
+				skip[i] = true
+			}
+		}
+	}
+	return skip
+}
+
 // PrestripBuildLog drops pure build-progress noise lines while keeping errors, context, and non-noise tail.
 func PrestripBuildLog(rawBytes []byte) []byte {
 	text := StripANSI(DecodeUTF8Replace(rawBytes))
@@ -618,9 +755,13 @@ func PrestripBuildLog(rawBytes []byte) []byte {
 	}
 
 	n := len(lines)
+	skipBlock := markPassingTestBlocks(lines)
 	keep := make([]bool, n)
 	tailStart := maxInt(0, n-20)
 	for idx := tailStart; idx < n; idx++ {
+		if skipBlock[idx] {
+			continue
+		}
 		trimmed := strings.TrimSpace(lines[idx])
 		if trimmed != "" && (isLogSectionHeader(trimmed) || !isLogNoiseLine(trimmed)) {
 			keep[idx] = true
@@ -628,6 +769,9 @@ func PrestripBuildLog(rawBytes []byte) []byte {
 	}
 
 	for idx := 0; idx < n; idx++ {
+		if skipBlock[idx] {
+			continue
+		}
 		trimmed := strings.TrimSpace(lines[idx])
 		if trimmed == "" {
 			continue
@@ -649,7 +793,9 @@ func PrestripBuildLog(rawBytes []byte) []byte {
 			start := maxInt(0, idx-2)
 			end := minInt(n, idx+3)
 			for k := start; k < end; k++ {
-				keep[k] = true
+				if !skipBlock[k] {
+					keep[k] = true
+				}
 			}
 		} else if isLogSectionHeader(trimmed) || !isLogNoiseLine(trimmed) {
 			keep[idx] = true

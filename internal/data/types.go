@@ -321,30 +321,36 @@ type AuditTeeFile struct {
 
 // AuditSummary holds rolled-up KPIs across a time window.
 type AuditSummary struct {
-	Calls               int     `json:"calls"`
-	NonPassDirectCalls  int     `json:"non_pass_direct_calls"`
-	CloudCalls          int     `json:"cloud_calls"`
-	OpenAICalls         int     `json:"openai_calls"`
-	OpenRouterCalls     int     `json:"openrouter_calls"`
-	DeepSeekCalls       int     `json:"deepseek_calls,omitempty"`
-	LocalCalls          int     `json:"local_calls"`
-	PassDirectCalls     int     `json:"pass_direct_calls"`
-	CacheHits           int     `json:"cache_hits"`
-	PassStrip           int     `json:"pass_strip"`
-	CacheHitPct         float64 `json:"cache_hit_pct"`
-	PassStripPct        float64 `json:"pass_strip_pct"`
-	RawTokens           int64   `json:"raw_tokens"`
-	FilteredTokens      int64   `json:"filtered_tokens"`
-	SavedTokens         int64   `json:"saved_tokens"`
-	SavedPct            float64 `json:"saved_pct"`
-	PrestripSavedTokens int64   `json:"prestrip_saved_tokens"`
-	CostUSD             float64 `json:"cost_usd"`
-	AvgElapsedS         float64 `json:"avg_elapsed_s"`
-	P90ElapsedS         float64 `json:"p90_elapsed_s"`
-	CloudAvgElapsedS    float64 `json:"cloud_avg_elapsed_s"`
-	CloudP90ElapsedS    float64 `json:"cloud_p90_elapsed_s"`
-	OpenAIAvgElapsedS   float64 `json:"openai_avg_elapsed_s"`
-	OpenAIP90ElapsedS   float64 `json:"openai_p90_elapsed_s"`
+	Calls                 int     `json:"calls"`
+	NonPassDirectCalls    int     `json:"non_pass_direct_calls"`
+	CloudCalls            int     `json:"cloud_calls"`
+	OpenAICalls           int     `json:"openai_calls"`
+	OpenRouterCalls       int     `json:"openrouter_calls"`
+	DeepSeekCalls         int     `json:"deepseek_calls,omitempty"`
+	LocalCalls            int     `json:"local_calls"`
+	PassDirectCalls       int     `json:"pass_direct_calls"`
+	CacheHits             int     `json:"cache_hits"`
+	PassStrip             int     `json:"pass_strip"`
+	CacheHitPct           float64 `json:"cache_hit_pct"`
+	PassStripPct          float64 `json:"pass_strip_pct"`
+	RawTokens             int64   `json:"raw_tokens"`
+	FilteredTokens        int64   `json:"filtered_tokens"`
+	SavedTokens           int64   `json:"saved_tokens"`
+	SavedPct              float64 `json:"saved_pct"`
+	PrestripSavedTokens   int64   `json:"prestrip_saved_tokens"`
+	CostUSD               float64 `json:"cost_usd"`
+	AvgElapsedS           float64 `json:"avg_elapsed_s"`
+	P90ElapsedS           float64 `json:"p90_elapsed_s"`
+	CloudAvgElapsedS      float64 `json:"cloud_avg_elapsed_s"`
+	CloudP90ElapsedS      float64 `json:"cloud_p90_elapsed_s"`
+	OpenAIAvgElapsedS     float64 `json:"openai_avg_elapsed_s"`
+	OpenAIP90ElapsedS     float64 `json:"openai_p90_elapsed_s"`
+	OpenAIStdCalls        int     `json:"openai_std_calls,omitempty"`
+	OpenAIStdAvgElapsedS  float64 `json:"openai_std_avg_elapsed_s,omitempty"`
+	OpenAIStdP90ElapsedS  float64 `json:"openai_std_p90_elapsed_s,omitempty"`
+	OpenAIFlexCalls       int     `json:"openai_flex_calls,omitempty"`
+	OpenAIFlexAvgElapsedS float64 `json:"openai_flex_avg_elapsed_s,omitempty"`
+	OpenAIFlexP90ElapsedS float64 `json:"openai_flex_p90_elapsed_s,omitempty"`
 }
 
 // AuditAnomalies lists anomalies detected in the rolling 24h window.

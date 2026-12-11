@@ -29,7 +29,7 @@ Install and set up ctx-filter globally on this machine:
 ```bash
 ctx                              # launch interactive TUI
 ctx run go test -v ./...         # filter command output (preserves exit code)
-ctx --backend flex run pytest -q # use 50% cheaper Flex tier with standard fallback
+ctx --backend flex run pytest -q # optional 50% cheaper Flex tier for batch/background runs
 ctx map ./internal               # zero-token symbol map
 ctx read -q "Why did this fail?" build.log
 ctx tee list                     # list archived raw-log tee files

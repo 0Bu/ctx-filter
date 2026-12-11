@@ -131,12 +131,137 @@ func isSelfWorkspaceCWD(cwd string) bool {
 	return strings.Contains(clean, "/Projects/ctx-filter") || strings.Contains(clean, "/Projects/ai-filter")
 }
 
-// RewriteCommand decides whether a single unchained shell command should be transparently
-// wrapped in `<ctxBin> run ...`. It fails closed (unchanged) on chained/piped/redirected commands,
-// already-wrapped invocations, hook-guarded commands, key/signing references, and inside ctx-filter.
+// splitShellWords splits a single shell segment (without control operators) into tokens,
+// returning both raw tokens and unquoted values. Returns ok=false on unterminated quotes.
+func splitShellWords(seg string) (rawTokens, unquoted []string, ok bool) {
+	s := strings.TrimSpace(seg)
+	i := 0
+	for i < len(s) {
+		for i < len(s) && (s[i] == ' ' || s[i] == '\t') {
+			i++
+		}
+		if i >= len(s) {
+			break
+		}
+		start := i
+		var uq strings.Builder
+		inSingle := false
+		inDouble := false
+		escaped := false
+		for i < len(s) {
+			ch := s[i]
+			if escaped {
+				uq.WriteByte(ch)
+				escaped = false
+				i++
+				continue
+			}
+			if ch == '\\' && !inSingle {
+				escaped = true
+				i++
+				continue
+			}
+			if ch == '\'' && !inDouble {
+				inSingle = !inSingle
+				i++
+				continue
+			}
+			if ch == '"' && !inSingle {
+				inDouble = !inDouble
+				i++
+				continue
+			}
+			if !inSingle && !inDouble && (ch == ' ' || ch == '\t') {
+				break
+			}
+			uq.WriteByte(ch)
+			i++
+		}
+		if inSingle || inDouble || escaped {
+			return nil, nil, false
+		}
+		rawTokens = append(rawTokens, s[start:i])
+		unquoted = append(unquoted, uq.String())
+	}
+	return rawTokens, unquoted, true
+}
+
+// splitSimpleLeadingCD matches strictly `cd <dir> && <single-unchained-cmd>` with no other
+// shell control syntax, pipes, redirections, flags on cd, or variable expansions in <dir>.
+func splitSimpleLeadingCD(cmdLine string) (cdPrefix, cdTarget, rest string, ok bool) {
+	inSingle := false
+	inDouble := false
+	escaped := false
+	andIdx := -1
+	for i := 0; i < len(cmdLine); i++ {
+		ch := cmdLine[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if ch == '\\' && !inSingle {
+			escaped = true
+			continue
+		}
+		if ch == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if ch == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if inSingle {
+			continue
+		}
+		if ch == '`' || (ch == '$' && i+1 < len(cmdLine) && cmdLine[i+1] == '(') {
+			return "", "", "", false
+		}
+		if !inDouble {
+			switch ch {
+			case '\n', '\r', ';', '|', '>', '<':
+				return "", "", "", false
+			case '&':
+				if i+1 < len(cmdLine) && cmdLine[i+1] == '&' {
+					if andIdx >= 0 {
+						return "", "", "", false
+					}
+					andIdx = i
+					i++
+					continue
+				}
+				return "", "", "", false
+			}
+		}
+	}
+	if inSingle || inDouble || escaped || andIdx < 0 {
+		return "", "", "", false
+	}
+
+	left := strings.TrimSpace(cmdLine[:andIdx])
+	right := strings.TrimSpace(cmdLine[andIdx+2:])
+	if left == "" || right == "" || hasShellControlSyntax(right) {
+		return "", "", "", false
+	}
+	rawToks, unquotedToks, wordsOK := splitShellWords(left)
+	if !wordsOK || len(unquotedToks) != 2 || unquotedToks[0] != "cd" {
+		return "", "", "", false
+	}
+	target := unquotedToks[1]
+	rawTarget := rawToks[1]
+	if target == "" || strings.HasPrefix(target, "-") || strings.Contains(rawTarget, "$") {
+		return "", "", "", false
+	}
+	return left, target, right, true
+}
+
+// RewriteCommand decides whether a single unchained shell command (or simple `cd <dir> && <cmd>`)
+// should be transparently wrapped in `<ctxBin> run ...`. It fails closed (unchanged) on other
+// chained/piped/redirected commands, already-wrapped invocations, hook-guarded commands,
+// key/signing references, and inside ctx-filter.
 func RewriteCommand(cmdLine, cwd, ctxBin string) (string, bool) {
 	trimmed := strings.TrimSpace(cmdLine)
-	if trimmed == "" || hasShellControlSyntax(trimmed) {
+	if trimmed == "" {
 		return cmdLine, false
 	}
 	if strings.TrimSpace(os.Getenv("CTX_FILTER_NO_REWRITE")) == "1" {
@@ -149,6 +274,27 @@ func RewriteCommand(cmdLine, cwd, ctxBin string) (string, bool) {
 		return cmdLine, false
 	}
 
+	if hasShellControlSyntax(trimmed) {
+		cdPrefix, cdTarget, restCmd, ok := splitSimpleLeadingCD(trimmed)
+		if !ok {
+			return cmdLine, false
+		}
+		resolvedDir := cdTarget
+		if strings.HasPrefix(resolvedDir, "~/") || resolvedDir == "~" {
+			resolvedDir = ExpandHome(resolvedDir)
+		} else if !filepath.IsAbs(resolvedDir) && strings.TrimSpace(cwd) != "" {
+			resolvedDir = filepath.Join(cwd, resolvedDir)
+		}
+		if isSelfWorkspaceCWD(resolvedDir) {
+			return cmdLine, false
+		}
+		rewrittenRight, changed := RewriteCommand(restCmd, resolvedDir, ctxBin)
+		if !changed {
+			return cmdLine, false
+		}
+		return cdPrefix + " && " + rewrittenRight, true
+	}
+
 	envPrefix, rest := splitLeadingEnvAssignments(trimmed)
 	if rest == "" || strings.Contains(envPrefix, "CTX_FILTER_NO_REWRITE=1") {
 		return cmdLine, false
@@ -158,11 +304,7 @@ func RewriteCommand(cmdLine, cwd, ctxBin string) (string, bool) {
 		return cmdLine, false
 	}
 
-	matchedRule := detectUnwrappedHeavyPattern(rest)
-	if matchedRule == "" {
-		return cmdLine, false
-	}
-	if matchedRule == "gh run view" && reGHViewStructured.MatchString(rest) && !reGHViewLogs.MatchString(rest) {
+	if detectUnwrappedHeavyPattern(rest) == "" {
 		return cmdLine, false
 	}
 

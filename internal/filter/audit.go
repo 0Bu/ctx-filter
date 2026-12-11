@@ -109,7 +109,9 @@ func summarizeAuditEntries(entries []RawEntry) AuditSummary {
 	latAll := make([]float64, 0, len(entries))
 	latCloud := make([]float64, 0, len(entries))
 	latOpenAI := make([]float64, 0, len(entries))
-	var sumAll, sumCloud, sumOpenAI float64
+	latOpenAIStd := make([]float64, 0, len(entries))
+	latOpenAIFlex := make([]float64, 0, len(entries))
+	var sumAll, sumCloud, sumOpenAI, sumOpenAIStd, sumOpenAIFlex float64
 
 	for _, e := range entries {
 		s.Calls++
@@ -141,6 +143,16 @@ func summarizeAuditEntries(entries []RawEntry) AuditSummary {
 			sumCloud += e.ElapsedS
 			latOpenAI = append(latOpenAI, e.ElapsedS)
 			sumOpenAI += e.ElapsedS
+			tierLow := strings.ToLower(entryTierString(e))
+			if tierLow == "flex" || strings.HasPrefix(tierLow, "flex/") {
+				s.OpenAIFlexCalls++
+				latOpenAIFlex = append(latOpenAIFlex, e.ElapsedS)
+				sumOpenAIFlex += e.ElapsedS
+			} else {
+				s.OpenAIStdCalls++
+				latOpenAIStd = append(latOpenAIStd, e.ElapsedS)
+				sumOpenAIStd += e.ElapsedS
+			}
 		case "openrouter":
 			s.CloudCalls++
 			s.OpenRouterCalls++
@@ -176,6 +188,14 @@ func summarizeAuditEntries(entries []RawEntry) AuditSummary {
 	if len(latOpenAI) > 0 {
 		s.OpenAIAvgElapsedS = roundTo(sumOpenAI/float64(len(latOpenAI)), 3)
 		s.OpenAIP90ElapsedS = roundTo(percentileFloat64(latOpenAI, 0.90), 3)
+	}
+	if len(latOpenAIStd) > 0 {
+		s.OpenAIStdAvgElapsedS = roundTo(sumOpenAIStd/float64(len(latOpenAIStd)), 3)
+		s.OpenAIStdP90ElapsedS = roundTo(percentileFloat64(latOpenAIStd, 0.90), 3)
+	}
+	if len(latOpenAIFlex) > 0 {
+		s.OpenAIFlexAvgElapsedS = roundTo(sumOpenAIFlex/float64(len(latOpenAIFlex)), 3)
+		s.OpenAIFlexP90ElapsedS = roundTo(percentileFloat64(latOpenAIFlex, 0.90), 3)
 	}
 	return s
 }
@@ -528,6 +548,11 @@ func FormatAuditText(rep AuditReport, color bool) string {
 	out = append(out, fmt.Sprintf("24h: %d Calls (%d Cloud / %d cache-hit %.1f%% / %d pass-strip %.1f%%) · Ersparnis %.1f%% (%s Tok) · Cost $%.4f · Cloud Ø %.2fs / p90 %.2fs",
 		l24.Calls, l24.CloudCalls, l24.CacheHits, l24.CacheHitPct, l24.PassStrip, l24.PassStripPct,
 		l24.SavedPct, formatCommaInt64(l24.SavedTokens), l24.CostUSD, l24.CloudAvgElapsedS, l24.CloudP90ElapsedS))
+	if l24.OpenAIStdCalls > 0 && l24.OpenAIFlexCalls > 0 {
+		out = append(out, fmt.Sprintf("  OpenAI 24h: std Ø %.2fs / p90 %.2fs (%d) · flex Ø %.2fs / p90 %.2fs (%d)",
+			l24.OpenAIStdAvgElapsedS, l24.OpenAIStdP90ElapsedS, l24.OpenAIStdCalls,
+			l24.OpenAIFlexAvgElapsedS, l24.OpenAIFlexP90ElapsedS, l24.OpenAIFlexCalls))
+	}
 	out = append(out, fmt.Sprintf("%dd:  %d Calls (%d Cloud / %d cache-hit %.1f%% / %d pass-strip %.1f%%) · Ersparnis %.1f%% (%s Tok) · Cost $%.4f · Cloud Ø %.2fs / p90 %.2fs",
 		rep.WindowDays, wt.Calls, wt.CloudCalls, wt.CacheHits, wt.CacheHitPct, wt.PassStrip, wt.PassStripPct,
 		wt.SavedPct, formatCommaInt64(wt.SavedTokens), wt.CostUSD, wt.CloudAvgElapsedS, wt.CloudP90ElapsedS))
