@@ -109,7 +109,7 @@ func sortedPatternCounts(m map[string]int, limit int) []AgentUsagePattern {
 	return out
 }
 
-func splitShellSegments(cmdLine string) []string {
+func splitShellBy(s string, splitLists, splitPipes bool) []string {
 	var segs []string
 	var cur strings.Builder
 	inSingle := false
@@ -117,15 +117,15 @@ func splitShellSegments(cmdLine string) []string {
 	escaped := false
 
 	flush := func() {
-		s := strings.TrimSpace(cur.String())
-		if s != "" {
-			segs = append(segs, s)
+		seg := strings.TrimSpace(cur.String())
+		if seg != "" {
+			segs = append(segs, seg)
 		}
 		cur.Reset()
 	}
 
-	for i := 0; i < len(cmdLine); i++ {
-		ch := cmdLine[i]
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
 		if escaped {
 			cur.WriteByte(ch)
 			escaped = false
@@ -147,14 +147,28 @@ func splitShellSegments(cmdLine string) []string {
 			continue
 		}
 		if !inSingle && !inDouble {
-			if ch == '\n' || ch == ';' || ch == '|' {
+			if splitLists && (ch == '\n' || ch == ';') {
 				flush()
-				if ch == '|' && i+1 < len(cmdLine) && cmdLine[i+1] == '|' {
-					i++
-				}
 				continue
 			}
-			if ch == '&' && i+1 < len(cmdLine) && cmdLine[i+1] == '&' {
+			if ch == '|' {
+				if i+1 < len(s) && s[i+1] == '|' {
+					if splitLists {
+						flush()
+						i++
+						continue
+					}
+					cur.WriteByte(ch)
+					cur.WriteByte(s[i+1])
+					i++
+					continue
+				}
+				if splitPipes {
+					flush()
+					continue
+				}
+			}
+			if splitLists && ch == '&' && i+1 < len(s) && s[i+1] == '&' {
 				flush()
 				i++
 				continue
@@ -164,6 +178,76 @@ func splitShellSegments(cmdLine string) []string {
 	}
 	flush()
 	return segs
+}
+
+func splitCommandLists(cmdLine string) []string {
+	return splitShellBy(cmdLine, true, false)
+}
+
+func splitPipelineStages(listElem string) []string {
+	return splitShellBy(listElem, false, true)
+}
+
+func isLocalExtractorBin(bin string) bool {
+	switch strings.ToLower(strings.TrimSpace(bin)) {
+	case "head", "tail", "sed", "rg", "grep", "awk", "wc", "jq", "cut", "sort", "uniq":
+		return true
+	default:
+		return false
+	}
+}
+
+func isRealTeeHintPath(p string) bool {
+	p = strings.TrimSpace(p)
+	if !filepath.IsAbs(p) || !strings.HasSuffix(p, ".log") || !strings.Contains(p, "/tee/") {
+		return false
+	}
+	return !strings.ContainsAny(p, "<>\"'\t ")
+}
+
+func markTeeOpenedBySearch(args []string, sessionTees []*teeEvent) int {
+	if len(args) == 0 || len(sessionTees) == 0 {
+		return 0
+	}
+	if strings.ToLower(args[0]) != "search" {
+		return 0
+	}
+	var pos []string
+	for i := 1; i < len(args); i++ {
+		tok := args[i]
+		switch {
+		case tok == "-C" || tok == "-m" || tok == "--context" || tok == "--max":
+			i++
+			continue
+		case strings.HasPrefix(tok, "-"):
+			continue
+		default:
+			pos = append(pos, tok)
+		}
+	}
+	if len(pos) == 0 {
+		return 0
+	}
+	opened := 0
+	target := strings.Trim(pos[0], `"'`)
+	if target == "latest" {
+		for i := len(sessionTees) - 1; i >= 0; i-- {
+			if !sessionTees[i].opened {
+				sessionTees[i].opened = true
+				opened++
+				break
+			}
+		}
+		return opened
+	}
+	targetBase := filepath.Base(target)
+	for i := range sessionTees {
+		if !sessionTees[i].opened && (target == sessionTees[i].path || (sessionTees[i].baseName != "" && targetBase == sessionTees[i].baseName)) {
+			sessionTees[i].opened = true
+			opened++
+		}
+	}
+	return opened
 }
 
 func tokenizeSegment(seg string) []string {
@@ -202,9 +286,11 @@ func detectFilterModeFromTokens(toks []string) (mode string, hasFlex bool, hasRe
 			i++
 		case tok == "--no-fallback" || tok == "--version" || tok == "-v":
 			i++
+		case strings.ContainsAny(tok, "<>"):
+			i++
 		default:
 			mode = strings.ToLower(tok)
-			if mode == "run" && i+1 < len(toks) {
+			if (mode == "run" || mode == "tee") && i+1 < len(toks) {
 				wrappedRunArgs = toks[i+1:]
 			} else if mode == "tui" || mode == "watch" || strings.HasPrefix(mode, "-") {
 				mode = "tui"
@@ -237,6 +323,9 @@ func detectUnwrappedHeavyPattern(seg string) string {
 			continue
 		}
 		if rule.label == "git show" && reGitShowMetadataFlag.MatchString(seg) {
+			continue
+		}
+		if rule.label == "gh run view" && reGHViewStructured.MatchString(seg) && !reGHViewLogs.MatchString(seg) {
 			continue
 		}
 		return rule.label
@@ -282,7 +371,18 @@ func buildCoachingSignals(a AgentUsageAudit) []string {
 		sigs = append(sigs, fmt.Sprintf("[Roh-Log: <pfad>] nur %d/%d× geöffnet (%d ignorierte Re-Runs) — AGENTS.md tee-Regel noch stärker hervorheben.", a.TeeOpenedByAgent, a.TeeEmitted, a.TeeIgnoredReruns))
 	}
 	if a.LargeReadFileCalls >= 3 {
-		sigs = append(sigs, fmt.Sprintf("%d große read_file-Aufrufe (>200/300 Zeilen) — ctx read / map aus AGENTS.md Abschnitt 2 stärker nutzen.", a.LargeReadFileCalls))
+		var cats []string
+		for i, c := range a.LargeReadCategories {
+			if i >= 3 {
+				break
+			}
+			cats = append(cats, fmt.Sprintf("%s %d×", c.Pattern, c.Count))
+		}
+		if len(cats) > 0 {
+			sigs = append(sigs, fmt.Sprintf("%d große read_file-Aufrufe (%s) — ctx read / map aus AGENTS.md Abschnitt 2 stärker nutzen.", a.LargeReadFileCalls, strings.Join(cats, ", ")))
+		} else {
+			sigs = append(sigs, fmt.Sprintf("%d große read_file-Aufrufe (>200/300 Zeilen) — ctx read / map aus AGENTS.md Abschnitt 2 stärker nutzen.", a.LargeReadFileCalls))
+		}
 	}
 	if a.RedundantBackendFlags > 0 {
 		sigs = append(sigs, fmt.Sprintf("%d redundante --backend openai/luna Flags — Standard-Backend ist bereits gpt-6-luna.", a.RedundantBackendFlags))
@@ -299,6 +399,7 @@ type teeEvent struct {
 	slug        string
 	runIdx      int
 	opened      bool
+	editedAfter bool
 	rerunLogged bool
 }
 
@@ -395,6 +496,11 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 					if cmdLine == "" {
 						continue
 					}
+					cmdCwd := unquoteTranscriptArg(tc.Args, "Cwd")
+					if cmdCwd == "" {
+						cmdCwd = unquoteTranscriptArg(tc.Args, "cwd")
+					}
+					isSelfCWD := isSelfWorkspaceCWD(cmdCwd)
 					for i := range sessionTees {
 						if !sessionTees[i].opened && (strings.Contains(cmdLine, sessionTees[i].path) || (sessionTees[i].baseName != "" && strings.Contains(cmdLine, sessionTees[i].baseName))) {
 							sessionTees[i].opened = true
@@ -402,103 +508,119 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 						}
 					}
 
-					segs := splitShellSegments(cmdLine)
-					hasFilterPipe := false
-					for _, seg := range segs {
-						toks := tokenizeSegment(seg)
-						if len(toks) == 0 {
-							continue
-						}
-						bin := filepath.Base(toks[0])
-						if bin == "ctx" || bin == "ai-filter" || bin == "agy-filter" || bin == "agy-openai" || bin == "agy-deepseek" || bin == "openai-filter" {
-							m, _, _, _ := detectFilterModeFromTokens(toks)
-							if m == "log" || m == "ask" {
-								hasFilterPipe = true
+					for _, listElem := range splitCommandLists(cmdLine) {
+						segs := splitPipelineStages(listElem)
+						hasFilterPipe := false
+						hasLocalExtractorPipe := false
+						for stageIdx, seg := range segs {
+							toks := tokenizeSegment(seg)
+							if len(toks) == 0 {
+								continue
 							}
-						}
-					}
-					wrappedSegment := false
-					for _, seg := range segs {
-						toks := tokenizeSegment(seg)
-						if len(toks) == 0 {
-							continue
-						}
-						bin := filepath.Base(toks[0])
-						switch bin {
-						case "ctx":
-							wrappedSegment = true
-							sessionUsedFilter = true
-							out.FilterInvocations++
-							mode, hasFlex, hasRedundantOA, wrappedArgs := detectFilterModeFromTokens(toks)
-							out.FilterByMode[mode]++
-							if hasFlex {
-								out.FlexInvocations++
-							}
-							if hasRedundantOA {
-								out.RedundantBackendFlags++
-							}
-							if mode == "repair-lock" {
-								out.RepairLockCalls++
-							}
-							if mode == "run" {
-								if len(wrappedArgs) > 0 && IsHookGuardedCommand(wrappedArgs) {
-									out.HookGuardViolations++
+							bin := filepath.Base(toks[0])
+							if bin == "ctx" || bin == "ai-filter" || bin == "agy-filter" || bin == "agy-openai" || bin == "agy-deepseek" || bin == "openai-filter" {
+								m, _, _, _ := detectFilterModeFromTokens(toks)
+								if m == "log" || m == "ask" {
+									hasFilterPipe = true
 								}
-								slug := BuildTeeSlug(wrappedArgs)
-								lastRunSlug = slug
-								for i := range sessionTees {
-									te := sessionTees[i]
-									if !te.opened && !te.rerunLogged && te.slug == slug && runCmdIdx-te.runIdx <= 5 {
-										te.rerunLogged = true
-										out.TeeIgnoredReruns++
+							} else if stageIdx > 0 && isLocalExtractorBin(bin) {
+								hasLocalExtractorPipe = true
+							}
+						}
+						wrappedSegment := false
+						for _, seg := range segs {
+							toks := tokenizeSegment(seg)
+							if len(toks) == 0 {
+								continue
+							}
+							bin := filepath.Base(toks[0])
+							switch bin {
+							case "ctx":
+								wrappedSegment = true
+								sessionUsedFilter = true
+								out.FilterInvocations++
+								mode, hasFlex, hasRedundantOA, wrappedArgs := detectFilterModeFromTokens(toks)
+								out.FilterByMode[mode]++
+								if hasFlex {
+									out.FlexInvocations++
+								}
+								if hasRedundantOA {
+									out.RedundantBackendFlags++
+								}
+								if mode == "repair-lock" {
+									out.RepairLockCalls++
+								}
+								if mode == "tee" {
+									out.TeeOpenedByAgent += markTeeOpenedBySearch(wrappedArgs, sessionTees)
+								}
+								if mode == "run" {
+									if len(wrappedArgs) > 0 && IsHookGuardedCommand(wrappedArgs) {
+										out.HookGuardViolations++
+									}
+									slug := BuildTeeSlug(wrappedArgs)
+									lastRunSlug = slug
+									for i := range sessionTees {
+										te := sessionTees[i]
+										if !te.opened && !te.editedAfter && !te.rerunLogged && te.slug == slug && runCmdIdx-te.runIdx <= 5 {
+											te.rerunLogged = true
+											out.TeeIgnoredReruns++
+										}
 									}
 								}
-							}
-						case "ai-filter", "agy-filter", "agy-openai", "agy-deepseek", "openai-filter":
-							wrappedSegment = true
-							sessionUsedFilter = true
-							out.LegacyNameCalls++
-							legacyCounts[bin]++
-							mode, hasFlex, hasRedundantOA, wrappedArgs := detectFilterModeFromTokens(toks)
-							out.FilterByMode[mode]++
-							if hasFlex {
-								out.FlexInvocations++
-							}
-							if hasRedundantOA {
-								out.RedundantBackendFlags++
-							}
-							if mode == "repair-lock" {
-								out.RepairLockCalls++
-							}
-							if mode == "run" {
-								if len(wrappedArgs) > 0 && IsHookGuardedCommand(wrappedArgs) {
-									out.HookGuardViolations++
+							case "ai-filter", "agy-filter", "agy-openai", "agy-deepseek", "openai-filter":
+								wrappedSegment = true
+								sessionUsedFilter = true
+								out.LegacyNameCalls++
+								legacyCounts[bin]++
+								mode, hasFlex, hasRedundantOA, wrappedArgs := detectFilterModeFromTokens(toks)
+								out.FilterByMode[mode]++
+								if hasFlex {
+									out.FlexInvocations++
 								}
-								lastRunSlug = BuildTeeSlug(wrappedArgs)
-							}
-						case "agy-filter-repair-lock":
-							wrappedSegment = true
-							out.LegacyNameCalls++
-							legacyCounts[bin]++
-							out.RepairLockCalls++
-						default:
-							if !hasFilterPipe {
-								if label := detectUnwrappedHeavyPattern(seg); label != "" {
-									out.UnwrappedHeavyCommands++
-									heavyCounts[label]++
-									if !wrappedSegment {
-										slug := BuildTeeSlug(toks)
-										for i := range sessionTees {
-											te := sessionTees[i]
-											if !te.opened && !te.rerunLogged && te.slug == slug && runCmdIdx-te.runIdx <= 5 {
-												te.rerunLogged = true
-												out.TeeIgnoredReruns++
+								if hasRedundantOA {
+									out.RedundantBackendFlags++
+								}
+								if mode == "repair-lock" {
+									out.RepairLockCalls++
+								}
+								if mode == "run" {
+									if len(wrappedArgs) > 0 && IsHookGuardedCommand(wrappedArgs) {
+										out.HookGuardViolations++
+									}
+									lastRunSlug = BuildTeeSlug(wrappedArgs)
+								}
+							case "agy-filter-repair-lock":
+								wrappedSegment = true
+								out.LegacyNameCalls++
+								legacyCounts[bin]++
+								out.RepairLockCalls++
+							default:
+								if !hasFilterPipe && !isSelfCWD {
+									if label := detectUnwrappedHeavyPattern(seg); label != "" {
+										if label == "git show" && hasLocalExtractorPipe {
+											continue
+										}
+										out.UnwrappedHeavyCommands++
+										heavyCounts[label]++
+										if !wrappedSegment {
+											slug := BuildTeeSlug(toks)
+											for i := range sessionTees {
+												te := sessionTees[i]
+												if !te.opened && !te.editedAfter && !te.rerunLogged && te.slug == slug && runCmdIdx-te.runIdx <= 5 {
+													te.rerunLogged = true
+													out.TeeIgnoredReruns++
+												}
 											}
 										}
 									}
 								}
 							}
 						}
+					}
+
+				case "edit_file", "write_file", "replace_file_content", "multi_replace_file_content", "apply_patch":
+					for i := range sessionTees {
+						sessionTees[i].editedAfter = true
 					}
 
 				case "read_file":
@@ -532,6 +654,10 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 			}
 
 			if rec.Content != "" && rec.Type == "GENERIC" {
+				isReadFileResp := strings.HasPrefix(rec.Content, "Showing lines ")
+				isAuditResp := strings.Contains(rec.Content, "\"agent_usage\":") || strings.Contains(rec.Content, "\"coaching_signals\":")
+				isGoTestOutput := strings.Contains(rec.Content, "=== RUN ") || strings.Contains(rec.Content, "--- PASS:")
+
 				if m := reShowingLines.FindStringSubmatch(rec.Content); len(m) == 4 {
 					startLn, err1 := strconv.Atoi(m[1])
 					endLn, err2 := strconv.Atoi(m[2])
@@ -556,26 +682,31 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 					}
 				}
 
-				for _, m := range reRohLogHint.FindAllStringSubmatch(rec.Content, -1) {
-					if len(m) == 2 {
-						p := strings.TrimSpace(m[1])
-						out.TeeEmitted++
-						sessionTees = append(sessionTees, &teeEvent{
-							path:     p,
-							baseName: filepath.Base(p),
-							slug:     lastRunSlug,
-							runIdx:   runCmdIdx,
-						})
+				if !isReadFileResp && !isAuditResp {
+					for _, m := range reRohLogHint.FindAllStringSubmatch(rec.Content, -1) {
+						if len(m) == 2 {
+							p := strings.TrimSpace(m[1])
+							if !isRealTeeHintPath(p) {
+								continue
+							}
+							out.TeeEmitted++
+							sessionTees = append(sessionTees, &teeEvent{
+								path:     p,
+								baseName: filepath.Base(p),
+								slug:     lastRunSlug,
+								runIdx:   runCmdIdx,
+							})
+						}
 					}
 				}
 
-				if strings.Contains(rec.Content, "[ctx: FILTER_FAILED") ||
+				if !isReadFileResp && !isAuditResp && !isGoTestOutput && (strings.Contains(rec.Content, "[ctx: FILTER_FAILED") ||
 					strings.Contains(rec.Content, "[ctx] FILTER NICHT VERFÜGBAR") ||
 					strings.Contains(rec.Content, "[ai-filter: FILTER_FAILED") ||
 					strings.Contains(rec.Content, "[ai-filter] FILTER NICHT VERFÜGBAR") ||
 					strings.Contains(rec.Content, "[agy-filter] FILTER NICHT VERFÜGBAR") ||
 					strings.Contains(rec.Content, "Terminal-stdin (PTY) ohne Datei") ||
-					strings.Contains(rec.Content, "stdin ist ein Terminal (PTY)") {
+					strings.Contains(rec.Content, "stdin ist ein Terminal (PTY)")) {
 					out.FilterFailureEvents++
 				}
 			}

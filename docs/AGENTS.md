@@ -12,10 +12,12 @@ Default backend is OpenAI (`gpt-6-luna` standard tier via `OPENAI_API_KEY`) with
 
 ### 1. Commands, Logs & Hooks (`run`, `log`, `tee`, `rewrite`, `hook`)
 - Wrap verbose build, test, linter, analysis, and CI-log commands with `ctx run <cmd...>`:
-  - Examples: `go test`, `pytest`, `npm test`, `cargo test`, `cargo build`, `gh run view --log`, `idf-docker.sh`, `matter-docker.sh`, `check-local.sh`, `ci-build-all.sh`, `local-ci.sh`, `make check`, `nm`, `objdump`, and `git show` (except metadata-only invocations with `-s`, `--no-patch`, `--stat`, `--name-only`, `--name-status`, `--oneline`, `--numstat`, or `--shortstat`, and structured `gh run view --json`/`--jq` without `--log`).
-  - Local `prestrip` parses GitHub Actions `gh run view --log` streams (BOM/timestamps, boilerplate groups), strips ANSI escapes, ESP-IDF/esptool/CMake/Docker/APT progress noise, passing test lines, and collapses repetitive timestamp/`key=value` log templates before any API call; compact outputs (`<= 120` lines and `<= 6000` bytes) pass through directly with zero API tokens.
+  - Examples: `go test`, `pytest`, `npm test`, `cargo test`, `cargo build`, `gh run view --log`, `idf-docker.sh`, `matter-docker.sh`, `check-local.sh`, `ci-build-all.sh`, `local-ci.sh`, `make check`, `nm`, `objdump`, and `git show`.
+  - Exemptions: metadata-only `git show` invocations with `-s`, `--no-patch`, `--stat`, `--name-only`, `--name-status`, `--oneline`, `--numstat`, or `--shortstat` (note: `git show --format=...`/`--pretty=...` **without `-s` or `--no-patch`** still outputs the full patch and must use `ctx run`, or be piped to a bounded local extractor such as `head`/`rg`/`sed -n` for targeted lookups), and structured `gh run view --json`/`--jq` without `--log`.
+  - Do not place shell redirects such as `2>&1` between `ctx` and its subcommand (`ctx run` already captures both `stdout` and `stderr`).
+  - Local `prestrip` parses GitHub Actions `gh run view --log` streams (BOM/timestamps, boilerplate groups), strips ANSI escapes, ESP-IDF/esptool/CMake/Docker/APT/Kconfig noise, passing test lines and TAP/subtest metadata blocks, and collapses repetitive timestamp/`key=value` log templates before any API call; compact outputs (`<= 120` lines and `<= 6000` bytes) pass through directly with zero API tokens.
   - Preserves the wrapped command's exit code and enforces a process-group timeout (`CTX_FILTER_CMD_TIMEOUT_S=900`, exit `124`) with periodic `stderr` heartbeats (`CTX_FILTER_HEARTBEAT_S=20`).
-- **PreToolUse auto-rewrite (`ctx rewrite`, `ctx hook <pre-tool|antigravity|claude>`):** When the PreToolUse hook is enabled, single unchained heavy commands are wrapped into `ctx run ...` automatically; **chained, piped, or redirected commands (`&&`, `|`, `;`, `>`) are intentionally never rewritten and MUST still be wrapped explicitly with `ctx run`**. Set `CTX_FILTER_NO_REWRITE=1` to opt out for a single command.
+- **PreToolUse auto-rewrite (`ctx rewrite`, `ctx hook <pre-tool|antigravity|claude>`):** When the PreToolUse hook is enabled, single unchained heavy commands and simple `cd <dir> && <single-heavy-cmd>` calls are wrapped into `ctx run ...` automatically; **all other chained, piped, or redirected commands (`|`, `;`, `>`, multi-`&&`) are intentionally never rewritten and MUST still be wrapped explicitly with `ctx run`**. Set `CTX_FILTER_NO_REWRITE=1` to opt out for a single command.
 - **Raw-log `tee` rule (`[Roh-Log: <path>]`):** On failed `run` calls (`exit != 0`) or truncated outputs (`>= 16 KB`), `ctx` archives the sanitized, secret-redacted raw log, prints `[Roh-Log: <path>]`, and appends `[Roh-Log-Anker: L... | Suche: ctx tee search latest "<muster>"]` when real error signals are detected.
   - When `[Roh-Log: <path>]` appears, **do not re-run the same command** until you have inspected the archived tee file first using `ctx tee search [-C N] [-i] [-m MAX] latest "<pattern>"` (or targeted line-range reads / `rg`).
   - Text captured before a cancelled run can also be found in the tee archive. Check stderr for the archive path.
@@ -24,19 +26,19 @@ Default backend is OpenAI (`gpt-6-luna` standard tier via `OPENAI_API_KEY`) with
 
 ### 2. Repo Maps & Large Files (`map`, `read`)
 - Actively use `ctx map [path...]` (`0` API tokens) for fast symbol and line-range overviews across directories before reading large source files.
-- Never load large `.patch`, `.diff`, `.log`, `.map`, `output.txt`, `review_bundle*`, or `budgets.json` files (`> 200` lines) directly in full; inspect them through `ctx --backend flex read [-q "question"] <file...>` or `ctx log`.
-- For large source or documentation files (`> 300` lines), run `ctx map` or `ctx --backend flex read` first, and load only the targeted 30–80 lines immediately before editing.
+- Never load large `.patch`, `.diff`, `.log`, `.map`, `output.txt`, `review_bundle*`, or `budgets.json` files (`> 200` lines) directly in full; inspect them through `ctx read [-q "question"] <file...>` or `ctx log`.
+- For large source or documentation files (`> 300` lines), run `ctx map` or `ctx read` first, and keep direct file-read spans bounded to targeted chunks (`<= 150` lines) rather than unbounded full-file reads.
 
 ### 3. Diffs, Hygiene, Commits & Audits (`diff`, `hygiene`, `commit`, `stats`)
 - Use `ctx diff [git-diff-args]` for change and risk summaries (auto-strips lockfiles, generated files, and caps per-file hunks; small diffs pass through locally with 0 API tokens).
-- Always pass `--backend flex` for `ctx --backend flex hygiene [git-diff-args]` to screen changes for privacy leaks (private IPs, MACs, VINs, keys/tokens), language issues, and obvious bugs at 50% lower API cost.
+- Use `ctx hygiene [git-diff-args]` to screen changes for privacy leaks (private IPs, MACs, VINs, keys/tokens), language issues, and obvious bugs (standard tier interactively; `--backend flex` / `CTX_OPENAI_SERVICE_TIER=flex` optional for batch/unattended runs).
 - Use `ctx diff --` to select the working tree when the caller provides a stdin pipe. If hygiene reports an incomplete check because a file was withheld, review the withheld changes locally.
 - Use `ctx commit` to draft a concise Conventional Commit message from `git diff --staged` (or `git diff`).
 - Use `ctx stats --audit [--days 7] [--json]` (strictly read-only) to review 24h/multi-day trends, top cost drivers by `cmd_slug`, anomalies, `tee` logs, and 24h agent usage compliance.
 
 ### 4. Backend Selection
-- Omit redundant `--backend openai` / `--backend luna` flags in normal operation (already the default).
-- Pass `--backend flex` actively for non-critical background or batch tasks (`hygiene`, `read`, batch checks) where 3–20s latency is acceptable (50% cheaper Flex tier with 3-stage fallback: Flex → standard Luna → OpenRouter).
+- Use the default OpenAI Standard tier (`gpt-6-luna`) without extra `--backend` flags for all interactive work (`run`, `read`, `diff`, `hygiene`, `log`, `commit`) to keep latency low (~4 s); omit redundant `--backend openai` / `--backend luna` flags.
+- Reserve `--backend flex` / `CTX_OPENAI_SERVICE_TIER=flex` (50% cheaper Flex tier with 3-stage fallback: Flex → standard Luna → OpenRouter) strictly for unattended background, scheduled, or batch jobs rather than ad-hoc interactive agent discretion.
 - Use `--backend openrouter` (`--backend or`) when explicitly targeting OpenRouter as primary (optional comma-separated server-side fallbacks via `CTX_OPENROUTER_FALLBACK_MODELS`); omit `--no-fallback` unless fallback must be prevented.
 
 ### 5. Exceptions & Security Guardrails

@@ -2900,10 +2900,20 @@ func TestRewriteAndHookPreToolSafetyMatrix(t *testing.T) {
 		{"check-local", "./scripts/check-local.sh --host-only", "/tmp/proj", "ctx run ./scripts/check-local.sh --host-only", true},
 		{"gh run view logs", "gh run view 12345 --log-failed", "/tmp/proj", "ctx run gh run view 12345 --log-failed", true},
 		{"git show patch", "git show HEAD~1", "/tmp/proj", "ctx run git show HEAD~1", true},
+		{"cd && heavy", "cd /tmp/demo && go test -v ./...", "/tmp", "cd /tmp/demo && ctx run go test -v ./...", true},
+		{"quoted cd && heavy", `cd "/tmp/my demo" && ./scripts/check-local.sh`, "/tmp", `cd "/tmp/my demo" && ctx run ./scripts/check-local.sh`, true},
 
 		// Safety & exclusions -> MUST NOT rewrite
 		{"already wrapped", "ctx run go test ./...", "/tmp/proj", "ctx run go test ./...", false},
 		{"chained &&", "go test ./... && echo done", "/tmp/proj", "go test ./... && echo done", false},
+		{"cd into ctx-filter", "cd /tmp/Projects/ctx-filter && go test ./...", "/tmp", "cd /tmp/Projects/ctx-filter && go test ./...", false},
+		{"cd && guarded push", "cd /tmp/proj && git push origin main", "/tmp", "cd /tmp/proj && git push origin main", false},
+		{"cd && multi-chain", "cd /tmp/proj && go test ./... && echo done", "/tmp", "cd /tmp/proj && go test ./... && echo done", false},
+		{"cd && piped", "cd /tmp/proj && pytest | tail -n 20", "/tmp", "cd /tmp/proj && pytest | tail -n 20", false},
+		{"cd subshell", "cd $(pwd) && go test ./...", "/tmp", "cd $(pwd) && go test ./...", false},
+		{"cd var expansion", "cd $DIR && go test ./...", "/tmp", "cd $DIR && go test ./...", false},
+		{"cd flag", "cd -P /tmp/proj && go test ./...", "/tmp", "cd -P /tmp/proj && go test ./...", false},
+		{"cd && gh run view json", "cd /tmp/proj && gh run view 1 --json status", "/tmp", "cd /tmp/proj && gh run view 1 --json status", false},
 		{"piped", "pytest | tail -n 20", "/tmp/proj", "pytest | tail -n 20", false},
 		{"redirected", "go test ./... > out.log", "/tmp/proj", "go test ./... > out.log", false},
 		{"subshell", "go test $(pwd)", "/tmp/proj", "go test $(pwd)", false},
@@ -3565,5 +3575,283 @@ func TestPrestripStage1Fixes(t *testing.T) {
 	}
 	if got := strings.Count(burstOut, "--- FAIL: TestCritical_"); got != 10 {
 		t.Fatalf("expected all 10 --- FAIL: lines preserved, got %d", got)
+	}
+}
+
+func TestPrestripExtendedTestsKconfigAndMultiRunFolding(t *testing.T) {
+	lines := []string{
+		// Passing extended test & noise lines (including signal words in passing names)
+		"  PASS  wrapper rejects foreign host before lookup",
+		"  PASS  PR creation closes draft after lookup failure",
+		"CASE opaque-fence/torn-data/erased/foreign PASS",
+		"ok:   caught an unset identifier redacted into existence",
+		"negative control space-route-unknown-word: rejected by space_route_values",
+		"runner selftest: detected — failure path stayed bounded",
+		"runner selftest passed: error-budget-check",
+		"NOTE: /opt/sdk/components/bootloader/Kconfig.projbuild:383: Deprecation notice: hex literal '0'",
+		"NOTE: /opt/sdk/components/bt/Kconfig.in:75: Choice symbol FOO is defined with a warning, which has no effect for choice symbols.",
+		"--   -> Preprocessing .in script: /opt/sdk/components/foo/Kconfig.in",
+		"Creating target-chip image...",
+		"Merged 5 ELF sections.",
+		"Successfully created target-chip image.",
+		" * [new tag]         v1.2.3     -> v1.2.3",
+		// TAP passing subtest + YAML timing block
+		"# Subtest: port closes on error cleanup",
+		"ok 1 - port closes on error cleanup",
+		"  ---",
+		"  duration_ms: 1.23",
+		"  type: 'test'",
+		"  ...",
+		// TAP failing subtest + error YAML MUST be preserved
+		"# Subtest: real broken assertion",
+		"not ok 2 - real broken assertion",
+		"  ---",
+		"  duration_ms: 4.56",
+		"  error: expected 1 got 2",
+		"  ...",
+		// Node passing vs failing ▶ suites
+		"▶ passing suite with error in name",
+		"  ✔ handles error path cleanly (0.5ms)",
+		"✔ passing suite with error in name (1.0ms)",
+		"▶ failing suite",
+		"  ✖ breaks on null input (0.8ms)",
+		"✖ failing suite (1.2ms)",
+		// Guarded negative lines MUST stay preserved
+		"ok: false — validation error must stay visible",
+		"  PASS  10, FAIL: 2",
+		"selftest: detected memory error in stack check",
+	}
+	for i := 0; i < 20; i++ {
+		lines = append(lines, fmt.Sprintf("tail_marker_%d ok", i))
+	}
+
+	out := string(PrestripBuildLog([]byte(strings.Join(lines, "\n"))))
+	for _, stripped := range []string{
+		"wrapper rejects foreign host",
+		"PR creation closes draft after lookup failure",
+		"CASE opaque-fence/torn-data",
+		"caught an unset identifier",
+		"space-route-unknown-word",
+		"failure path stayed bounded",
+		"error-budget-check",
+		"Deprecation notice: hex literal",
+		"Choice symbol FOO is defined with a warning",
+		"Preprocessing .in script:",
+		"Merged 5 ELF sections.",
+		"[new tag]",
+		"port closes on error cleanup",
+		"duration_ms: 1.23",
+		"▶ passing suite with error in name",
+	} {
+		if strings.Contains(out, stripped) {
+			t.Fatalf("expected %q stripped, got:\n%s", stripped, out)
+		}
+	}
+	for _, kept := range []string{
+		"# Subtest: real broken assertion",
+		"not ok 2 - real broken assertion",
+		"error: expected 1 got 2",
+		"▶ failing suite",
+		"✖ breaks on null input",
+		"ok: false — validation error must stay visible",
+		"  PASS  10, FAIL: 2",
+		"selftest: detected memory error in stack check",
+	} {
+		if !strings.Contains(out, kept) {
+			t.Fatalf("expected %q preserved, got:\n%s", kept, out)
+		}
+	}
+
+	// Multi-run Drain folding: 10 repeated 4-line bursts (>120 lines total) collapse without orphaned placeholders,
+	// whereas a single 50-line run retains its first + placeholder + last lines intact.
+	var multi []string
+	for i := 0; i < 100; i++ {
+		multi = append(multi, fmt.Sprintf("unique_step_%d_tag_%c", i, 'A'+(i%26)))
+	}
+	for b := 0; b < 10; b++ {
+		multi = append(multi, fmt.Sprintf("marker_block_%d", b))
+		for k := 0; k < 4; k++ {
+			multi = append(multi, fmt.Sprintf("HEARTBEAT seq=%d ms=%d", b*10+k, 1000+k))
+		}
+	}
+	for i := 0; i < 20; i++ {
+		multi = append(multi, fmt.Sprintf("final_tail_%d", i))
+	}
+	multiOut := string(PrestripBuildLog([]byte(strings.Join(multi, "\n"))))
+	if got := strings.Count(multiOut, "HEARTBEAT seq="); got != 3 {
+		t.Fatalf("expected 10x4-line HEARTBEAT bursts collapsed to 3 lines in Pass 2, got %d:\n%s", got, multiOut)
+	}
+	if got := strings.Count(multiOut, "ähnliche Zeilen ausgelassen"); got != 1 {
+		t.Fatalf("expected only preserved first burst to keep its Pass-1 placeholder (1 total, 0 orphaned in blocks 1..9), got %d:\n%s", got, multiOut)
+	}
+	if !strings.Contains(multiOut, "wiederkehrende Log-Zeilen") {
+		t.Fatalf("expected Pass-2 deduplication marker in multi-run output, got:\n%s", multiOut)
+	}
+
+	var single []string
+	for i := 0; i < 110; i++ {
+		single = append(single, fmt.Sprintf("distinct_line_%d_%c", i, 'a'+(i%26)))
+	}
+	for k := 0; k < 50; k++ {
+		single = append(single, fmt.Sprintf("SINGLE_BURST item=%d", k))
+	}
+	for i := 0; i < 20; i++ {
+		single = append(single, fmt.Sprintf("end_tail_%d", i))
+	}
+	singleOut := string(PrestripBuildLog([]byte(strings.Join(single, "\n"))))
+	if got := strings.Count(singleOut, "SINGLE_BURST item="); got != 2 || !strings.Contains(singleOut, "[... 48 ähnliche Zeilen ausgelassen ...]") {
+		t.Fatalf("expected single 50-line burst to retain first/placeholder/last, got:\n%s", singleOut)
+	}
+}
+
+func TestBuildAgentUsageAuditPrecisionAndTeeSearch(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	tRoot := TranscriptsDir()
+	convDir := filepath.Join(tRoot, "conv-precision", ".system_generated", "logs")
+	if err := os.MkdirAll(convDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	quoteArg := func(s string) string {
+		b, _ := json.Marshal(s)
+		return string(b)
+	}
+	makeLine := func(v any) string {
+		b, _ := json.Marshal(v)
+		return string(b)
+	}
+
+	lines := []string{
+		// 1. Exempt calls: structured gh run view, bounded git show pipe, Cwd inside ctx-filter, and ctx 2>&1 redirect edge case
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("gh run view 999 --json status,conclusion")}},
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("git show HEAD:main.go | head -n 30")}},
+				{"name": "run_command", "args": map[string]any{"Cwd": quoteArg("/home/user/Projects/ctx-filter"), "CommandLine": quoteArg("go test ./...")}},
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx 2>&1 run echo ok")}},
+			},
+		}),
+		// 2. Flagged calls: unbounded git show & piped go test
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("git show HEAD:main.go")}},
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("go test ./... | tail -n 20")}},
+			},
+		}),
+		// 3. False-positive strings inside read_file output and go test output MUST NOT inflate TeeEmitted or FilterFailureEvents
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "read_file", "args": map[string]any{"Path": quoteArg("/repo/doc.md")}},
+			},
+		}),
+		makeLine(map[string]any{
+			"type":    "GENERIC",
+			"content": "Showing lines 1-50 of 50\n[Roh-Log: /home/user/.local/state/ctx-filter/tee/fake-doc.log]\n[ctx: FILTER_FAILED in docs]",
+		}),
+		makeLine(map[string]any{
+			"type":    "GENERIC",
+			"content": "=== RUN TestExample\n--- PASS: TestExample (0.00s)\n[ctx: FILTER_FAILED simulated]",
+		}),
+		// 4. Placeholder [Roh-Log: <pfad>] in command output MUST NOT count as TeeEmitted
+		makeLine(map[string]any{
+			"type":    "GENERIC",
+			"content": "[Roh-Log: <pfad>] beachten",
+		}),
+		// 5. Real tee emitted #1, inspected via `ctx tee search latest "err"` -> opened=1, rerun ignored=0
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx run pytest -q")}},
+			},
+		}),
+		makeLine(map[string]any{
+			"type":    "GENERIC",
+			"content": "[Roh-Log: /home/user/.local/state/ctx-filter/tee/10-pytest_q.log]",
+		}),
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg(`ctx tee search -C 3 latest "err"`)}},
+			},
+		}),
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx run pytest -q")}},
+			},
+		}),
+		// 6. Real tee emitted #2, followed by edit_file then re-run -> rerun ignored=0 (edit happened between runs)
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx run make check")}},
+			},
+		}),
+		makeLine(map[string]any{
+			"type":    "GENERIC",
+			"content": "[Roh-Log: /home/user/.local/state/ctx-filter/tee/11-make_check.log]",
+		}),
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "edit_file", "args": map[string]any{"Path": quoteArg("/repo/main.go")}},
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx run make check")}},
+			},
+		}),
+	}
+
+	if err := os.WriteFile(filepath.Join(convDir, "transcript.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	au := BuildAgentUsageAudit(24)
+	if au.UnwrappedHeavyCommands != 2 {
+		t.Fatalf("expected 2 unwrapped heavy commands (unbounded git show + go test|tail), got %d (%+v)", au.UnwrappedHeavyCommands, au.UnwrappedHeavyPatterns)
+	}
+	if au.FilterByMode["2>&1"] != 0 || au.FilterByMode["run"] != 5 {
+		t.Fatalf("expected 2>&1 skipped in FilterByMode and 5 run calls, got %+v", au.FilterByMode)
+	}
+	if au.TeeEmitted != 2 || au.TeeOpenedByAgent != 1 || au.TeeIgnoredReruns != 0 {
+		t.Fatalf("unexpected tee precision stats: emitted=%d opened=%d ignored=%d", au.TeeEmitted, au.TeeOpenedByAgent, au.TeeIgnoredReruns)
+	}
+	if au.FilterFailureEvents != 0 {
+		t.Fatalf("expected 0 FilterFailureEvents from read_file/go-test output, got %d", au.FilterFailureEvents)
+	}
+}
+
+func TestAuditOpenAIStdVsFlexSplit(t *testing.T) {
+	stdTier := "std/none"
+	flexTier := "flex/none"
+	entries := []RawEntry{
+		{Mode: "run", Backend: "gpt-6-luna", Tier: &stdTier, ElapsedS: 2.0, RawTokens: 1000, FilteredTokens: 100, provider: "openai"},
+		{Mode: "run", Backend: "gpt-6-luna", Tier: &stdTier, ElapsedS: 4.0, RawTokens: 1000, FilteredTokens: 100, provider: "openai"},
+		{Mode: "read", Backend: "gpt-6-luna", Tier: &flexTier, ElapsedS: 20.0, RawTokens: 1000, FilteredTokens: 100, provider: "openai"},
+		{Mode: "hygiene", Backend: "gpt-6-luna", Tier: &flexTier, ElapsedS: 30.0, RawTokens: 1000, FilteredTokens: 100, provider: "openai"},
+	}
+
+	sum := summarizeAuditEntries(entries)
+	if sum.OpenAIStdCalls != 2 || sum.OpenAIStdAvgElapsedS != 3.0 || sum.OpenAIStdP90ElapsedS != 4.0 {
+		t.Fatalf("unexpected OpenAI std summary: %+v", sum)
+	}
+	if sum.OpenAIFlexCalls != 2 || sum.OpenAIFlexAvgElapsedS != 25.0 || sum.OpenAIFlexP90ElapsedS != 30.0 {
+		t.Fatalf("unexpected OpenAI flex summary: %+v", sum)
+	}
+
+	rep := AuditReport{
+		WindowDays:     7,
+		FromDate:       "2026-12-05",
+		ToDate:         "2026-12-11",
+		GeneratedLocal: "09:00:00",
+		OpenAIBadge:    "FLAT",
+		StatsReadable:  true,
+		Last24h:        sum,
+		WindowTotal:    sum,
+	}
+	txt := FormatAuditText(rep, false)
+	if !strings.Contains(txt, "OpenAI 24h: std Ø 3.00s / p90 4.00s (2) · flex Ø 25.00s / p90 30.00s (2)") {
+		t.Fatalf("expected OpenAI std/flex split line in FormatAuditText, got:\n%s", txt)
 	}
 }
