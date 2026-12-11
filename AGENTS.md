@@ -5,7 +5,7 @@ Go CLI and Bubble Tea TUI pre-filter for AI coding agents. Compresses verbose bu
 ## Authorization and safety boundaries
 
 - Treat analysis, review, and audit requests as strictly **read-only**: inspect and run tests, then report without editing files, committing, or pushing.
-- Implementation requests authorize scoped repository edits, local verification (`./scripts/check-local.sh`), and — once verification passes — committing and pushing directly to `main` without extra confirmation; PR creation/merges and installing `~/.local/bin/ctx` still require explicit user authorization.
+- Implementation requests authorize scoped repository edits, atomic installation of `~/.local/bin/ctx` (keeping `Version` and `~/.gemini/config/AGENTS.md` in sync when behavior/rules change), local verification (`./scripts/check-local.sh`), and — once verification passes — committing and pushing directly to `main` without extra confirmation; PR creation/merges still require explicit user authorization.
 - Never read, print, copy, or commit `.env*` (except `.env.example`), `*.pem`, `*.key`, `*.p12`, `*.pfx`, `~/.dsh/.credentials.yaml`, `~/.zprofile`, `.netrc`, or `.git-credentials`. Check API key presence only (`test -n`), never print values.
 - Preserve existing dirty worktree changes unless provenance proves they belong to the current task.
 
