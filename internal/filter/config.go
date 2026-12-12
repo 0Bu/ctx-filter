@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	Version        = "3.3.6"
+	Version        = "3.3.7"
 	DefaultBackend = "openai"
 
 	DefaultQuotaCooldownS  = 1800.0
@@ -107,16 +107,17 @@ var (
 		"ask":     "low",
 	}
 
-	rePrivateKey = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----`)
-	reOpenAIKey  = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}\b`)
-	reGitHubTok  = regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9_]{20,}\b`)
-	reGitHubPAT  = regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{20,}\b`)
-	reGoogleKey  = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{25,}\b`)
-	reAWSKey     = regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{16}\b`)
-	reSlackTok   = regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`)
-	reJWT        = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{3,}\b`)
-	reURLCreds   = regexp.MustCompile(`(?i)(https?://)[^@\s/?#]+(@)`)
-	reBearer     = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._+/=-]{20,}`)
+	rePrivateKey    = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)`)
+	rePrivateKeyEnd = regexp.MustCompile(`-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	reOpenAIKey     = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}\b`)
+	reGitHubTok     = regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9_]{20,}\b`)
+	reGitHubPAT     = regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{20,}\b`)
+	reGoogleKey     = regexp.MustCompile(`\bAIza[0-9A-Za-z_-]{25,}\b`)
+	reAWSKey        = regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{16}\b`)
+	reSlackTok      = regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`)
+	reJWT           = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{3,}\b`)
+	reURLCreds      = regexp.MustCompile(`(?i)(https?://)[^@\s/?#]+(@)`)
+	reBearer        = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._+/=-]{20,}`)
 
 	reHookGuarded = regexp.MustCompile(
 		`(?:^|[\s/])(?:espsecure(?:\.py)?|python3?\s+-m\s+espsecure)\b` +
@@ -381,6 +382,12 @@ func InferCWD(hintPaths []string) string {
 // RedactSecrets masks obvious API keys, tokens, JWTs, URL credentials, and PEM keys before cloud upload.
 func RedactSecrets(text string) string {
 	text = rePrivateKey.ReplaceAllString(text, "[REDACTED_PRIVATE_KEY]")
+	// A tail sample can start inside a key, leaving only the closing marker.
+	if strings.Contains(text, "-----END ") {
+		if ends := rePrivateKeyEnd.FindAllStringIndex(text, -1); len(ends) > 0 {
+			text = "[REDACTED_PRIVATE_KEY]" + text[ends[len(ends)-1][1]:]
+		}
+	}
 	text = reOpenAIKey.ReplaceAllString(text, "sk-[REDACTED]")
 	text = reGitHubTok.ReplaceAllString(text, "ghp_[REDACTED]")
 	text = reGitHubPAT.ReplaceAllString(text, "github_pat_[REDACTED]")
