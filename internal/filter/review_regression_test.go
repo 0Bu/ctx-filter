@@ -194,7 +194,7 @@ func TestMapReportsOmittedSymbols(t *testing.T) {
 	}
 	var out, stderr bytes.Buffer
 	code := RunMapMode([]string{"--max-lines", "20", path}, &out, &stderr)
-	if code != 0 || !strings.Contains(out.String(), "1 Dateien gekürzt") {
+	if code != 0 || !strings.Contains(out.String(), "1 files omitted") {
 		t.Fatalf("symbol map: code=%d stdout=%q stderr=%q", code, &out, &stderr)
 	}
 }
@@ -236,7 +236,7 @@ func TestTrimBytesFoldsPriorBannerForTeeAndLLM(t *testing.T) {
 	raw := buffer.Bytes()
 
 	teeTrimmed := TrimBytes(raw, DefaultTeeMaxFileBytes, true)
-	if !strings.HasPrefix(teeTrimmed, "[... 50,000 Bytes am Anfang gekürzt ...]\n") {
+	if !strings.HasPrefix(teeTrimmed, "[... 50,000 bytes trimmed from start ...]\n") {
 		t.Fatalf("expected folded 50,000 banner for tee, got prefix %q", teeTrimmed[:min(100, len(teeTrimmed))])
 	}
 	if !strings.HasSuffix(teeTrimmed, string(total[len(total)-128:])) {
@@ -245,7 +245,7 @@ func TestTrimBytesFoldsPriorBannerForTeeAndLLM(t *testing.T) {
 
 	llmTrimmed := TrimBytes(raw, MaxInputBytes, true)
 	expectedLLMDropped := formatCommaInt64(int64(extra + MaxCaptureBytes - MaxInputBytes))
-	if !strings.HasPrefix(llmTrimmed, fmt.Sprintf("[... %s Bytes am Anfang gekürzt ...]\n", expectedLLMDropped)) {
+	if !strings.HasPrefix(llmTrimmed, fmt.Sprintf("[... %s bytes trimmed from start ...]\n", expectedLLMDropped)) {
 		t.Fatalf("expected folded %s banner for LLM, got prefix %q", expectedLLMDropped, llmTrimmed[:min(100, len(llmTrimmed))])
 	}
 
@@ -257,7 +257,7 @@ func TestTrimBytesFoldsPriorBannerForTeeAndLLM(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.HasPrefix(teeContent, []byte("[... 50,000 Bytes am Anfang gekürzt ...]\n")) {
+	if !bytes.HasPrefix(teeContent, []byte("[... 50,000 bytes trimmed from start ...]\n")) {
 		t.Fatalf("expected saved tee file to keep 50,000 banner, got %q", teeContent[:min(100, len(teeContent))])
 	}
 
@@ -269,11 +269,11 @@ func TestTrimBytesFoldsPriorBannerForTeeAndLLM(t *testing.T) {
 	if err != nil || size != 2050 {
 		t.Fatalf("readFilterFile tailOnly: size=%d err=%v", size, err)
 	}
-	if !bytes.HasPrefix(sample, []byte("[... 1,794 Bytes am Anfang gekürzt ...]\n")) {
+	if !bytes.HasPrefix(sample, []byte("[... 1,794 bytes trimmed from start ...]\n")) {
 		t.Fatalf("expected clean tail-only banner without leading newline, got %q", sample[:min(80, len(sample))])
 	}
 	folded := TrimBytes(sample, 128, true)
-	if !strings.HasPrefix(folded, "[... 1,922 Bytes am Anfang gekürzt ...]\n") {
+	if !strings.HasPrefix(folded, "[... 1,922 bytes trimmed from start ...]\n") {
 		t.Fatalf("expected folded tail-only sample banner 1,922, got %q", folded[:min(80, len(folded))])
 	}
 }
@@ -292,14 +292,14 @@ func TestTeeSearchRejectsSensitiveSymlinkAndDirectory(t *testing.T) {
 
 	var out, stderr bytes.Buffer
 	code := RunCLI([]string{"ctx", "tee", "search", linkPath, "SECRET"}, nil, true, &out, false, &stderr, nil)
-	if code != 1 || !strings.Contains(stderr.String(), "sensible Datei") || strings.Contains(out.String(), "TOP_SECRET_KEY_MATERIAL") {
+	if code != 1 || !strings.Contains(stderr.String(), "sensitive file") || strings.Contains(out.String(), "TOP_SECRET_KEY_MATERIAL") {
 		t.Fatalf("symlink bypass: code=%d out=%q stderr=%q", code, out.String(), stderr.String())
 	}
 
 	out.Reset()
 	stderr.Reset()
 	code = RunCLI([]string{"ctx", "tee", "search", tmp, "x"}, nil, true, &out, false, &stderr, nil)
-	if code != 1 || !strings.Contains(stderr.String(), "Keine reguläre Datei") {
+	if code != 1 || !strings.Contains(stderr.String(), "Not a regular file") {
 		t.Fatalf("directory target: code=%d out=%q stderr=%q", code, out.String(), stderr.String())
 	}
 }
@@ -316,10 +316,10 @@ func TestReadAndLogRejectSensitiveSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if _, _, _, err := BuildReadPayload([]string{linkPath}, MaxInputBytes); err == nil || !strings.Contains(err.Error(), "Sensible Datei") {
+	if _, _, _, err := BuildReadPayload([]string{linkPath}, MaxInputBytes); err == nil || !strings.Contains(err.Error(), "Sensitive file") {
 		t.Fatalf("expected BuildReadPayload to reject sensitive symlink, got %v", err)
 	}
-	if _, _, _, _, err := BuildLogPayload([]string{linkPath}, true, nil); err == nil || !strings.Contains(err.Error(), "Sensible Datei") {
+	if _, _, _, _, err := BuildLogPayload([]string{linkPath}, true, nil); err == nil || !strings.Contains(err.Error(), "Sensitive file") {
 		t.Fatalf("expected BuildLogPayload to reject sensitive symlink, got %v", err)
 	}
 }

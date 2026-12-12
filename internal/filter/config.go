@@ -15,10 +15,12 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/0Bu/ctx-filter/v3/internal/data"
 )
 
 const (
-	Version        = "3.3.7"
+	Version        = "3.4.0"
 	DefaultBackend = "openai"
 
 	DefaultQuotaCooldownS  = 1800.0
@@ -54,7 +56,7 @@ const (
 	DefaultRunTimeoutS                      = 900.0
 	DefaultHeartbeatIntervalS               = 20.0
 
-	SystemPrompt = `Du bist ein präziser, technischer Vorfilter-Assistent für KI-Coding-Agenten.
+	SystemPromptDE = `Du bist ein präziser, technischer Vorfilter-Assistent für KI-Coding-Agenten.
 Deine Aufgabe ist es, große Logs, Compiler-Ausgaben, Git-Diffs und Entwürfe maximal kompakt zu verdichten, um Kontext-Tokens zu sparen.
 Regeln:
 - Keine Höflichkeitsfloskeln, keine Einleitung, kein Fazit.
@@ -62,9 +64,34 @@ Regeln:
 - Nenne bei Diffs nur die semantischen Änderungen pro Datei und offensichtliche Risiken.
 - Antworte technisch präzise auf Deutsch (Code/Fehlermeldungen im Original belassen).`
 
-	UsageText = `Usage: ctx [--version] [--backend openai|flex|luna|openrouter|or] [--no-fallback] [tui|watch [--all] [--interval D] [--limit N] [--no-balance] | stats [--audit [--days N]] [--balance-only | --json [--limit N]] [--all] [--no-balance] [--no-color|--color] [--drain-spool] [--clear-cooldown [openai|openrouter|all]] [--reset [openai|openrouter|deepseek|local|all]] | repair-lock <acquire|heartbeat|release|wait|status|clear-cache> | tee <list|search> [...] | rewrite [--check] <cmd...> | hook <pre-tool|antigravity|claude> | map [<pfad>...] [--max-lines N] | run <cmd...> | read [-q "Frage"] <datei...> | hygiene [git-diff-args...] | log [-q "Frage"] [<datei...>] | diff [git-diff-args...] | commit | ask]` + "\n" +
+	SystemPrompt = SystemPromptDE
+
+	SystemPromptEN = `You are a precise technical pre-filter assistant for AI coding agents.
+Your task is to condense verbose logs, compiler output, Git diffs, and drafts as compactly as possible to save context tokens.
+Rules:
+- No pleasantries, no introduction, no conclusion.
+- For logs/builds, state exact error type, file:line, root cause, and relevant log excerpt (max 15-25 lines total).
+- For diffs, state only semantic changes per file and obvious risks.
+- Reply concisely and technically in English (keep original code/error messages intact).`
+
+	UsageTextDE = `Usage: ctx [--version] [--backend openai|flex|luna|openrouter|or] [--no-fallback] [tui|watch [--all] [--interval D] [--limit N] [--no-balance] | stats [--audit [--days N]] [--balance-only | --json [--limit N]] [--all] [--no-balance] [--no-color|--color] [--drain-spool] [--clear-cooldown [openai|openrouter|all]] [--reset [openai|openrouter|deepseek|local|all]] | repair-lock <acquire|heartbeat|release|wait|status|clear-cache> | tee <list|search> [...] | rewrite [--check] <cmd...> | hook <pre-tool|antigravity|claude> | map [<pfad>...] [--max-lines N] | run <cmd...> | read [-q "Frage"] <datei...> | hygiene [git-diff-args...] | log [-q "Frage"] [<datei...>] | diff [git-diff-args...] | commit | ask]` + "\n" +
 		`Standard-Backend: openai (gpt-6-luna Standard / Luna) mit automatischem Fallback auf openrouter (deepseek/deepseek-v4.1-flash-1017); --backend flex bzw. CTX_OPENAI_SERVICE_TIER=flex aktiviert den 50 % Flex-Tarif (3-stufiges Fallback: Flex → Luna Standard → OpenRouter).`
+
+	UsageText = UsageTextDE
+
+	UsageTextEN = `Usage: ctx [--version] [--backend openai|flex|luna|openrouter|or] [--no-fallback] [tui|watch [--all] [--interval D] [--limit N] [--no-balance] | stats [--audit [--days N]] [--balance-only | --json [--limit N]] [--all] [--no-balance] [--no-color|--color] [--drain-spool] [--clear-cooldown [openai|openrouter|all]] [--reset [openai|openrouter|deepseek|local|all]] | repair-lock <acquire|heartbeat|release|wait|status|clear-cache> | tee <list|search> [...] | rewrite [--check] <cmd...> | hook <pre-tool|antigravity|claude> | map [<path>...] [--max-lines N] | run <cmd...> | read [-q "question"] <file...> | hygiene [git-diff-args...] | log [-q "question"] [<file...>] | diff [git-diff-args...] | commit | ask]` + "\n" +
+		`Default backend: openai (gpt-6-luna Standard / Luna) with automatic fallback to openrouter (deepseek/deepseek-v4.1-flash-1017); --backend flex or CTX_OPENAI_SERVICE_TIER=flex enables the 50% Flex tier (3-stage fallback: Flex → Luna Standard → OpenRouter).`
 )
+
+// ActiveSystemPrompt returns the localized system prompt for the active CLI language.
+func ActiveSystemPrompt() string {
+	return data.Tr(SystemPromptDE, SystemPromptEN)
+}
+
+// UsageTextForLang returns the localized CLI usage summary for the active language.
+func UsageTextForLang() string {
+	return data.Tr(UsageTextDE, UsageTextEN)
+}
 
 var (
 	StatsProviders            = []string{"openai", "openrouter", "local"}

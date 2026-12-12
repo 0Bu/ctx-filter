@@ -145,7 +145,7 @@ func (c *ExecClient) runJSON(
 		return fmt.Errorf("%s: %w", bin, err)
 	}
 	if err := json.Unmarshal(stdout.Bytes(), dst); err != nil {
-		return fmt.Errorf("%s JSON-Parse-Fehler: %w", bin, err)
+		return fmt.Errorf(Tr("%s JSON-Parse-Fehler: %w", "%s JSON parse error: %w"), bin, err)
 	}
 	return nil
 }
@@ -177,7 +177,7 @@ func (c *ExecClient) runJSONAllowExitJSON(
 		}
 		return fmt.Errorf("%s: %w", bin, runErr)
 	}
-	return fmt.Errorf("%s lieferte keine gültige JSON-Antwort", bin)
+	return fmt.Errorf(Tr("%s lieferte keine gültige JSON-Antwort", "%s did not return valid JSON"), bin)
 }
 
 func withDefaultTimeout(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {

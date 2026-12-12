@@ -2,6 +2,7 @@ package filter
 
 import (
 	"bytes"
+	"errors"
 	"fmt"
 	"io"
 	"io/fs"
@@ -13,6 +14,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/0Bu/ctx-filter/v3/internal/data"
 )
 
 const (
@@ -118,7 +121,7 @@ var (
 	reJSSym              = regexp.MustCompile(`^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:(?:function|class|interface|type|enum)\s+[A-Za-z_]\w*|const\s+[A-Za-z_]\w*\s*=\s*(?:async\s*)?\()`)
 	reRustSym            = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl|mod)\s+`)
 	reGoSym              = regexp.MustCompile(`^(?:func\s+|type\s+[A-Za-z_]\w*\s+(?:struct|interface)\b)`)
-	reLeadingTrimBanner  = regexp.MustCompile(`(?s)^\[\.\.\. ([0-9,]+) Bytes am Anfang gekürzt \.\.\.\]\n`)
+	reLeadingTrimBanner  = regexp.MustCompile(`(?s)^\[\.\.\. ([0-9,]+) (?:Bytes am Anfang gekürzt|bytes trimmed from start) \.\.\.\]\n`)
 	reKconfigInfoHeader  = regexp.MustCompile(`^info:\s+INFO:\s+Symbol\s+\S+\s+defined in multiple locations\b`)
 	reKconfigPathLine    = regexp.MustCompile(`^\s+\S*Kconfig\S*:\d+\b`)
 
@@ -238,14 +241,14 @@ func TrimBytes(rawBytes []byte, maxBytes int, fromTail bool) string {
 	if fromTail {
 		if priorDropped, body, ok := parseLeadingTrimBanner(rawBytes); ok {
 			if len(body) <= maxBytes {
-				return fmt.Sprintf("[... %s Bytes am Anfang gekürzt ...]\n%s", formatCommaInt64(priorDropped), DecodeUTF8Replace(body))
+				return fmt.Sprintf(data.Tr("[... %s Bytes am Anfang gekürzt ...]\n%s", "[... %s bytes trimmed from start ...]\n%s"), formatCommaInt64(priorDropped), DecodeUTF8Replace(body))
 			}
 			dropped := priorDropped + int64(len(body)-maxBytes)
 			slice := body[len(body)-maxBytes:]
 			for len(slice) > 0 && !utf8.RuneStart(slice[0]) {
 				slice = slice[1:]
 			}
-			return fmt.Sprintf("[... %s Bytes am Anfang gekürzt ...]\n%s", formatCommaInt64(dropped), strings.ToValidUTF8(string(slice), ""))
+			return fmt.Sprintf(data.Tr("[... %s Bytes am Anfang gekürzt ...]\n%s", "[... %s bytes trimmed from start ...]\n%s"), formatCommaInt64(dropped), strings.ToValidUTF8(string(slice), ""))
 		}
 	}
 	if len(rawBytes) <= maxBytes {
@@ -258,10 +261,10 @@ func TrimBytes(rawBytes []byte, maxBytes int, fromTail bool) string {
 			slice = slice[1:]
 		}
 		body := strings.ToValidUTF8(string(slice), "")
-		return fmt.Sprintf("[... %s Bytes am Anfang gekürzt ...]\n%s", formatCommaInt64(int64(dropped)), body)
+		return fmt.Sprintf(data.Tr("[... %s Bytes am Anfang gekürzt ...]\n%s", "[... %s bytes trimmed from start ...]\n%s"), formatCommaInt64(int64(dropped)), body)
 	}
 	body := strings.ToValidUTF8(string(rawBytes[:maxBytes]), "")
-	return fmt.Sprintf("%s\n[... %s Bytes am Ende gekürzt ...]", body, formatCommaInt64(int64(dropped)))
+	return fmt.Sprintf(data.Tr("%s\n[... %s Bytes am Ende gekürzt ...]", "%s\n[... %s bytes trimmed from end ...]"), body, formatCommaInt64(int64(dropped)))
 }
 
 func isPassingTestLine(trimmed string) bool {
@@ -547,7 +550,7 @@ func foldRepetitiveLogLines(lines []string) ([]string, int) {
 			pass1Templates = append(pass1Templates, templates[i])
 			pass1IsPlaceholder = append(pass1IsPlaceholder, false)
 
-			pass1 = append(pass1, fmt.Sprintf("[... %d ähnliche Zeilen ausgelassen ...]", runLen-2))
+			pass1 = append(pass1, data.Trf("[... %d ähnliche Zeilen ausgelassen ...]", "[... %d similar lines omitted ...]", runLen-2))
 			pass1FoldProtected = append(pass1FoldProtected, true)
 			pass1IsSignal = append(pass1IsSignal, false)
 			pass1Templates = append(pass1Templates, "")
@@ -626,7 +629,7 @@ func foldRepetitiveLogLines(lines []string) ([]string, int) {
 	insertAt := maxInt(0, len(pass1)-20)
 	for idx, ln := range pass1 {
 		if idx == insertAt && !insertedNote {
-			out = append(out, fmt.Sprintf("[... %d wiederkehrende Log-Zeilen (%d Muster) lokal dedupliziert ...]", droppedPass2, distinctTemplates))
+			out = append(out, data.Trf("[... %d wiederkehrende Log-Zeilen (%d Muster) lokal dedupliziert ...]", "[... %d recurring log lines (%d patterns) deduplicated locally ...]", droppedPass2, distinctTemplates))
 			insertedNote = true
 		}
 		if drop[idx] {
@@ -635,7 +638,7 @@ func foldRepetitiveLogLines(lines []string) ([]string, int) {
 		out = append(out, ln)
 	}
 	if !insertedNote {
-		out = append(out, fmt.Sprintf("[... %d wiederkehrende Log-Zeilen (%d Muster) lokal dedupliziert ...]", droppedPass2, distinctTemplates))
+		out = append(out, data.Trf("[... %d wiederkehrende Log-Zeilen (%d Muster) lokal dedupliziert ...]", "[... %d recurring log lines (%d patterns) deduplicated locally ...]", droppedPass2, distinctTemplates))
 	}
 	return out, folded + droppedPass2
 }
@@ -838,11 +841,11 @@ func PrestripBuildLog(rawBytes []byte) []byte {
 	var header string
 	switch {
 	case foldedCount > 0 && removed > 0:
-		header = fmt.Sprintf("[ctx: %d Fortschritts-/Noise-Zeilen lokal entfernt, %d repetitive Zeilen gefaltet]", removed, foldedCount)
+		header = data.Trf("[ctx: %d Fortschritts-/Noise-Zeilen lokal entfernt, %d repetitive Zeilen gefaltet]", "[ctx: %d progress/noise lines stripped locally, %d repetitive lines folded]", removed, foldedCount)
 	case foldedCount > 0:
-		header = fmt.Sprintf("[ctx: %d Fortschritts-/Noise-Zeilen lokal entfernt (%d repetitive Zeilen gefaltet)]", totalSaved, foldedCount)
+		header = data.Trf("[ctx: %d Fortschritts-/Noise-Zeilen lokal entfernt (%d repetitive Zeilen gefaltet)]", "[ctx: %d progress/noise lines stripped locally (%d repetitive lines folded)]", totalSaved, foldedCount)
 	default:
-		header = fmt.Sprintf("[ctx: %d Fortschritts-/Noise-Zeilen lokal entfernt]", removed)
+		header = data.Trf("[ctx: %d Fortschritts-/Noise-Zeilen lokal entfernt]", "[ctx: %d progress/noise lines stripped locally]", removed)
 	}
 	out := make([]string, 0, len(folded)+1)
 	out = append(out, header)
@@ -991,18 +994,18 @@ func prestripDiff(rawBytes []byte, allowSingleFileSkip, truncateHunks bool) ([]b
 		aPath, bPath, knownPaths := gitDiffPaths(first)
 		if !knownPaths && isHeader {
 			hadSensitive = true
-			outParts = append(outParts, "[WARNUNG: Diff-Datei mit unbekanntem Format lokal entfernt]\n")
+			outParts = append(outParts, data.Tr("[WARNUNG: Diff-Datei mit unbekanntem Format lokal entfernt]\n", "[WARNING: diff file with unknown format removed locally]\n"))
 			continue
 		}
 		if knownPaths {
 			if IsSensitivePath(bPath) || IsSensitivePath(aPath) {
 				hadSensitive = true
-				outParts = append(outParts, fmt.Sprintf("%s[WARNUNG: sensible Datei lokal vor Cloud-Upload entfernt (%d Zeilen): %s]\n", lines[0], len(lines), bPath))
+				outParts = append(outParts, fmt.Sprintf(data.Tr("%s[WARNUNG: sensible Datei lokal vor Cloud-Upload entfernt (%d Zeilen): %s]\n", "%s[WARNING: sensitive file removed locally before cloud upload (%d lines): %s]\n"), lines[0], len(lines), bPath))
 				continue
 			}
 			if len(lines) > 20 && isGeneratedDiffPath(aPath) && isGeneratedDiffPath(bPath) && (allowSingleFileSkip || fileChunkCount > 1) {
 				skippedGenerated++
-				outParts = append(outParts, fmt.Sprintf("%s[ctx: generierte/Lockfile-Datei lokal übersprungen (%d Zeilen): %s]\n", lines[0], len(lines), bPath))
+				outParts = append(outParts, fmt.Sprintf(data.Tr("%s[ctx: generierte/Lockfile-Datei lokal übersprungen (%d Zeilen): %s]\n", "%s[ctx: generated/lockfile skipped locally (%d lines): %s]\n"), lines[0], len(lines), bPath))
 				continue
 			}
 			if truncateHunks && len(lines) > DiffSingleFileCapLines && (fileChunkCount > 1 || len(lines) > 600) {
@@ -1012,7 +1015,7 @@ func prestripDiff(rawBytes []byte, allowSingleFileSkip, truncateHunks bool) ([]b
 					for _, ln := range lines[:DiffSingleFileHeadLines] {
 						b.WriteString(ln)
 					}
-					fmt.Fprintf(&b, "[ctx: %d Diff-Zeilen in %s lokal gekürzt (%d Zeilen gesamt)]\n", omitted, bPath, len(lines))
+					fmt.Fprintf(&b, data.Tr("[ctx: %d Diff-Zeilen in %s lokal gekürzt (%d Zeilen gesamt)]\n", "[ctx: %d diff lines in %s trimmed locally (%d lines total)]\n"), omitted, bPath, len(lines))
 					for _, ln := range lines[len(lines)-DiffSingleFileTailLines:] {
 						b.WriteString(ln)
 					}
@@ -1045,14 +1048,14 @@ func fileExists(path string) bool {
 // readFilterFile reads a bounded sample of a regular file and reports its full size.
 func readFilterFile(path string, limit int, tailOnly bool) ([]byte, int64, error) {
 	sensitiveError := func() error {
-		return fmt.Errorf("Sensible Datei aus Sicherheitsgründen blockiert: %s", path)
+		return fmt.Errorf(data.Tr("Sensible Datei aus Sicherheitsgründen blockiert: %s", "Sensitive file blocked for security reasons: %s"), path)
 	}
 	if IsSensitivePath(path) {
 		return nil, 0, sensitiveError()
 	}
 	target, err := filepath.EvalSymlinks(path)
 	if os.IsNotExist(err) {
-		return nil, 0, fmt.Errorf("Datei nicht gefunden: %s", path)
+		return nil, 0, fmt.Errorf(data.Tr("Datei nicht gefunden: %s", "File not found: %s"), path)
 	}
 	if err != nil {
 		return nil, 0, err
@@ -1065,7 +1068,7 @@ func readFilterFile(path string, limit int, tailOnly bool) ([]byte, int64, error
 		return nil, 0, err
 	}
 	if !info.Mode().IsRegular() {
-		return nil, 0, fmt.Errorf("Keine reguläre Datei: %s", path)
+		return nil, 0, fmt.Errorf(data.Tr("Keine reguläre Datei: %s", "Not a regular file: %s"), path)
 	}
 	f, err := openRegularFile(target, os.O_RDONLY)
 	if err != nil {
@@ -1077,7 +1080,7 @@ func readFilterFile(path string, limit int, tailOnly bool) ([]byte, int64, error
 		return nil, 0, err
 	}
 	if !os.SameFile(info, opened) {
-		return nil, 0, fmt.Errorf("Datei wurde beim Öffnen ersetzt: %s", path)
+		return nil, 0, fmt.Errorf(data.Tr("Datei wurde beim Öffnen ersetzt: %s", "File changed while opening: %s"), path)
 	}
 	size := opened.Size()
 	headSize := min(int64(limit), size)
@@ -1093,7 +1096,7 @@ func readFilterFile(path string, limit int, tailOnly bool) ([]byte, int64, error
 		head, err = io.ReadAll(io.LimitReader(f, int64(limit)+1))
 		size = int64(len(head))
 		if err == nil && size > int64(limit) {
-			return nil, 0, fmt.Errorf("Datei ohne bekannte Größe überschreitet das Eingabelimit (%d Bytes): %s", limit, path)
+			return nil, 0, fmt.Errorf(data.Tr("Datei ohne bekannte Größe überschreitet das Eingabelimit (%d Bytes): %s", "File without known size exceeds input limit (%d bytes): %s"), limit, path)
 		}
 	} else {
 		head, err = io.ReadAll(io.NewSectionReader(f, 0, headSize))
@@ -1102,7 +1105,7 @@ func readFilterFile(path string, limit int, tailOnly bool) ([]byte, int64, error
 		return nil, 0, err
 	}
 	if bytes.IndexByte(head, 0) >= 0 {
-		return nil, 0, fmt.Errorf("Binärdatei nicht unterstützt: %s", path)
+		return nil, 0, fmt.Errorf(data.Tr("Binärdatei nicht unterstützt: %s", "Binary file not supported: %s"), path)
 	}
 	if size <= int64(limit) {
 		return head, size, nil
@@ -1117,14 +1120,14 @@ func readFilterFile(path string, limit int, tailOnly bool) ([]byte, int64, error
 		return nil, 0, err
 	}
 	if bytes.IndexByte(tail, 0) >= 0 {
-		return nil, 0, fmt.Errorf("Binary file is not supported: %s", path)
+		return nil, 0, fmt.Errorf(data.Tr("Binärdatei nicht unterstützt: %s", "Binary file not supported: %s"), path)
 	}
 	if tailOnly {
-		sample := fmt.Sprintf("[... %s Bytes am Anfang gekürzt ...]\n%s",
+		sample := fmt.Sprintf(data.Tr("[... %s Bytes am Anfang gekürzt ...]\n%s", "[... %s bytes trimmed from start ...]\n%s"),
 			formatCommaInt64(size-tailSize), strings.ToValidUTF8(string(tail), ""))
 		return []byte(sample), size, nil
 	}
-	sample := fmt.Sprintf("%s\n[... %s Bytes gekürzt ...]\n%s",
+	sample := fmt.Sprintf(data.Tr("%s\n[... %s Bytes gekürzt ...]\n%s", "%s\n[... %s bytes trimmed ...]\n%s"),
 		strings.ToValidUTF8(string(head), ""), formatCommaInt64(size-headSize-tailSize),
 		strings.ToValidUTF8(string(tail), ""))
 	return []byte(sample), size, nil
@@ -1138,7 +1141,7 @@ func BuildReadPayload(rest []string, maxBytes int) ([]byte, string, bool, error)
 		arg := rest[i]
 		if arg == "-q" || arg == "--query" {
 			if i+1 >= len(rest) {
-				return nil, "", false, fmt.Errorf("Option %s erwartet eine Frage", arg)
+				return nil, "", false, fmt.Errorf(data.Tr("Option %s erwartet eine Frage", "Option %s expects a question"), arg)
 			}
 			question = strings.TrimSpace(rest[i+1])
 			i += 2
@@ -1164,7 +1167,7 @@ func BuildReadPayload(rest []string, maxBytes int) ([]byte, string, bool, error)
 		if anyPrevExists {
 			last := candidates[len(candidates)-1]
 			if looksLikeFilePath(last) || (!strings.ContainsAny(last, " \t?") && filepath.Ext(last) != "") {
-				return nil, "", false, fmt.Errorf("File not found: %s", last)
+				return nil, "", false, fmt.Errorf(data.Tr("Datei nicht gefunden: %s", "File not found: %s"), last)
 			}
 			question = strings.TrimSpace(last)
 			candidates = candidates[:len(candidates)-1]
@@ -1172,12 +1175,12 @@ func BuildReadPayload(rest []string, maxBytes int) ([]byte, string, bool, error)
 	}
 
 	if len(candidates) == 0 {
-		return nil, "", false, fmt.Errorf(`Usage: ctx read [-q "Frage"] <datei1> [datei2...]`)
+		return nil, "", false, errors.New(data.Tr(`Usage: ctx read [-q "Frage"] <datei1> [datei2...]`, `Usage: ctx read [-q "question"] <file1> [file2...]`))
 	}
 
 	perFileLimit := maxBytes / len(candidates)
 	if perFileLimit < 256 {
-		return nil, "", false, fmt.Errorf("Zu viele Dateien für das Eingabelimit")
+		return nil, "", false, errors.New(data.Tr("Zu viele Dateien für das Eingabelimit", "Too many files for input limit"))
 	}
 	chunks := make([]string, 0, len(candidates))
 	var singleRaw []byte
@@ -1209,11 +1212,11 @@ func BuildReadPayload(rest []string, maxBytes int) ([]byte, string, bool, error)
 			half := perFileLimit / 2
 			headS := strings.ToValidUTF8(string(enc[:half]), "")
 			tailS := strings.ToValidUTF8(string(enc[len(enc)-half:]), "")
-			numbered = fmt.Sprintf("%s\n\n[... %s Bytes gekürzt ...]\n\n%s", headS, formatCommaInt64(int64(len(enc)-perFileLimit)), tailS)
+			numbered = fmt.Sprintf(data.Tr("%s\n\n[... %s Bytes gekürzt ...]\n\n%s", "%s\n\n[... %s bytes trimmed ...]\n\n%s"), headS, formatCommaInt64(int64(len(enc)-perFileLimit)), tailS)
 		}
-		description := fmt.Sprintf("%d Zeilen, %s Bytes", len(lines), formatCommaInt64(size))
+		description := data.Trf("%d Zeilen, %s Bytes", "%d lines, %s bytes", len(lines), formatCommaInt64(size))
 		if size > int64(perFileLimit) {
-			description = fmt.Sprintf("%s Bytes, Auszug", formatCommaInt64(size))
+			description = data.Trf("%s Bytes, Auszug", "%s bytes, excerpt", formatCommaInt64(size))
 		}
 		chunks = append(chunks, fmt.Sprintf("=== FILE: %s (%s) ===\n%s", path, description, numbered))
 	}
@@ -1226,7 +1229,10 @@ func BuildReadPayload(rest []string, maxBytes int) ([]byte, string, bool, error)
 	combined := []byte(strings.Join(chunks, "\n\n"))
 	finalQ := question
 	if finalQ == "" {
-		finalQ = "Fasse Inhalt, Struktur, wichtige Symbole/Befunde und etwaige Probleme mit exakten Datei:Zeile-Angaben kompakt zusammen."
+		finalQ = data.Tr(
+			"Fasse Inhalt, Struktur, wichtige Symbole/Befunde und etwaige Probleme mit exakten Datei:Zeile-Angaben kompakt zusammen.",
+			"Summarize contents, structure, key symbols/findings, and any issues with exact file:line references compactly.",
+		)
 	}
 	if passthroughOK {
 		return singleRaw, finalQ, true, nil
@@ -1257,7 +1263,7 @@ func BuildLogPayload(rest []string, stdinIsTTY bool, stdin io.Reader) (rawBytes 
 		arg := rest[i]
 		if arg == "-q" || arg == "--query" {
 			if i+1 >= len(rest) {
-				return nil, "", "", 2, fmt.Errorf("Option %s erwartet eine Frage", arg)
+				return nil, "", "", 2, fmt.Errorf(data.Tr("Option %s erwartet eine Frage", "Option %s expects a question"), arg)
 			}
 			customQuery = strings.TrimSpace(rest[i+1])
 			i += 2
@@ -1286,21 +1292,21 @@ func BuildLogPayload(rest []string, stdinIsTTY bool, stdin io.Reader) (rawBytes 
 					continue
 				}
 				if looksLikeFilePath(tok) {
-					return nil, "", "", 1, fmt.Errorf("Datei nicht gefunden: %s", tok)
+					return nil, "", "", 1, fmt.Errorf(data.Tr("Datei nicht gefunden: %s", "File not found: %s"), tok)
 				}
 				queryTokens = append(queryTokens, tok)
 			}
 			if foundFile {
 				customQuery = strings.TrimSpace(strings.Join(queryTokens, " "))
 			} else if stdinIsTTY {
-				return nil, "", "", 2, fmt.Errorf(`Keine Log-Datei angegeben und stdin ist ein Terminal (PTY). Nutzung: ctx log [-q "Frage"] <datei...> oder per Pipe: cmd | ctx log [-q "Frage"]`)
+				return nil, "", "", 2, errors.New(data.Tr(`Keine Log-Datei angegeben und stdin ist ein Terminal (PTY). Nutzung: ctx log [-q "Frage"] <datei...> oder per Pipe: cmd | ctx log [-q "Frage"]`, `No log file given and stdin is a terminal (PTY). Usage: ctx log [-q "question"] <file...> or via pipe: cmd | ctx log [-q "question"]`))
 			} else {
 				customQuery = strings.TrimSpace(strings.Join(pos, " "))
 			}
 		}
 	} else {
 		if stdinIsTTY {
-			return nil, "", "", 2, fmt.Errorf(`Keine Log-Datei angegeben und stdin ist ein Terminal (PTY). Nutzung: ctx log [-q "Frage"] <datei...> oder per Pipe: cmd | ctx log [-q "Frage"]`)
+			return nil, "", "", 2, errors.New(data.Tr(`Keine Log-Datei angegeben und stdin ist ein Terminal (PTY). Nutzung: ctx log [-q "Frage"] <datei...> oder per Pipe: cmd | ctx log [-q "Frage"]`, `No log file given and stdin is a terminal (PTY). Usage: ctx log [-q "question"] <file...> or via pipe: cmd | ctx log [-q "question"]`))
 		}
 		if stdin != nil {
 			rawBytes, err = readLogStream(stdin)
@@ -1315,7 +1321,7 @@ func BuildLogPayload(rest []string, stdinIsTTY bool, stdin io.Reader) (rawBytes 
 		chunks := make([]string, 0, len(files))
 		perFileLimit := MaxCaptureBytes / len(files)
 		if perFileLimit < 256 {
-			return nil, "", "", 1, fmt.Errorf("Zu viele Log-Dateien für das Eingabelimit")
+			return nil, "", "", 1, errors.New(data.Tr("Zu viele Log-Dateien für das Eingabelimit", "Too many log files for input limit"))
 		}
 		for _, p := range files {
 			dataBytes, _, err := readFilterFile(p, perFileLimit, true)
@@ -1336,7 +1342,7 @@ func BuildLogPayload(rest []string, stdinIsTTY bool, stdin io.Reader) (rawBytes 
 	}
 
 	if stdinIsTTY {
-		return nil, "", "", 2, fmt.Errorf(`Keine Log-Datei angegeben und stdin ist ein Terminal (PTY). Nutzung: ctx log [-q "Frage"] <datei...> oder per Pipe: cmd | ctx log [-q "Frage"]`)
+		return nil, "", "", 2, errors.New(data.Tr(`Keine Log-Datei angegeben und stdin ist ein Terminal (PTY). Nutzung: ctx log [-q "Frage"] <datei...> oder per Pipe: cmd | ctx log [-q "Frage"]`, `No log file given and stdin is a terminal (PTY). Usage: ctx log [-q "question"] <file...> or via pipe: cmd | ctx log [-q "question"]`))
 	}
 	if stdin != nil {
 		rawBytes, err = readLogStream(stdin)
@@ -1356,7 +1362,7 @@ func readLogStream(stdin io.Reader) ([]byte, error) {
 		return nil, err
 	}
 	if raw.IsBinary() {
-		return nil, fmt.Errorf("Binärdaten im Eingabestrom nicht unterstützt")
+		return nil, errors.New(data.Tr("Binärdaten im Eingabestrom nicht unterstützt", "Binary data in input stream not supported"))
 	}
 	return raw.Bytes(), nil
 }
@@ -1477,21 +1483,21 @@ func RunMapMode(rest []string, stdout, stderr io.Writer) int {
 	for i := 0; i < len(rest); {
 		arg := rest[i]
 		if arg == "-h" || arg == "--help" {
-			fmt.Fprintln(stdout, UsageText)
+			fmt.Fprintln(stdout, UsageTextForLang())
 			return 0
 		}
 		if arg == "--max-lines" {
 			if i+1 >= len(rest) {
-				fmt.Fprintln(stderr, "[ctx] Option --max-lines erwartet eine Zahl")
+				fmt.Fprintln(stderr, data.Tr("[ctx] Option --max-lines erwartet eine Zahl", "[ctx] Option --max-lines expects a number"))
 				return 1
 			}
 			v, err := strconv.Atoi(rest[i+1])
 			if err != nil {
-				fmt.Fprintln(stderr, "[ctx] Ungültiger Wert für --max-lines")
+				fmt.Fprintln(stderr, data.Tr("[ctx] Ungültiger Wert für --max-lines", "[ctx] Invalid value for --max-lines"))
 				return 1
 			}
 			if v < 1 {
-				fmt.Fprintln(stderr, "[ctx] --max-lines must be positive")
+				fmt.Fprintln(stderr, data.Tr("[ctx] --max-lines muss positiv sein", "[ctx] --max-lines must be positive"))
 				return 1
 			}
 			maxLines = v
@@ -1501,11 +1507,11 @@ func RunMapMode(rest []string, stdout, stderr io.Writer) int {
 		if strings.HasPrefix(arg, "--max-lines=") {
 			v, err := strconv.Atoi(strings.SplitN(arg, "=", 2)[1])
 			if err != nil {
-				fmt.Fprintln(stderr, "[ctx] Ungültiger Wert für --max-lines")
+				fmt.Fprintln(stderr, data.Tr("[ctx] Ungültiger Wert für --max-lines", "[ctx] Invalid value for --max-lines"))
 				return 1
 			}
 			if v < 1 {
-				fmt.Fprintln(stderr, "[ctx] --max-lines must be positive")
+				fmt.Fprintln(stderr, data.Tr("[ctx] --max-lines muss positiv sein", "[ctx] --max-lines must be positive"))
 				return 1
 			}
 			maxLines = v
@@ -1523,7 +1529,7 @@ func RunMapMode(rest []string, stdout, stderr io.Writer) int {
 	for _, t := range targets {
 		info, err := os.Stat(t)
 		if err != nil {
-			fmt.Fprintf(stderr, "[ctx] Pfad nicht gefunden: %s\n", t)
+			fmt.Fprintf(stderr, data.Tr("[ctx] Pfad nicht gefunden: %s\n", "[ctx] Path not found: %s\n"), t)
 			return 1
 		}
 		if !info.IsDir() {
@@ -1584,7 +1590,7 @@ func RunMapMode(rest []string, stdout, stderr io.Writer) int {
 	}
 
 	if len(outLines) == 0 && omittedFiles == 0 {
-		fmt.Fprintln(stdout, "Keine passenden Quelldateien/Symbole gefunden.")
+		fmt.Fprintln(stdout, data.Tr("Keine passenden Quelldateien/Symbole gefunden.", "No matching source files/symbols found."))
 		return 0
 	}
 	if omittedFiles > 0 {
@@ -1595,7 +1601,7 @@ func RunMapMode(rest []string, stdout, stderr io.Writer) int {
 			}
 			omittedFiles++
 		}
-		outLines = append(outLines, fmt.Sprintf("[... %d Dateien gekürzt; Pfad eingrenzen oder --max-lines erhöhen]", omittedFiles))
+		outLines = append(outLines, data.Trf("[... %d Dateien gekürzt; Pfad eingrenzen oder --max-lines erhöhen]", "[... %d files omitted; narrow path or increase --max-lines]", omittedFiles))
 	}
 	outputText := strings.Join(outLines, "\n")
 	fmt.Fprintln(stdout, outputText)

@@ -18,7 +18,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/0Bu/ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/v3/internal/data"
 )
 
 var (
@@ -278,7 +278,7 @@ func FetchOpenRouterBalanceDetailed(ctx context.Context, timeout time.Duration) 
 		return data.Balance{
 			OK:       false,
 			Currency: "USD",
-			Error:    strPtr("Kein OPENROUTER_API_KEY gefunden"),
+			Error:    strPtr(data.Tr("Kein OPENROUTER_API_KEY gefunden", "OPENROUTER_API_KEY not found")),
 		}
 	}
 
@@ -386,15 +386,15 @@ type chatCompletionResponse struct {
 
 func extractChoiceContent(dataResp chatCompletionResponse) (string, error) {
 	if len(dataResp.Choices) == 0 {
-		return "", &EmptyResponseError{Msg: "Ungültige Modellantwort (choices fehlen)"}
+		return "", &EmptyResponseError{Msg: data.Tr("Ungültige Modellantwort (choices fehlen)", "Invalid model response (missing choices)")}
 	}
 	msg := dataResp.Choices[0].Message
 	if msg == nil {
-		return "", &EmptyResponseError{Msg: "Ungültige Modellantwort (message fehlen)"}
+		return "", &EmptyResponseError{Msg: data.Tr("Ungültige Modellantwort (message fehlen)", "Invalid model response (missing message)")}
 	}
 	content := strings.TrimSpace(msg.Content)
 	if content == "" {
-		return "", &EmptyResponseError{Msg: "Leere Modellantwort"}
+		return "", &EmptyResponseError{Msg: data.Tr("Leere Modellantwort", "Empty model response")}
 	}
 	return content, nil
 }
@@ -444,7 +444,7 @@ func doChatCompletionWithHeaders(ctx context.Context, url, key string, payload [
 	}
 	var parsed chatCompletionResponse
 	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return chatCompletionResponse{}, &EmptyResponseError{Msg: "Ungültige Modellantwort (JSON-Fehler)"}
+		return chatCompletionResponse{}, &EmptyResponseError{Msg: data.Tr("Ungültige Modellantwort (JSON-Fehler)", "Invalid model response (JSON error)")}
 	}
 	return parsed, nil
 }
@@ -499,7 +499,7 @@ func CallOpenAI(ctx context.Context, userContent string, systemOverheadTokens in
 func callOpenAIWithTier(ctx context.Context, userContent string, systemOverheadTokens int, mode, requestedTier string, allowFlexFallback bool) (CallResult, error) {
 	key := GetAPIKey("OPENAI_API_KEY")
 	if key == "" {
-		return CallResult{}, errors.New("Kein OPENAI_API_KEY gefunden (Env-Var OPENAI_API_KEY prüfen)")
+		return CallResult{}, errors.New(data.Tr("Kein OPENAI_API_KEY gefunden (Env-Var OPENAI_API_KEY prüfen)", "OPENAI_API_KEY not found (check OPENAI_API_KEY env var)"))
 	}
 
 	model := ResolveOpenAIModel()
@@ -509,11 +509,12 @@ func callOpenAIWithTier(ctx context.Context, userContent string, systemOverheadT
 		requestedTier = ResolveOpenAIServiceTier()
 	}
 	sanitized := RedactSecrets(userContent)
+	sysPrompt := ActiveSystemPrompt()
 
 	body := map[string]any{
 		"model": model,
 		"messages": []map[string]string{
-			{"role": "system", "content": SystemPrompt},
+			{"role": "system", "content": sysPrompt},
 			{"role": "user", "content": sanitized},
 		},
 	}
@@ -557,7 +558,7 @@ func callOpenAIWithTier(ctx context.Context, userContent string, systemOverheadT
 		return CallResult{}, err
 	}
 
-	promptTokens := (len(SystemPrompt) + len(sanitized)) / 4
+	promptTokens := (len(sysPrompt) + len(sanitized)) / 4
 	completionTokens := maxInt(1, len(content)/4)
 	reasoningTokens := 0
 	cacheHit := 0
@@ -623,7 +624,7 @@ func isOpenRouterReasoningBadRequest(err error) bool {
 func CallOpenRouter(ctx context.Context, userContent string, systemOverheadTokens int, mode string) (CallResult, error) {
 	key := GetAPIKey("OPENROUTER_API_KEY")
 	if key == "" {
-		return CallResult{}, errors.New("Kein OPENROUTER_API_KEY gefunden (Env-Var OPENROUTER_API_KEY prüfen)")
+		return CallResult{}, errors.New(data.Tr("Kein OPENROUTER_API_KEY gefunden (Env-Var OPENROUTER_API_KEY prüfen)", "OPENROUTER_API_KEY not found (check OPENROUTER_API_KEY env var)"))
 	}
 
 	model := ResolveOpenRouterModel()
@@ -632,11 +633,12 @@ func CallOpenRouter(ctx context.Context, userContent string, systemOverheadToken
 	effort, explicitEffort := ResolveOpenRouterReasoning(mode)
 	provCfg := ResolveOpenRouterProviderConfig()
 	sanitized := RedactSecrets(userContent)
+	sysPrompt := ActiveSystemPrompt()
 
 	body := map[string]any{
 		"model": model,
 		"messages": []map[string]string{
-			{"role": "system", "content": SystemPrompt},
+			{"role": "system", "content": sysPrompt},
 			{"role": "user", "content": sanitized},
 		},
 	}
@@ -691,7 +693,7 @@ func CallOpenRouter(ctx context.Context, userContent string, systemOverheadToken
 		return CallResult{}, err
 	}
 
-	promptTokens := (len(SystemPrompt) + len(sanitized)) / 4
+	promptTokens := (len(sysPrompt) + len(sanitized)) / 4
 	completionTokens := maxInt(1, len(content)/4)
 	reasoningTokens := 0
 	cacheHit := 0
@@ -871,7 +873,7 @@ func shouldSkipSameProviderFallback(err error) bool {
 
 func describeBackendErr(provider string, err error) string {
 	if isQ, qReason := IsQuotaExhaustedError(err); isQ {
-		return RedactSecrets(fmt.Sprintf("%s Quota/Budget erschöpft (%s — %v)", provider, qReason, err))
+		return RedactSecrets(data.Trf("%s Quota/Budget erschöpft (%s — %v)", "%s quota/budget exhausted (%s — %v)", provider, qReason, err))
 	}
 	extra := ""
 	var httpErr *BackendHTTPError
@@ -884,9 +886,14 @@ func describeBackendErr(provider string, err error) string {
 func emitTotalFilterFailure(stderr io.Writer, reason string) {
 	fmt.Fprintf(
 		stderr,
-		"[ctx] FILTER NICHT VERFÜGBAR (API Fehler): %s — "+
-			"Repair-Lock prüfen (ctx repair-lock), per Repair-Subagent untersuchen/beheben; "+
-			"falls nicht behebbar, Arbeit anhalten und Nutzer berichten.\n",
+		data.Tr(
+			"[ctx] FILTER NICHT VERFÜGBAR (API Fehler): %s — "+
+				"Repair-Lock prüfen (ctx repair-lock), per Repair-Subagent untersuchen/beheben; "+
+				"falls nicht behebbar, Arbeit anhalten und Nutzer berichten.\n",
+			"[ctx] FILTER UNAVAILABLE (API error): %s — "+
+				"check repair-lock (ctx repair-lock) and investigate/fix via repair subagent; "+
+				"if unfixable, stop work and report to the user.\n",
+		),
 		reason,
 	)
 }
@@ -933,7 +940,7 @@ func callAttemptWithHeartbeat(
 			case <-stopHB:
 				return
 			case <-ticker.C:
-				fmt.Fprintf(stderr, "[ctx] aktiv: warte auf %s-Antwort (%ds)…\n", att.label, int(time.Since(t0).Seconds()))
+				fmt.Fprintf(stderr, data.Tr("[ctx] aktiv: warte auf %s-Antwort (%ds)…\n", "[ctx] active: waiting for %s response (%ds)…\n"), att.label, int(time.Since(t0).Seconds()))
 			}
 		}
 	}()
@@ -973,7 +980,7 @@ func InvokeWithFallback(
 		if cd != nil {
 			cooledCount++
 			rem := FormatCooldownRemaining(cd.RemainingS)
-			permanentErr[p] = fmt.Sprintf("%s im Quota-Cooldown (noch %s)", p, rem)
+			permanentErr[p] = data.Trf("%s im Quota-Cooldown (noch %s)", "%s in quota cooldown (%s remaining)", p, rem)
 		}
 	}
 
@@ -981,26 +988,28 @@ func InvokeWithFallback(
 		var reason string
 		if len(uniqueProviders) == 2 {
 			p0, p1 := uniqueProviders[0], uniqueProviders[1]
-			reason = fmt.Sprintf(
+			reason = data.Trf(
 				"Beide Backends im Quota-/Budget-Cooldown (%s: noch %s, %s: noch %s)",
+				"Both backends in quota/budget cooldown (%s: %s remaining, %s: %s remaining)",
 				p0, FormatCooldownRemaining(cooldowns[p0].RemainingS),
 				p1, FormatCooldownRemaining(cooldowns[p1].RemainingS),
 			)
 		} else if len(uniqueProviders) == 1 {
 			p0 := uniqueProviders[0]
-			reason = fmt.Sprintf(
+			reason = data.Trf(
 				"Backend im Quota-/Budget-Cooldown (%s: noch %s)",
+				"Backend in quota/budget cooldown (%s: %s remaining)",
 				p0, FormatCooldownRemaining(cooldowns[p0].RemainingS),
 			)
 		} else {
-			reason = "Kein Backend konfiguriert"
+			reason = data.Tr("Kein Backend konfiguriert", "No backend configured")
 		}
 		emitTotalFilterFailure(stderr, reason)
 		return nil, reason
 	}
 
 	hbInterval := ResolveHeartbeatInterval()
-	approxPayloadLen := len(SystemPrompt) + len(userContent)
+	approxPayloadLen := len(ActiveSystemPrompt()) + len(userContent)
 	skipSameProvider := map[string]bool{}
 	reportedProviders := map[string]bool{}
 	errMsgs := make([]string, 0, len(attempts))
@@ -1059,9 +1068,9 @@ func InvokeWithFallback(
 		if isQ {
 			RecordQuotaCooldown(att.provider, qReason)
 			permanentErr[att.provider] = describeBackendErr(att.label, err)
-			kindNote = fmt.Sprintf("Quota/Budget erschöpft (%s)", errTag)
+			kindNote = data.Trf("Quota/Budget erschöpft (%s)", "quota/budget exhausted (%s)", errTag)
 		} else {
-			kindNote = fmt.Sprintf("Fehler (%s)", errTag)
+			kindNote = data.Trf("Fehler (%s)", "error (%s)", errTag)
 			if !backendHasKey(att.provider) || shouldSkipSameProviderFallback(err) {
 				skipSameProvider[att.provider] = true
 			}
@@ -1076,9 +1085,9 @@ func InvokeWithFallback(
 		}
 
 		nextEligible = findNextEligible(idx)
-		nextNote := "fehlgeschlagen (kein Retry)"
+		nextNote := data.Tr("fehlgeschlagen (kein Retry)", "failed (no retry)")
 		if nextEligible != nil {
-			nextNote = "Fallback auf " + nextEligible.label
+			nextNote = data.Tr("Fallback auf ", "falling back to ") + nextEligible.label
 		}
 		fmt.Fprintf(stderr, "[ctx] %s %s → %s\n", att.label, kindNote, nextNote)
 	}
@@ -1096,10 +1105,10 @@ func InvokeWithFallback(
 
 	reason := strings.Join(errMsgs, "; ")
 	if reason == "" {
-		reason = backend + " nicht verfügbar"
+		reason = backend + data.Tr(" nicht verfügbar", " unavailable")
 	}
 	if !allowFallback {
-		reason += " [kein Fallback aktiv]"
+		reason += data.Tr(" [kein Fallback aktiv]", " [fallback disabled]")
 	}
 	emitTotalFilterFailure(stderr, reason)
 	return nil, reason

@@ -12,7 +12,7 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/0Bu/ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/v3/internal/data"
 )
 
 // QuotaCooldown represents an active provider quota cooldown stored on disk.

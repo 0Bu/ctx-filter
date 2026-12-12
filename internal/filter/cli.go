@@ -18,7 +18,7 @@ import (
 	"time"
 	"unicode/utf8"
 
-	"github.com/0Bu/ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/v3/internal/data"
 )
 
 type lockedCountBuffer struct {
@@ -68,7 +68,7 @@ func (b *lockedCountBuffer) Bytes() []byte {
 	defer b.mu.Unlock()
 	var out []byte
 	if omitted := b.bytesWritten - int64(len(b.buf)); omitted > 0 {
-		out = fmt.Appendf(out, "[... %d Bytes am Anfang gekürzt ...]\n", omitted)
+		out = fmt.Appendf(out, data.Tr("[... %d Bytes am Anfang gekürzt ...]\n", "[... %d bytes trimmed from start ...]\n"), omitted)
 	}
 	prefixLen := len(out)
 	out = append(out, b.buf[b.start:]...)
@@ -166,7 +166,7 @@ func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
 		arg := args[i]
 		if arg == "-b" || arg == "--backend" {
 			if i+1 >= len(args) {
-				return "", false, nil, errors.New("Option --backend erwartet 'openai', 'flex', 'luna' oder 'openrouter'")
+				return "", false, nil, errors.New(data.Tr("Option --backend erwartet 'openai', 'flex', 'luna' oder 'openrouter'", "Option --backend expects 'openai', 'flex', 'luna', or 'openrouter'"))
 			}
 			defaultBackend = strings.TrimSpace(strings.ToLower(args[i+1]))
 			i += 2
@@ -195,7 +195,7 @@ func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
 				tok := rest[j]
 				if tok == "-b" || tok == "--backend" {
 					if j+1 >= len(rest) {
-						return "", false, nil, errors.New("Option --backend erwartet 'openai', 'flex', 'luna' oder 'openrouter'")
+						return "", false, nil, errors.New(data.Tr("Option --backend erwartet 'openai', 'flex', 'luna' oder 'openrouter'", "Option --backend expects 'openai', 'flex', 'luna', or 'openrouter'"))
 					}
 					defaultBackend = strings.TrimSpace(strings.ToLower(rest[j+1]))
 					j += 2
@@ -219,10 +219,10 @@ func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
 	}
 
 	if defaultBackend == "deepseek" {
-		return "", false, nil, errors.New("Ungültiges Backend 'deepseek' — die direkte DeepSeek-API wurde durch 'openrouter' ersetzt (nutze --backend openrouter)")
+		return "", false, nil, errors.New(data.Tr("Ungültiges Backend 'deepseek' — die direkte DeepSeek-API wurde durch 'openrouter' ersetzt (nutze --backend openrouter)", "Invalid backend 'deepseek' — the direct DeepSeek API was replaced by 'openrouter' (use --backend openrouter)"))
 	}
 	if !isValidBackend(defaultBackend) {
-		return "", false, nil, fmt.Errorf("Ungültiges Backend '%s' (erlaubt: openai, flex, luna, openrouter)", defaultBackend)
+		return "", false, nil, fmt.Errorf(data.Tr("Ungültiges Backend '%s' (erlaubt: openai, flex, luna, openrouter)", "Invalid backend '%s' (allowed: openai, flex, luna, openrouter)"), defaultBackend)
 	}
 	return normalizeBackendName(defaultBackend), allowFallback, rest, nil
 }
@@ -244,7 +244,7 @@ func runGitDiff(ctx context.Context, args []string, stderr io.Writer) ([]byte, e
 		}
 	}
 	if n > MaxCaptureBytes {
-		return nil, fmt.Errorf("Git-Diff überschreitet das Eingabelimit (%d Bytes)", MaxCaptureBytes)
+		return nil, fmt.Errorf(data.Tr("Git-Diff überschreitet das Eingabelimit (%d Bytes)", "Git diff exceeds input limit (%d bytes)"), MaxCaptureBytes)
 	}
 	return output.Bytes(), nil
 }
@@ -284,7 +284,7 @@ func runHygieneGitDiff(ctx context.Context, args []string, stderr io.Writer) ([]
 		case arg == "--quiet" || arg == "--check" || arg == "--name-only" || arg == "--name-status" ||
 			arg == "--ext-diff" || arg == "--output" || strings.HasPrefix(arg, "--output=") ||
 			arg == "--color-words" || strings.HasPrefix(arg, "--color-words=") || arg == "--word-diff=color":
-			return nil, fmt.Errorf("Hygiene benötigt einen ungefärbten Patch auf stdout: Option %s ist nicht zulässig", arg)
+			return nil, fmt.Errorf(data.Tr("Hygiene benötigt einen ungefärbten Patch auf stdout: Option %s ist nicht zulässig", "Hygiene requires an uncolored patch on stdout: option %s is not allowed"), arg)
 		case arg == "--no-patch" || arg == "-s" || arg == "--color" || strings.HasPrefix(arg, "--color="):
 			// Dropped so prepended --patch --no-color stays effective regardless of argument order.
 			continue
@@ -350,7 +350,7 @@ func readDiffInput(stdin io.Reader) ([]byte, error) {
 	}
 	raw, err := io.ReadAll(io.LimitReader(stdin, MaxCaptureBytes+1))
 	if err == nil && len(raw) > MaxCaptureBytes {
-		return nil, fmt.Errorf("Diff überschreitet das Eingabelimit (%d Bytes)", MaxCaptureBytes)
+		return nil, fmt.Errorf(data.Tr("Diff überschreitet das Eingabelimit (%d Bytes)", "Diff exceeds input limit (%d bytes)"), MaxCaptureBytes)
 	}
 	return raw, err
 }
@@ -455,11 +455,11 @@ func parseTUIConfig(rest []string) (TUIConfig, *bool, error) {
 			forceColor = &f
 		case tok == "--interval":
 			if i+1 >= len(rest) {
-				return cfg, forceColor, errors.New("--interval erwartet eine Dauer (z.B. 2s)")
+				return cfg, forceColor, errors.New(data.Tr("--interval erwartet eine Dauer (z.B. 2s)", "--interval expects a duration (e.g. 2s)"))
 			}
 			d, err := time.ParseDuration(rest[i+1])
 			if err != nil {
-				return cfg, forceColor, fmt.Errorf("ungültiges --interval %q: %w", rest[i+1], err)
+				return cfg, forceColor, fmt.Errorf(data.Tr("ungültiges --interval %q: %w", "invalid --interval %q: %w"), rest[i+1], err)
 			}
 			cfg.Interval = d
 			i++
@@ -467,16 +467,16 @@ func parseTUIConfig(rest []string) (TUIConfig, *bool, error) {
 			raw := strings.SplitN(tok, "=", 2)[1]
 			d, err := time.ParseDuration(raw)
 			if err != nil {
-				return cfg, forceColor, fmt.Errorf("ungültiges --interval %q: %w", raw, err)
+				return cfg, forceColor, fmt.Errorf(data.Tr("ungültiges --interval %q: %w", "invalid --interval %q: %w"), raw, err)
 			}
 			cfg.Interval = d
 		case tok == "--limit":
 			if i+1 >= len(rest) {
-				return cfg, forceColor, errors.New("--limit erwartet eine Ganzzahl >= 0")
+				return cfg, forceColor, errors.New(data.Tr("--limit erwartet eine Ganzzahl >= 0", "--limit expects an integer >= 0"))
 			}
 			v, err := strconv.Atoi(rest[i+1])
 			if err != nil {
-				return cfg, forceColor, fmt.Errorf("ungültiges --limit %q: %w", rest[i+1], err)
+				return cfg, forceColor, fmt.Errorf(data.Tr("ungültiges --limit %q: %w", "invalid --limit %q: %w"), rest[i+1], err)
 			}
 			cfg.Limit = v
 			i++
@@ -484,26 +484,26 @@ func parseTUIConfig(rest []string) (TUIConfig, *bool, error) {
 			raw := strings.SplitN(tok, "=", 2)[1]
 			v, err := strconv.Atoi(raw)
 			if err != nil {
-				return cfg, forceColor, fmt.Errorf("ungültiges --limit %q: %w", raw, err)
+				return cfg, forceColor, fmt.Errorf(data.Tr("ungültiges --limit %q: %w", "invalid --limit %q: %w"), raw, err)
 			}
 			cfg.Limit = v
 		default:
-			return cfg, forceColor, fmt.Errorf("unbekannte TUI-Option: %s", tok)
+			return cfg, forceColor, fmt.Errorf(data.Tr("unbekannte TUI-Option: %s", "unknown TUI option: %s"), tok)
 		}
 	}
 
 	if cfg.Interval < 200*time.Millisecond {
-		return cfg, forceColor, errors.New("--interval muss mindestens 200ms betragen")
+		return cfg, forceColor, errors.New(data.Tr("--interval muss mindestens 200ms betragen", "--interval must be at least 200ms"))
 	}
 	if cfg.Limit < 0 {
-		return cfg, forceColor, errors.New("--limit muss >= 0 sein")
+		return cfg, forceColor, errors.New(data.Tr("--limit muss >= 0 sein", "--limit must be >= 0"))
 	}
 	return cfg, forceColor, nil
 }
 
 func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, stdoutIsTTY bool) int {
 	if hasFlag(rest, "-h") || hasFlag(rest, "--help") {
-		fmt.Fprintln(stdout, UsageText)
+		fmt.Fprintln(stdout, UsageTextForLang())
 		return 0
 	}
 	opts, err := parseStatsOptions(rest)
@@ -529,13 +529,13 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 			b, _ := json.Marshal(res)
 			fmt.Fprintln(stdout, string(b))
 		} else if res.OK {
-			fmt.Fprintf(stdout, "Spool gedrainet (%d Einträge übernommen).\n", res.Drained)
+			fmt.Fprintf(stdout, data.Tr("Spool gedrainet (%d Einträge übernommen).\n", "Spool drained (%d entries merged).\n"), res.Drained)
 		} else {
 			errMsg := ""
 			if res.Error != nil {
 				errMsg = *res.Error
 			}
-			fmt.Fprintf(stderr, "[ctx] Spool-Drain unvollständig (%d offen): %s\n", res.SpoolPending, errMsg)
+			fmt.Fprintf(stderr, data.Tr("[ctx] Spool-Drain unvollständig (%d offen): %s\n", "[ctx] Spool drain incomplete (%d pending): %s\n"), res.SpoolPending, errMsg)
 		}
 		if res.OK {
 			return 0
@@ -549,7 +549,7 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 			b, _ := json.Marshal(res)
 			fmt.Fprintln(stdout, string(b))
 		} else if code == 0 {
-			fmt.Fprintf(stdout, "Quota-Cooldown für %s gelöscht.\n", cdTarget)
+			fmt.Fprintf(stdout, data.Tr("Quota-Cooldown für %s gelöscht.\n", "Quota cooldown cleared for %s.\n"), cdTarget)
 		} else if res.Error != nil {
 			fmt.Fprintf(stderr, "[ctx] %s\n", *res.Error)
 		}
@@ -573,7 +573,7 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 
 	if hasFlag(rest, "--balance-only") {
 		if !withBalance {
-			fmt.Fprintln(stderr, "[ctx] --balance-only und --no-balance sind nicht kombinierbar.")
+			fmt.Fprintln(stderr, data.Tr("[ctx] --balance-only und --no-balance sind nicht kombinierbar.", "[ctx] --balance-only and --no-balance cannot be combined."))
 			return 2
 		}
 		now := time.Now()
@@ -634,7 +634,7 @@ func RunCLI(
 			fmt.Fprintf(stdout, "ctx %s\n", Version)
 			return 0
 		case "-h", "--help", "help":
-			fmt.Fprintln(stdout, UsageText)
+			fmt.Fprintln(stdout, UsageTextForLang())
 			return 0
 		default:
 			if strings.HasPrefix(args[0], "-") && stdinIsTTY {
@@ -649,7 +649,7 @@ func RunCLI(
 
 	if mode == "tui" || mode == "watch" {
 		if hasFlag(rest, "-h") || hasFlag(rest, "--help") {
-			fmt.Fprintln(stdout, UsageText)
+			fmt.Fprintln(stdout, UsageTextForLang())
 			return 0
 		}
 		if hasFlag(rest, "--version") {
@@ -700,7 +700,7 @@ func RunCLI(
 	switch mode {
 	case "log", "diff", "commit", "ask", "run", "read", "hygiene":
 	default:
-		fmt.Fprintln(stderr, UsageText)
+		fmt.Fprintln(stderr, UsageTextForLang())
 		return 1
 	}
 
@@ -724,9 +724,9 @@ func RunCLI(
 		if ensureLeadingNewline && len(prevOutput) > 0 && prevOutput[len(prevOutput)-1] != '\n' {
 			fmt.Fprintln(w)
 		}
-		fmt.Fprintf(w, "[Roh-Log: %s]\n", teePath)
+		fmt.Fprintf(w, data.Tr("[Roh-Log: %s]\n", "[Raw-Log: %s]\n"), teePath)
 		if len(anchors) > 0 {
-			fmt.Fprintf(w, "[Roh-Log-Anker: %s | Suche: ctx tee search latest \"<muster>\"]\n", strings.Join(anchors, ", "))
+			fmt.Fprintf(w, data.Tr("[Roh-Log-Anker: %s | Suche: ctx tee search latest \"<muster>\"]\n", "[Raw-Log-Anchor: %s | Search: ctx tee search latest \"<pattern>\"]\n"), strings.Join(anchors, ", "))
 		}
 	}
 
@@ -740,14 +740,18 @@ func RunCLI(
 	switch mode {
 	case "run":
 		if len(rest) == 0 {
-			fmt.Fprintln(stderr, "Usage: ctx run <befehl...>")
+			fmt.Fprintln(stderr, data.Tr("Usage: ctx run <befehl...>", "Usage: ctx run <command...>"))
 			return 1
 		}
 		if IsHookGuardedCommand(rest) {
 			fmt.Fprintln(
 				stderr,
-				"[ctx] Sicherheits-/Hook-Regel: espsecure / gh pr merge|create / git push "+
-					"nicht über ctx wrappen, sondern direkt ausführen.",
+				data.Tr(
+					"[ctx] Sicherheits-/Hook-Regel: espsecure / gh pr merge|create / git push "+
+						"nicht über ctx wrappen, sondern direkt ausführen.",
+					"[ctx] Security/hook rule: do not wrap espsecure / gh pr merge|create / git push "+
+						"with ctx; run directly.",
+				),
 			)
 			return 2
 		}
@@ -760,7 +764,7 @@ func RunCLI(
 		}
 		pr, pw, pipeErr := os.Pipe()
 		if pipeErr != nil {
-			fmt.Fprintf(stderr, "[ctx] Ausführungsfehler: %v\n", pipeErr)
+			fmt.Fprintf(stderr, data.Tr("[ctx] Ausführungsfehler: %v\n", "[ctx] Execution error: %v\n"), pipeErr)
 			return 1
 		}
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -775,10 +779,10 @@ func RunCLI(
 			_ = pw.Close()
 			_ = pr.Close()
 			if errors.Is(startErr, exec.ErrNotFound) || errors.Is(startErr, os.ErrNotExist) {
-				fmt.Fprintf(stderr, "[ctx] Befehl nicht gefunden: %v\n", startErr)
+				fmt.Fprintf(stderr, data.Tr("[ctx] Befehl nicht gefunden: %v\n", "[ctx] Command not found: %v\n"), startErr)
 				return 127
 			}
-			fmt.Fprintf(stderr, "[ctx] Ausführungsfehler: %v\n", startErr)
+			fmt.Fprintf(stderr, data.Tr("[ctx] Ausführungsfehler: %v\n", "[ctx] Execution error: %v\n"), startErr)
 			return 1
 		}
 		_ = pw.Close()
@@ -840,7 +844,7 @@ func RunCLI(
 			case <-hbChan:
 				bw, lw := outBuf.Stats()
 				elapsedS := int(time.Since(tRun).Seconds())
-				fmt.Fprintf(stderr, "[ctx] aktiv: Befehl läuft seit %ds (%d Zeilen, %s erfasst)…\n", elapsedS, lw, formatShortBytes(bw))
+				fmt.Fprintf(stderr, data.Tr("[ctx] aktiv: Befehl läuft seit %ds (%d Zeilen, %s erfasst)…\n", "[ctx] active: command running for %ds (%d lines, %s captured)…\n"), elapsedS, lw, formatShortBytes(bw))
 			case <-timeoutChan:
 				reapAndDrain()
 				timeoutS := int(runTimeout.Seconds())
@@ -848,7 +852,7 @@ func RunCLI(
 					timeoutS = int(time.Since(tRun).Seconds())
 				}
 				if stderr != nil {
-					fmt.Fprintf(stderr, "[ctx] TIMEOUT nach %ds (CTX_FILTER_CMD_TIMEOUT_S) — Prozessgruppe %d beendet.\n", timeoutS, pid)
+					fmt.Fprintf(stderr, data.Tr("[ctx] TIMEOUT nach %ds (CTX_FILTER_CMD_TIMEOUT_S) — Prozessgruppe %d beendet.\n", "[ctx] TIMEOUT after %ds (CTX_FILTER_CMD_TIMEOUT_S) — process group %d terminated.\n"), timeoutS, pid)
 				}
 				tailBytes := outBuf.Bytes()
 				tailLines := splitLinesLikePython(DecodeUTF8Replace(tailBytes))
@@ -858,7 +862,7 @@ func RunCLI(
 				if len(tailLines) > 0 && strings.TrimSpace(strings.Join(tailLines, "")) != "" {
 					fmt.Fprintln(stdout, strings.Join(tailLines, "\n"))
 				}
-				fmt.Fprintf(stdout, "\n[ctx: COMMAND_TIMEOUT nach %ds — Prozessgruppe beendet | Exit-Code: 124]\n", timeoutS)
+				fmt.Fprintf(stdout, data.Tr("\n[ctx: COMMAND_TIMEOUT nach %ds — Prozessgruppe beendet | Exit-Code: 124]\n", "\n[ctx: COMMAND_TIMEOUT after %ds — process group terminated | Exit code: 124]\n"), timeoutS)
 				if !outBuf.IsBinary() {
 					writeTeeHint(stderr, BuildTeeSlug(rest), tailBytes, false, nil)
 				}
@@ -866,7 +870,7 @@ func RunCLI(
 			case <-ctx.Done():
 				reapAndDrain()
 				if stderr != nil {
-					fmt.Fprintf(stderr, "[ctx] ABGEBROCHEN (%v) — Prozessgruppe %d beendet.\n", ctx.Err(), pid)
+					fmt.Fprintf(stderr, data.Tr("[ctx] ABGEBROCHEN (%v) — Prozessgruppe %d beendet.\n", "[ctx] CANCELLED (%v) — process group %d terminated.\n"), ctx.Err(), pid)
 				}
 				if !outBuf.IsBinary() {
 					writeTeeHint(stderr, BuildTeeSlug(rest), outBuf.Bytes(), false, nil)
@@ -885,16 +889,16 @@ func RunCLI(
 					exitCode = 128 + int(status.Signal())
 				}
 			} else if errors.Is(runErr, exec.ErrNotFound) || errors.Is(runErr, os.ErrNotExist) {
-				fmt.Fprintf(stderr, "[ctx] Befehl nicht gefunden: %v\n", runErr)
+				fmt.Fprintf(stderr, data.Tr("[ctx] Befehl nicht gefunden: %v\n", "[ctx] Command not found: %v\n"), runErr)
 				return 127
 			} else {
-				fmt.Fprintf(stderr, "[ctx] Ausführungsfehler: %v\n", runErr)
+				fmt.Fprintf(stderr, data.Tr("[ctx] Ausführungsfehler: %v\n", "[ctx] Execution error: %v\n"), runErr)
 				return 1
 			}
 		}
 		if outBuf.IsBinary() {
 			if size, _ := outBuf.Stats(); size > MaxCaptureBytes {
-				fmt.Fprintf(stderr, "[ctx] Binäre Befehlsausgabe überschreitet das Ausgabelimit (%d Bytes).\n", MaxCaptureBytes)
+				fmt.Fprintf(stderr, data.Tr("[ctx] Binäre Befehlsausgabe überschreitet das Ausgabelimit (%d Bytes).\n", "[ctx] Binary command output exceeds output limit (%d bytes).\n"), MaxCaptureBytes)
 				if exitCode == 0 {
 					return 1
 				}
@@ -945,9 +949,16 @@ func RunCLI(
 			teeEligible = true
 		}
 		if exitCode == 0 {
-			taskPrompt = "Fasse das Build-/Test-Ergebnis und etwaige Warnungen kompakt zusammen."
+			taskPrompt = data.Tr(
+				"Fasse das Build-/Test-Ergebnis und etwaige Warnungen kompakt zusammen.",
+				"Summarize the build/test result and any warnings compactly.",
+			)
 		} else {
-			taskPrompt = fmt.Sprintf("Befehl scheiterte mit Exit-Code %d. Extrahiere alle Fehler mit Datei:Zeile, Ursache und relevantem Log-Ausschnitt.", exitCode)
+			taskPrompt = data.Trf(
+				"Befehl scheiterte mit Exit-Code %d. Extrahiere alle Fehler mit Datei:Zeile, Ursache und relevantem Log-Ausschnitt.",
+				"Command failed with exit code %d. Extract all errors with file:line, root cause, and relevant log excerpt.",
+				exitCode,
+			)
 		}
 
 	case "read":
@@ -960,7 +971,7 @@ func RunCLI(
 			return 1
 		}
 		if len(bytes.TrimSpace(rawBytes)) == 0 {
-			fmt.Fprintln(stdout, "Datei(en) leer.")
+			fmt.Fprintln(stdout, data.Tr("Datei(en) leer.", "File(s) empty."))
 			return 0
 		}
 		if passthroughOK {
@@ -970,11 +981,18 @@ func RunCLI(
 		}
 
 	case "hygiene":
-		taskPrompt = "Prüfe diesen Git-Diff kompakt auf: " +
-			"1) Nicht-englische Kommentare/Strings/UI-Texte (wo Englisch erwartet), " +
-			"2) Privacy/Secrets (private IPs wie 192.168.x/10.x, echte MACs, VINs, Keys/Tokens), " +
-			"3) offensichtliche Bugs (Buffer-Overflows, Resource-/FD-Leaks, uninitialisierte Felder, Null-Derefs). " +
-			"Nenne exakt Datei:Zeile pro Befund oder 'CLEAN', falls unauffällig."
+		taskPrompt = data.Tr(
+			"Prüfe diesen Git-Diff kompakt auf: "+
+				"1) Nicht-englische Kommentare/Strings/UI-Texte (wo Englisch erwartet), "+
+				"2) Privacy/Secrets (private IPs wie 192.168.x/10.x, echte MACs, VINs, Keys/Tokens), "+
+				"3) offensichtliche Bugs (Buffer-Overflows, Resource-/FD-Leaks, uninitialisierte Felder, Null-Derefs). "+
+				"Nenne exakt Datei:Zeile pro Befund oder 'CLEAN', falls unauffällig.",
+			"Review this Git diff compactly for: "+
+				"1) Non-English comments/strings/UI text (where English is expected), "+
+				"2) Privacy/secrets (private IPs like 192.168.x/10.x, real MACs, VINs, keys/tokens), "+
+				"3) obvious bugs (buffer overflows, resource/FD leaks, uninitialized fields, null derefs). "+
+				"Report exact file:line per finding or 'CLEAN' if none.",
+		)
 		tHyg := time.Now()
 		if useGitDiff(rest, stdin, stdinIsTTY) {
 			rawBytes, err = runHygieneGitDiff(ctx, rest, stderr)
@@ -989,25 +1007,34 @@ func RunCLI(
 			return 1
 		}
 		if len(bytes.TrimSpace(rawBytes)) == 0 {
-			fmt.Fprintln(stdout, "Kein Diff für Hygiene-Prüfung gefunden.")
+			fmt.Fprintln(stdout, data.Tr("Kein Diff für Hygiene-Prüfung gefunden.", "No diff found for hygiene check."))
 			return 0
 		}
 		if !containsGitPatch(rawBytes) {
-			fmt.Fprintln(stderr, "[ctx] Hygiene-Prüfung unvollständig: Bitte für jede Datei einen Text-Patch mit git diff --patch --no-color liefern. Binärdateien lokal prüfen.")
+			fmt.Fprintln(stderr, data.Tr(
+				"[ctx] Hygiene-Prüfung unvollständig: Bitte für jede Datei einen Text-Patch mit git diff --patch --no-color liefern. Binärdateien lokal prüfen.",
+				"[ctx] Hygiene check incomplete: supply a plain-text patch for every file using git diff --patch --no-color. Review binary files locally.",
+			))
 			return 1
 		}
 		origLen := len(rawBytes)
 		var withheld, onlyGenerated bool
 		rawBytes, withheld, onlyGenerated = prestripDiff(rawBytes, true, false)
 		if withheld {
-			fmt.Fprintln(stderr, "[ctx] Hygiene-Prüfung unvollständig: sensible oder nicht eindeutig zuordenbare Dateien im Diff. Bitte getrennt lokal prüfen.")
+			fmt.Fprintln(stderr, data.Tr(
+				"[ctx] Hygiene-Prüfung unvollständig: sensible oder nicht eindeutig zuordenbare Dateien im Diff. Bitte getrennt lokal prüfen.",
+				"[ctx] Hygiene check incomplete: sensitive or unattributable files in diff. Review them separately locally.",
+			))
 			return 1
 		}
 		if origLen > len(rawBytes) {
 			prestripSavedTokens = (origLen - len(rawBytes)) / 4
 		}
 		if onlyGenerated {
-			msg := "CLEAN (nur generierte/Lockfile-Dateien im Diff; lokal übersprungen)"
+			msg := data.Tr(
+				"CLEAN (nur generierte/Lockfile-Dateien im Diff; lokal übersprungen)",
+				"CLEAN (generated/lockfile files only in diff; skipped locally)",
+			)
 			fmt.Fprintln(stdout, msg)
 			if prestripSavedTokens > 0 {
 				RecordLocalStats("hygiene", origLen, len(msg), time.Since(tHyg).Seconds(), "pass-strip", inferredCWD, stderr)
@@ -1016,7 +1043,10 @@ func RunCLI(
 		}
 		rawBytes = []byte(DecodeUTF8Replace(rawBytes))
 		if len(rawBytes) > MaxInputBytes {
-			fmt.Fprintf(stderr, "[ctx] Hygiene-Diff überschreitet das Prüflimit (%d Bytes). Bitte den Diff nach Dateien aufteilen.\n", MaxInputBytes)
+			fmt.Fprintf(stderr, data.Tr(
+				"[ctx] Hygiene-Diff überschreitet das Prüflimit (%d Bytes). Bitte den Diff nach Dateien aufteilen.\n",
+				"[ctx] Hygiene diff exceeds review limit (%d bytes). Split the diff by file.\n",
+			), MaxInputBytes)
 			return 1
 		}
 
@@ -1037,16 +1067,19 @@ func RunCLI(
 		if customQuery != "" {
 			taskPrompt = customQuery
 		} else {
-			taskPrompt = "Extrahiere alle Compiler-, Test- oder Laufzeitfehler mit Datei:Zeile, Ursache und dem relevanten Log-Ausschnitt."
+			taskPrompt = data.Tr(
+				"Extrahiere alle Compiler-, Test- oder Laufzeitfehler mit Datei:Zeile, Ursache und dem relevanten Log-Ausschnitt.",
+				"Extract all compiler, test, or runtime errors with file:line, root cause, and relevant log excerpt.",
+			)
 		}
 		tLog := time.Now()
 		if len(bytes.TrimSpace(rawBytes)) == 0 {
-			fmt.Fprintln(stdout, "Keine Log-Eingabe vorhanden.")
+			fmt.Fprintln(stdout, data.Tr("Keine Log-Eingabe vorhanden.", "No log input provided."))
 			return 0
 		}
 		probeLen := minInt(4096, len(rawBytes))
 		if bytes.IndexByte(rawBytes[:probeLen], 0) >= 0 {
-			fmt.Fprintln(stderr, "[ctx] Binärdaten im log-Modus nicht unterstützt.")
+			fmt.Fprintln(stderr, data.Tr("[ctx] Binärdaten im log-Modus nicht unterstützt.", "[ctx] Binary data not supported in log mode."))
 			return 1
 		}
 		if customQuery == "" && FitsPassthrough(rawBytes) {
@@ -1083,7 +1116,10 @@ func RunCLI(
 
 	case "diff":
 		tDiff := time.Now()
-		taskPrompt = "Fasse die Änderungen dieses Git-Diffs kompakt pro Datei zusammen und nenne potenzielle Risiken oder Fehler."
+		taskPrompt = data.Tr(
+			"Fasse die Änderungen dieses Git-Diffs kompakt pro Datei zusammen und nenne potenzielle Risiken oder Fehler.",
+			"Summarize the changes in this Git diff compactly per file and note potential risks or bugs.",
+		)
 		if useGitDiff(rest, stdin, stdinIsTTY) {
 			rawBytes, err = runGitDiff(ctx, rest, stderr)
 		} else {
@@ -1094,7 +1130,7 @@ func RunCLI(
 			return 1
 		}
 		if len(bytes.TrimSpace(rawBytes)) == 0 {
-			fmt.Fprintln(stdout, "Kein Diff vorhanden.")
+			fmt.Fprintln(stdout, data.Tr("Kein Diff vorhanden.", "No diff found."))
 			return 0
 		}
 		if FitsPassthrough(rawBytes) {
@@ -1120,7 +1156,10 @@ func RunCLI(
 		}
 
 	case "commit":
-		taskPrompt = "Erstelle eine präzise Conventional-Commit-Message (1 Titelzeile + max. 5 Bullet-Points) für diesen Diff."
+		taskPrompt = data.Tr(
+			"Erstelle eine präzise Conventional-Commit-Message (1 Titelzeile + max. 5 Bullet-Points) für diesen Diff.",
+			"Draft a concise Conventional Commit message (1 subject line + max 5 bullet points) for this diff.",
+		)
 		rawBytes, err = runGitDiff(ctx, []string{"--staged"}, stderr)
 		if err == nil && len(bytes.TrimSpace(rawBytes)) == 0 {
 			rawBytes, err = runGitDiff(ctx, nil, stderr)
@@ -1130,7 +1169,7 @@ func RunCLI(
 			return 1
 		}
 		if len(bytes.TrimSpace(rawBytes)) == 0 {
-			fmt.Fprintln(stdout, "Keine Änderungen für Commit-Entwurf gefunden.")
+			fmt.Fprintln(stdout, data.Tr("Keine Änderungen für Commit-Entwurf gefunden.", "No changes found for commit draft."))
 			return 0
 		}
 		origLen := len(rawBytes)
@@ -1142,7 +1181,7 @@ func RunCLI(
 	case "ask":
 		taskPrompt = strings.TrimSpace(strings.Join(rest, " "))
 		if taskPrompt == "" {
-			taskPrompt = "Fasse den Inhalt kompakt zusammen."
+			taskPrompt = data.Tr("Fasse den Inhalt kompakt zusammen.", "Summarize the content compactly.")
 		}
 		if stdinIsTTY {
 			hasRawInput = false
@@ -1158,11 +1197,12 @@ func RunCLI(
 		}
 	}
 
+	sysPrompt := ActiveSystemPrompt()
 	var userContent, snippet, suffix string
 	var overhead int
 	if !hasRawInput {
 		userContent = taskPrompt
-		overhead = len(SystemPrompt) / 4
+		overhead = len(sysPrompt) / 4
 	} else {
 		// Mask complete credentials before a final size cut can split them.
 		sanitized := RedactSecrets(DecodeUTF8Replace(rawBytes))
@@ -1171,9 +1211,9 @@ func RunCLI(
 			return 1
 		}
 		snippet = TrimBytes([]byte(sanitized), MaxInputBytes, fromTail)
-		suffix = fmt.Sprintf("\n\n---\nAufgabe: %s\n", RedactSecrets(taskPrompt))
+		suffix = fmt.Sprintf(data.Tr("\n\n---\nAufgabe: %s\n", "\n\n---\nTask: %s\n"), RedactSecrets(taskPrompt))
 		userContent = snippet + suffix
-		overhead = (len(SystemPrompt) + len(suffix)) / 4
+		overhead = (len(sysPrompt) + len(suffix)) / 4
 	}
 
 	var cacheKey string
@@ -1191,7 +1231,7 @@ func RunCLI(
 				if filtTok <= 0 {
 					filtTok = maxInt(1, len(hit.Content)/4)
 				}
-				rawTok := maxInt(1, (len(SystemPrompt)+len(userContent))/4-overhead)
+				rawTok := maxInt(1, (len(sysPrompt)+len(userContent))/4-overhead)
 				if len(rawBytes) > 0 {
 					rawTok = maxInt(1, len(rawBytes)/4)
 				}
@@ -1211,7 +1251,7 @@ func RunCLI(
 				fmt.Fprintln(stdout, cachedRes.Content)
 				fmt.Fprintln(stdout)
 				if mode == "run" {
-					fmt.Fprintf(stdout, "[Exit-Code: %d]\n", exitCode)
+					fmt.Fprintf(stdout, data.Tr("[Exit-Code: %d]\n", "[Exit code: %d]\n"), exitCode)
 				}
 				emitTeeHint()
 				fmt.Fprintln(stdout, FormatFooter(cachedRes, prestripSavedTokens))
@@ -1233,9 +1273,14 @@ func RunCLI(
 			emitTeeHint()
 			fmt.Fprintf(
 				stdout,
-				"\n[ctx: FILTER_FAILED — %s | "+
-					"Repair-Lock prüfen (ctx repair-lock), per Repair-Subagent untersuchen/beheben; "+
-					"falls nicht behebbar, Arbeit anhalten und Nutzer berichten.]\n",
+				data.Tr(
+					"\n[ctx: FILTER_FAILED — %s | "+
+						"Repair-Lock prüfen (ctx repair-lock), per Repair-Subagent untersuchen/beheben; "+
+						"falls nicht behebbar, Arbeit anhalten und Nutzer berichten.]\n",
+					"\n[ctx: FILTER_FAILED — %s | "+
+						"check repair-lock (ctx repair-lock) and investigate/fix via repair subagent; "+
+						"if unfixable, stop work and report to the user.]\n",
+				),
 				failureReason,
 			)
 			return exitCode
@@ -1260,7 +1305,7 @@ func RunCLI(
 	fmt.Fprintln(stdout, result.Content)
 	fmt.Fprintln(stdout)
 	if mode == "run" {
-		fmt.Fprintf(stdout, "[Exit-Code: %d]\n", exitCode)
+		fmt.Fprintf(stdout, data.Tr("[Exit-Code: %d]\n", "[Exit code: %d]\n"), exitCode)
 	}
 	emitTeeHint()
 	fmt.Fprintln(stdout, FormatFooter(*result, prestripSavedTokens))

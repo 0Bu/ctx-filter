@@ -10,16 +10,16 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/mattn/go-runewidth"
 
-	"github.com/0Bu/ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/v3/internal/data"
 )
 
 func (m Model) View() string {
 	if m.width <= 0 || m.height <= 0 {
-		return "Lade ctx-filter…"
+		return data.Tr("Lade ctx-filter…", "Loading ctx-filter…")
 	}
 	if m.width < 60 || m.height < 16 {
 		msg := m.styles.Warning.Render(
-			fmt.Sprintf("Terminal zu klein (%dx%d).\nMindestens 60x16 erforderlich (empfohlen >= 80x24).", m.width, m.height),
+			fmt.Sprintf(data.Tr("Terminal zu klein (%dx%d).\nMindestens 60x16 erforderlich (empfohlen >= 80x24).", "Terminal too small (%dx%d).\nMinimum 60x16 required (recommended >= 80x24)."), m.width, m.height),
 		)
 		return lipgloss.Place(m.width, m.height, lipgloss.Center, lipgloss.Center, msg)
 	}
@@ -53,11 +53,11 @@ func (m Model) renderHeader() string {
 	// Row 1: Title + Live/Pause + Tariff/Backend + Balance + Quiet-Normal Status + Timestamp
 	var liveBadge string
 	if m.snapErr != "" {
-		liveBadge = m.styles.BadgeErr.Render("● FEHLER")
+		liveBadge = m.styles.BadgeErr.Render(data.Tr("● FEHLER", "● ERROR"))
 	} else if m.paused {
 		liveBadge = m.styles.BadgePause.Render("❚❚ PAUSE")
 	} else if !m.hasSnap {
-		liveBadge = m.styles.BadgeMuted.Render("● LÄDT")
+		liveBadge = m.styles.BadgeMuted.Render(data.Tr("● LÄDT", "● LOADING"))
 	} else {
 		liveBadge = m.styles.BadgeOK.Render(fmt.Sprintf("● LIVE %s", m.cfg.Interval))
 	}
@@ -94,7 +94,7 @@ func (m Model) renderHeader() string {
 		standStr = m.snap.GeneratedLocal
 	}
 	if w >= 96 {
-		standStr = "Stand " + standStr
+		standStr = data.Tr("Stand ", "As of ") + standStr
 	}
 
 	titlePart := " " + m.styles.Title.Render("ctx-filter")
@@ -151,7 +151,7 @@ func (m Model) renderHeader() string {
 
 	pctStyled := m.styleSavingsPct(todayAll.PctDirect, FormatPct(todayAll.PctDirect), true)
 
-	fullPrefix := fmt.Sprintf(" Heute: %s Calls (%dO/%dOR/%dL)  ",
+	fullPrefix := fmt.Sprintf(data.Tr(" Heute: %s Calls (%dO/%dOR/%dL)  ", " Today: %s calls (%dO/%dOR/%dL)  "),
 		m.styles.Bold.Render(FormatInt(int64(todayAll.Calls))),
 		todayOa.Calls, todayOr.Calls, todayLoc.Calls,
 	)
@@ -169,7 +169,7 @@ func (m Model) renderHeader() string {
 		bar := RenderPipelineBar(todayAll.RawSum, todayAll.PrestripSum, todayAll.FilteredSum, barW, m.styles)
 		row2Raw = fullPrefix + bar + fullSuffix
 	} else {
-		compactPrefix := fmt.Sprintf(" Heu %s(%dO/%dOR/%dL) ",
+		compactPrefix := fmt.Sprintf(data.Tr(" Heu %s(%dO/%dOR/%dL) ", " Tod %s(%dO/%dOR/%dL) "),
 			m.styles.Bold.Render(FormatInt(int64(todayAll.Calls))),
 			todayOa.Calls, todayOr.Calls, todayLoc.Calls,
 		)
@@ -295,7 +295,7 @@ func (m Model) tabBarLayout() tabBarInfo {
 			tab   Tab
 			label string
 		}{
-			{TabOverview, "1 Üb"},
+			{TabOverview, data.Tr("1 Üb", "1 Ov")},
 			{TabCalls, "2 Cal"},
 			{TabAudit, "3 Aud"},
 			{TabWorkspaces, "4 WS"},
@@ -305,7 +305,7 @@ func (m Model) tabBarLayout() tabBarInfo {
 			tab   Tab
 			label string
 		}{
-			{TabOverview, "1 Über"},
+			{TabOverview, data.Tr("1 Über", "1 Over")},
 			{TabCalls, fmt.Sprintf("2 Calls(%d)", callsN)},
 			{TabAudit, fmt.Sprintf("3 Aud(%dd)", m.auditDays)},
 			{TabWorkspaces, fmt.Sprintf("4 WS(%d)", wsN)},
@@ -315,8 +315,8 @@ func (m Model) tabBarLayout() tabBarInfo {
 			tab   Tab
 			label string
 		}{
-			{TabOverview, "1 Übersicht"},
-			{TabCalls, fmt.Sprintf("2 Aufrufe(%d)", callsN)},
+			{TabOverview, data.Tr("1 Übersicht", "1 Overview")},
+			{TabCalls, fmt.Sprintf(data.Tr("2 Aufrufe(%d)", "2 Calls(%d)"), callsN)},
 			{TabAudit, fmt.Sprintf("3 Audit(%dd)", m.auditDays)},
 			{TabWorkspaces, fmt.Sprintf("4 WS(%d)", wsN)},
 		}
@@ -325,8 +325,8 @@ func (m Model) tabBarLayout() tabBarInfo {
 			tab   Tab
 			label string
 		}{
-			{TabOverview, "1 Übersicht"},
-			{TabCalls, fmt.Sprintf("2 Aufrufe (%d)", callsN)},
+			{TabOverview, data.Tr("1 Übersicht", "1 Overview")},
+			{TabCalls, fmt.Sprintf(data.Tr("2 Aufrufe (%d)", "2 Calls (%d)"), callsN)},
 			{TabAudit, fmt.Sprintf("3 Audit (%dd)", m.auditDays)},
 			{TabWorkspaces, fmt.Sprintf("4 Workspaces (%d)", wsN)},
 		}
@@ -357,14 +357,14 @@ func (m Model) tabBarLayout() tabBarInfo {
 	if m.width < 108 {
 		rightSep = " "
 		if m.mouseEnabled {
-			mousePill = m.styles.Accent.Render("[m]M:an")
+			mousePill = m.styles.Accent.Render(data.Tr("[m]M:an", "[m]M:on"))
 		} else {
-			mousePill = m.styles.Warning.Render("[m]M:aus")
+			mousePill = m.styles.Warning.Render(data.Tr("[m]M:aus", "[m]M:off"))
 		}
 		if m.showPassDirect {
-			passPill = m.styles.Accent.Render("[p]PD:an")
+			passPill = m.styles.Accent.Render(data.Tr("[p]PD:an", "[p]PD:on"))
 		} else {
-			passPill = m.styles.Muted.Render("[p]PD:aus")
+			passPill = m.styles.Muted.Render(data.Tr("[p]PD:aus", "[p]PD:off"))
 		}
 		candRight := mousePill + rightSep + passPill + " "
 		if m.width < 74 && lipgloss.Width(info.left)+lipgloss.Width(candRight)+1 > m.width {
@@ -382,14 +382,14 @@ func (m Model) tabBarLayout() tabBarInfo {
 	} else {
 		rightSep = "  "
 		if m.mouseEnabled {
-			mousePill = m.styles.Accent.Render("[m] Maus: an")
+			mousePill = m.styles.Accent.Render(data.Tr("[m] Maus: an", "[m] Mouse: on"))
 		} else {
-			mousePill = m.styles.Warning.Render("[m] Maus: aus")
+			mousePill = m.styles.Warning.Render(data.Tr("[m] Maus: aus", "[m] Mouse: off"))
 		}
 		if m.showPassDirect {
-			passPill = m.styles.Accent.Render("[p] pass-direct: an")
+			passPill = m.styles.Accent.Render(data.Tr("[p] pass-direct: an", "[p] pass-direct: on"))
 		} else {
-			passPill = m.styles.Muted.Render("[p] pass-direct: aus")
+			passPill = m.styles.Muted.Render(data.Tr("[p] pass-direct: aus", "[p] pass-direct: off"))
 		}
 	}
 	info.right = mousePill + rightSep + passPill + " "
@@ -419,21 +419,21 @@ func (m Model) renderFooter() string {
 		hints := []string{m.hint("1-4", "Tab")}
 		switch m.activeTab {
 		case TabOverview:
-			hints = append(hints, m.hint("t", "Zeit"), m.hint("Ent", "Det"))
+			hints = append(hints, m.hint("t", data.Tr("Zeit", "Range")), m.hint("Ent", "Det"))
 		case TabCalls:
-			hints = append(hints, m.hint("Ent", "Det"), m.hint("b/o/w", "Filt"), m.hint("s/S", "Sort"), m.hint("/", "Suche"))
+			hints = append(hints, m.hint("Ent", "Det"), m.hint("b/o/w", "Filt"), m.hint("s/S", "Sort"), m.hint("/", data.Tr("Suche", "Find")))
 			if m.width >= 96 {
 				hints = append(hints, m.hint("i", "Insp"))
 			}
 		case TabAudit:
-			hints = append(hints, m.hint("t", "Tage"), m.hint("h/l", "Box"), m.hint("Ent", "Öffn"))
+			hints = append(hints, m.hint("t", data.Tr("Tage", "Days")), m.hint("h/l", "Box"), m.hint("Ent", data.Tr("Öffn", "Open")))
 		case TabWorkspaces:
-			hints = append(hints, m.hint("f", "Filt"), m.hint("s/S", "Sort"), m.hint("h/l", "Fok"))
+			hints = append(hints, m.hint("f", "Filt"), m.hint("s/S", "Sort"), m.hint("h/l", data.Tr("Fok", "Foc")))
 		}
 		if includeSpace {
 			hints = append(hints, m.hint("Spc", "Pause"))
 		}
-		hints = append(hints, m.hint("?", "Hilfe"), m.hint("q", "Ende"))
+		hints = append(hints, m.hint("?", data.Tr("Hilfe", "Help")), m.hint("q", data.Tr("Ende", "Quit")))
 		return strings.Join(hints, " ")
 	}
 
@@ -442,26 +442,26 @@ func (m Model) renderFooter() string {
 		base := []string{m.hint("1-4/Tab", "Views")}
 		switch m.activeTab {
 		case TabOverview:
-			base = append(base, m.hint("t", "Zeitraum"), m.hint("j/k", "Vorschau"), m.hint("Enter", "Details"))
+			base = append(base, m.hint("t", data.Tr("Zeitraum", "Range")), m.hint("j/k", data.Tr("Vorschau", "Preview")), m.hint("Enter", "Details"))
 		case TabCalls:
 			base = append(base, m.hint("j/k", "Nav"), m.hint("Enter", "Details"),
-				m.hint("b/o/w", "Filter"), m.hint("/", "Suche"), m.hint("s/S", "Sort↕"), m.hint("i", "Inspector"))
+				m.hint("b/o/w", "Filter"), m.hint("/", data.Tr("Suche", "Search")), m.hint("s/S", "Sort↕"), m.hint("i", "Inspector"))
 		case TabAudit:
-			base = append(base, m.hint("t", "Fenster"), m.hint("h/l", "Bereich"), m.hint("j/k", "Nav"), m.hint("Enter", "Drilldown"))
+			base = append(base, m.hint("t", data.Tr("Fenster", "Window")), m.hint("h/l", data.Tr("Bereich", "Panel")), m.hint("j/k", "Nav"), m.hint("Enter", "Drilldown"))
 		case TabWorkspaces:
-			base = append(base, m.hint("j/k", "Nav"), m.hint("Enter", "Aufrufe"),
-				m.hint("f", "Filter"), m.hint("/", "Suche"), m.hint("s/S", "Sort↕"), m.hint("h/l", "Health"))
+			base = append(base, m.hint("j/k", "Nav"), m.hint("Enter", data.Tr("Aufrufe", "Calls")),
+				m.hint("f", "Filter"), m.hint("/", data.Tr("Suche", "Search")), m.hint("s/S", "Sort↕"), m.hint("h/l", "Health"))
 		}
 		mid := []string{
 			m.hint("Space", "Pause"),
 			m.hint("R", "Reload"),
-			m.hint("m", "Maus"),
+			m.hint("m", data.Tr("Maus", "Mouse")),
 			m.hint("r", "Bal"),
 			m.hint("d", "Drain"),
 		}
 		tail := []string{
-			m.hint("?", "Hilfe"),
-			m.hint("q", "Ende"),
+			m.hint("?", data.Tr("Hilfe", "Help")),
+			m.hint("q", data.Tr("Ende", "Quit")),
 		}
 
 		tryJoin := func(sep string, midCount int) (string, bool) {
@@ -510,18 +510,18 @@ func (m Model) renderFooter() string {
 			line2 = m.styles.ToastInfo.Render("● " + m.toastText)
 		}
 	} else if m.snapErr != "" {
-		line2 = m.styles.ToastErr.Render("● Snapshot-Fehler: " + m.snapErr)
+		line2 = m.styles.ToastErr.Render(data.Tr("● Snapshot-Fehler: ", "● Snapshot error: ") + m.snapErr)
 	} else if m.auditErr != "" && m.activeTab == TabAudit {
-		line2 = m.styles.ToastErr.Render("● Audit-Fehler: " + m.auditErr)
+		line2 = m.styles.ToastErr.Render(data.Tr("● Audit-Fehler: ", "● Audit error: ") + m.auditErr)
 	} else if m.lockErr != "" {
-		line2 = m.styles.ToastErr.Render("● Repair-Lock-Fehler: " + m.lockErr)
+		line2 = m.styles.ToastErr.Render(data.Tr("● Repair-Lock-Fehler: ", "● Repair-lock error: ") + m.lockErr)
 	} else {
 		pauseNote := ""
 		if m.paused {
-			pauseNote = " · [PAUSIERT]"
+			pauseNote = data.Tr(" · [PAUSIERT]", " · [PAUSED]")
 		}
 		line2 = m.styles.Muted.Render(
-			fmt.Sprintf("Limit: %d · Intervall: %s · In-Process%s", m.cfg.Limit, m.cfg.Interval, pauseNote),
+			fmt.Sprintf(data.Tr("Limit: %d · Intervall: %s · In-Process%s", "Limit: %d · Interval: %s · In-Process%s"), m.cfg.Limit, m.cfg.Interval, pauseNote),
 		)
 	}
 	line2 = " " + ansi.Truncate(line2, maxInt(10, m.width-2), "…")
@@ -554,26 +554,26 @@ func (m Model) renderModalScreen() string {
 			active = append(active, "openai ("+m.snap.Providers.OpenAI.Cooldown.RemainingLabel+")")
 		}
 		content = strings.Join([]string{
-			m.styles.Warning.Render("Quota-Cooldown löschen?"),
+			m.styles.Warning.Render(data.Tr("Quota-Cooldown löschen?", "Clear quota cooldown?")),
 			"",
-			fmt.Sprintf("Aktive Cooldowns: %s", strings.Join(active, ", ")),
-			"Aktion: ctx stats --clear-cooldown all --json",
+			fmt.Sprintf(data.Tr("Aktive Cooldowns: %s", "Active cooldowns: %s"), strings.Join(active, ", ")),
+			data.Tr("Aktion: ctx stats --clear-cooldown all --json", "Action: ctx stats --clear-cooldown all --json"),
 			"",
-			m.hint("y/Enter", "Bestätigen") + "   " + m.hint("n/Esc", "Abbrechen"),
+			m.hint("y/Enter", data.Tr("Bestätigen", "Confirm")) + "   " + m.hint("n/Esc", data.Tr("Abbrechen", "Cancel")),
 		}, "\n")
 	case ModalConfirmRepairCache:
-		statusStr := "inaktiv"
+		statusStr := data.Tr("inaktiv", "inactive")
 		if m.lockStatus.UnfixableCacheActive {
-			statusStr = "AKTIV (unfixable-Cache gesetzt)"
+			statusStr = data.Tr("AKTIV (unfixable-Cache gesetzt)", "ACTIVE (unfixable cache set)")
 		}
 		content = strings.Join([]string{
-			m.styles.Warning.Render("Repair-Lock unfixable-Cache leeren?"),
+			m.styles.Warning.Render(data.Tr("Repair-Lock unfixable-Cache leeren?", "Clear repair-lock unfixable cache?")),
 			"",
-			fmt.Sprintf("Aktueller Cache-Status: %s", statusStr),
-			"Aktion: ctx repair-lock clear-cache",
-			"(Aktive Repair-Locks bleiben unberührt.)",
+			fmt.Sprintf(data.Tr("Aktueller Cache-Status: %s", "Current cache status: %s"), statusStr),
+			data.Tr("Aktion: ctx repair-lock clear-cache", "Action: ctx repair-lock clear-cache"),
+			data.Tr("(Aktive Repair-Locks bleiben unberührt.)", "(Active repair locks remain untouched.)"),
 			"",
-			m.hint("y/Enter", "Bestätigen") + "   " + m.hint("n/Esc", "Abbrechen"),
+			m.hint("y/Enter", data.Tr("Bestätigen", "Confirm")) + "   " + m.hint("n/Esc", data.Tr("Abbrechen", "Cancel")),
 		}, "\n")
 	case ModalHelp:
 		var bodyCap int
@@ -664,41 +664,41 @@ func (m Model) buildHelpLines(innerW int) []string {
 		}
 	}
 
-	addSec("Kopfzeile & Visualisierung", [][2]string{
-		{"Pipeline-Balken", "Prestrip (Cyan) + Cloud/Lokal (Grün) + Rest (Grau)."},
-		{"Quiet-Normal", "✓ OK wenn gesund; Badges nur bei Spool, CD, Lock, Bal < $1."},
-		{"Sparklines", "7d-Verlauf (▁..█) für Calls, Kosten, p90 & Ersparnis-%."},
-		{"OR·<modell>", "Aktives OpenRouter-Fallback-Modell (Standard: DeepSeek V4.1 Flash)."},
-		{"Bal / OR", "OpenRouter Credits/Key-Limit oder Tages-Usage ([r] Refresh; 5m)."},
+	addSec(data.Tr("Kopfzeile & Visualisierung", "Header & Visualization"), [][2]string{
+		{data.Tr("Pipeline-Balken", "Pipeline bar"), data.Tr("Prestrip (Cyan) + Cloud/Lokal (Grün) + Rest (Grau).", "Prestrip (cyan) + cloud/local (green) + remaining (gray).")},
+		{"Quiet-Normal", data.Tr("✓ OK wenn gesund; Badges nur bei Spool, CD, Lock, Bal < $1.", "✓ OK when healthy; badges only on spool, CD, lock, bal < $1.")},
+		{"Sparklines", data.Tr("7d-Verlauf (▁..█) für Calls, Kosten, p90 & Ersparnis-%.", "7d trend (▁..█) for calls, cost, p90 & savings %.")},
+		{data.Tr("OR·<modell>", "OR·<model>"), data.Tr("Aktives OpenRouter-Fallback-Modell (Standard: DeepSeek V4.1 Flash).", "Active OpenRouter fallback model (default: DeepSeek V4.1 Flash).")},
+		{"Bal / OR", data.Tr("OpenRouter Credits/Key-Limit oder Tages-Usage ([r] Refresh; 5m).", "OpenRouter credits/key limit or daily usage ([r] refresh; 5m).")},
 	})
 
-	addSec("Views & Kennzahlen (Tabs 1–4)", [][2]string{
-		{"Tab 1 Übersicht", "Backend-Vergleich ([t] Gesamt/7d/Heute) & Sparklines."},
-		{"Tab 2 Aufrufe", "Filter/Suche inkl. cmd_slug, Sort [s/S], Inspector [i]."},
-		{"Tab 3 Audit (7d)", "Verlauf, Kostentreiber (Enter→Calls), Anomalien & Tee."},
-		{"Tab 4 Workspaces", "Repo-Filter [f] (alle/heute/≥5) & scrollbarer Health [h/l]."},
-		{"Netto ×5", "Netto-Ersparnis am Hauptmodell (Gespart×5×$3/1M − Filter-$)."},
+	addSec(data.Tr("Views & Kennzahlen (Tabs 1–4)", "Views & Metrics (Tabs 1–4)"), [][2]string{
+		{data.Tr("Tab 1 Übersicht", "Tab 1 Overview"), data.Tr("Backend-Vergleich ([t] Gesamt/7d/Heute) & Sparklines.", "Backend comparison ([t] All/7d/Today) & sparklines.")},
+		{data.Tr("Tab 2 Aufrufe", "Tab 2 Calls"), data.Tr("Filter/Suche inkl. cmd_slug, Sort [s/S], Inspector [i].", "Filter/search incl. cmd_slug, sort [s/S], inspector [i].")},
+		{"Tab 3 Audit (7d)", data.Tr("Verlauf, Kostentreiber (Enter→Calls), Anomalien & Tee.", "History, cost drivers (Enter→Calls), anomalies & tee.")},
+		{"Tab 4 Workspaces", data.Tr("Repo-Filter [f] (alle/heute/≥5) & scrollbarer Health [h/l].", "Repo filter [f] (all/today/≥5) & scrollable health [h/l].")},
+		{data.Tr("Netto ×5", "Net ×5"), data.Tr("Netto-Ersparnis am Hauptmodell (Gespart×5×$3/1M − Filter-$).", "Net savings on main model (Saved×5×$3/1M − filter $).")},
 	})
 
-	addSec("Lokal / Prestrip & Token-Felder", [][2]string{
-		{"cmd_slug", "Normalisierter Befehls-Slug bei run (z. B. run:go_test)."},
-		{"map / pass-strip", "Lokale Map bzw. nach Prestrip direkt durchgereicht (0-$)."},
-		{"cache-hit", "Identische Anfrage lokal aus SHA-256-Cache (0 API-Tokens)."},
-		{"pass-direct", "Kurz (≤120 Z. & ≤6 KB), 1:1 ausgegeben ([p] ein/aus)."},
-		{"Sp (SP)", "Aufruf liegt noch im Sandbox-Spool ([d] drainen)."},
+	addSec(data.Tr("Lokal / Prestrip & Token-Felder", "Local / Prestrip & Token Fields"), [][2]string{
+		{"cmd_slug", data.Tr("Normalisierter Befehls-Slug bei run (z. B. run:go_test).", "Normalized command slug for run (e.g. run:go_test).")},
+		{"map / pass-strip", data.Tr("Lokale Map bzw. nach Prestrip direkt durchgereicht (0-$).", "Local map or passed directly after prestrip (0-$).")},
+		{"cache-hit", data.Tr("Identische Anfrage lokal aus SHA-256-Cache (0 API-Tokens).", "Identical request served from local SHA-256 cache (0 API tokens).")},
+		{"pass-direct", data.Tr("Kurz (≤120 Z. & ≤6 KB), 1:1 ausgegeben ([p] ein/aus).", "Short (≤120 lines & ≤6 KB), passed 1:1 ([p] on/off).")},
+		{"Sp (SP)", data.Tr("Aufruf liegt noch im Sandbox-Spool ([d] drainen).", "Call still in sandbox spool ([d] drain).")},
 	})
 
-	addSec("Tastenkürzel", [][2]string{
-		{"1–4 · Tab", "Views wechseln (Shift+Tab rückwärts)."},
-		{"j/k · ↑/↓ · PgUp/Dn", "Scrollen (g/G = Anfang/Ende; auch im Detail-Modal)."},
-		{"Space / R", "Live-Refresh pausieren/fortsetzen · Alles sofort neu laden."},
-		{"t", "Zeitraum (Tab 1: Gesamt/7d/Heu) bzw. Audit (7d/14d/30d)."},
-		{"i", "Split-Pane Aufruf-Inspector in Tab 2 ein/aus (≥96 Sp.)."},
-		{"b/o/w · f · / · s/S", "Filter · Suche · Sort & Richtung (Esc = Reset)."},
-		{"h/l · ←/→", "Audit-Bereich (Tab 3) bzw. Workspaces/Health (Tab 4)."},
-		{"p / m", "pass-direct ein/aus · Maus an/aus (aus = Text markieren)."},
-		{"r / d / c / x", "Balance · Spool drainen · Cooldown · Repair-Lock Cache."},
-		{"? / q / Ctrl+C", "Hilfe öffnen/schließen · Beenden."},
+	addSec(data.Tr("Tastenkürzel", "Keybindings"), [][2]string{
+		{"1–4 · Tab", data.Tr("Views wechseln (Shift+Tab rückwärts).", "Switch views (Shift+Tab backwards).")},
+		{"j/k · ↑/↓ · PgUp/Dn", data.Tr("Scrollen (g/G = Anfang/Ende; auch im Detail-Modal).", "Scroll (g/G = top/bottom; also in detail modal).")},
+		{"Space / R", data.Tr("Live-Refresh pausieren/fortsetzen · Alles sofort neu laden.", "Pause/resume live refresh · Reload everything now.")},
+		{"t", data.Tr("Zeitraum (Tab 1: Gesamt/7d/Heu) bzw. Audit (7d/14d/30d).", "Range (Tab 1: All/7d/Tod) or Audit window (7d/14d/30d).")},
+		{"i", data.Tr("Split-Pane Aufruf-Inspector in Tab 2 ein/aus (≥96 Sp.).", "Toggle split-pane call inspector in Tab 2 (≥96 cols).")},
+		{"b/o/w · f · / · s/S", data.Tr("Filter · Suche · Sort & Richtung (Esc = Reset).", "Filter · Search · Sort & order (Esc = reset).")},
+		{"h/l · ←/→", data.Tr("Audit-Bereich (Tab 3) bzw. Workspaces/Health (Tab 4).", "Audit panel (Tab 3) or Workspaces/Health (Tab 4).")},
+		{"p / m", data.Tr("pass-direct ein/aus · Maus an/aus (aus = Text markieren).", "Toggle pass-direct · Toggle mouse (off = select text).")},
+		{"r / d / c / x", data.Tr("Balance · Spool drainen · Cooldown · Repair-Lock Cache.", "Balance · Drain spool · Cooldown · Repair-lock cache.")},
+		{"? / q / Ctrl+C", data.Tr("Hilfe öffnen/schließen · Beenden.", "Open/close help · Quit.")},
 	})
 
 	return lines
@@ -717,9 +717,9 @@ func (m Model) renderHelpModal(innerW, bodyCap int) string {
 	}
 	end := minInt(total, start+bodyCap)
 
-	titleLeft := m.styles.Title.Render("ctx-filter Hilfe — Darstellung & Tastenkürzel")
+	titleLeft := m.styles.Title.Render(data.Tr("ctx-filter Hilfe — Darstellung & Tastenkürzel", "ctx-filter Help — Display & Keybindings"))
 	if innerW < 52 {
-		titleLeft = m.styles.Title.Render("ctx-filter Hilfe")
+		titleLeft = m.styles.Title.Render(data.Tr("ctx-filter Hilfe", "ctx-filter Help"))
 	}
 	var titleLine string
 	if total > bodyCap {
@@ -735,16 +735,16 @@ func (m Model) renderHelpModal(innerW, bodyCap int) string {
 	var footer string
 	if total > bodyCap {
 		if innerW < 54 {
-			footer = m.hint("j/k PgUp/Dn", "Scroll") + "  " + m.hint("Esc/q/?", "Zu")
+			footer = m.hint("j/k PgUp/Dn", "Scroll") + "  " + m.hint("Esc/q/?", data.Tr("Zu", "Close"))
 		} else if m.mouseEnabled && innerW >= 60 {
-			footer = m.hint("j/k ↑/↓ PgUp/Dn", "Scrollen") + "  " + m.hint("Esc/Enter/q/?/Klick", "Schließen")
+			footer = m.hint("j/k ↑/↓ PgUp/Dn", data.Tr("Scrollen", "Scroll")) + "  " + m.hint(data.Tr("Esc/Enter/q/?/Klick", "Esc/Enter/q/?/Click"), data.Tr("Schließen", "Close"))
 		} else {
-			footer = m.hint("j/k ↑/↓ PgUp/Dn", "Scrollen") + "  " + m.hint("Esc/Enter/q/?", "Schließen")
+			footer = m.hint("j/k ↑/↓ PgUp/Dn", data.Tr("Scrollen", "Scroll")) + "  " + m.hint("Esc/Enter/q/?", data.Tr("Schließen", "Close"))
 		}
 	} else if m.mouseEnabled {
-		footer = m.hint("Esc/Enter/q/?/Klick", "Schließen")
+		footer = m.hint(data.Tr("Esc/Enter/q/?/Klick", "Esc/Enter/q/?/Click"), data.Tr("Schließen", "Close"))
 	} else {
-		footer = m.hint("Esc/Enter/q/?", "Schließen")
+		footer = m.hint("Esc/Enter/q/?", data.Tr("Schließen", "Close"))
 	}
 	footer = ansi.Truncate(footer, innerW, "…")
 
@@ -764,12 +764,12 @@ func callNet5xUSD(c data.CallEntry, frontierPricePerM float64) float64 {
 
 func (m Model) renderDetailModal(innerW int) string {
 	if m.detailEntry == nil {
-		return "Keine Details ausgewählt."
+		return data.Tr("Keine Details ausgewählt.", "No call selected.")
 	}
 	c := *m.detailEntry
-	spoolStr := "nein"
+	spoolStr := data.Tr("nein", "no")
 	if c.FromSpool {
-		spoolStr = m.styles.Warning.Render("ja (aus Spool)")
+		spoolStr = m.styles.Warning.Render(data.Tr("ja (aus Spool)", "yes (from spool)"))
 	}
 	slugStr := FormatCallSlug(c.Mode, c.CmdSlug)
 	maxSlugW := maxInt(10, innerW-25-runewidth.StringWidth(c.Tier))
@@ -782,10 +782,10 @@ func (m Model) renderDetailModal(innerW int) string {
 	net5x := callNet5xUSD(c, m.snap.FrontierPricePerM)
 
 	lines := []string{
-		m.styles.Title.Render("Aufruf-Details") + "  " + m.styleProvider(c.Provider, c.Provider, true) + m.styles.Muted.Render(" ("+c.Backend+")"),
+		m.styles.Title.Render(data.Tr("Aufruf-Details", "Call Details")) + "  " + m.styleProvider(c.Provider, c.Provider, true) + m.styles.Muted.Render(" ("+c.Backend+")"),
 		m.styles.Divider.Render(strings.Repeat("─", innerW)),
-		fmt.Sprintf("  Zeitstempel : %s", c.TS),
-		fmt.Sprintf("  Modus/Slug  : %s   Tier: %s", m.styles.Cyan.Render(slugStr), c.Tier),
+		fmt.Sprintf(data.Tr("  Zeitstempel : %s", "  Timestamp   : %s"), c.TS),
+		fmt.Sprintf(data.Tr("  Modus/Slug  : %s   Tier: %s", "  Mode/Slug   : %s   Tier: %s"), m.styles.Cyan.Render(slugStr), c.Tier),
 		fmt.Sprintf("  Workspace   : %s   Spool: %s", wsStr, spoolStr),
 		fmt.Sprintf("  CWD         : %s", Truncate(c.CWD, maxInt(14, innerW-16))),
 	}
@@ -794,14 +794,14 @@ func (m Model) renderDetailModal(innerW int) string {
 	}
 	lines = append(lines,
 		fmt.Sprintf("  Pipeline    : %s  %s", bar, m.styleSavingsPct(c.SavedPct, FormatPct(c.SavedPct), true)),
-		fmt.Sprintf("  Roh → Filter: %s → %s  (Pre: %s)", FormatCompactTokens(c.RawTokens), FormatCompactTokens(c.FilteredTokens), FormatCompactTokens(c.PrestripSavedTokens)),
-		fmt.Sprintf("  Gespart     : %s (%s)", m.styleSigned(c.SavedTokens, FormatSignedInt(c.SavedTokens), true), FormatPct(c.SavedPct)),
+		fmt.Sprintf(data.Tr("  Roh → Filter: %s → %s  (Pre: %s)", "  Raw → Filt. : %s → %s  (Pre: %s)"), FormatCompactTokens(c.RawTokens), FormatCompactTokens(c.FilteredTokens), FormatCompactTokens(c.PrestripSavedTokens)),
+		fmt.Sprintf(data.Tr("  Gespart     : %s (%s)", "  Saved       : %s (%s)"), m.styleSigned(c.SavedTokens, FormatSignedInt(c.SavedTokens), true), FormatPct(c.SavedPct)),
 		fmt.Sprintf("  API-Tokens  : P:%s O:%s R:%s C:%s",
 			FormatCompactTokens(c.PromptTokens),
 			FormatCompactTokens(c.CompletionTokens),
 			FormatCompactTokens(c.ReasoningTokens),
 			FormatCompactTokens(c.CacheHitTokens)),
-		fmt.Sprintf("  Dauer/Kosten: %s · %s · Net×5 %s",
+		fmt.Sprintf(data.Tr("  Dauer/Kosten: %s · %s · Net×5 %s", "  Dur./Cost   : %s · %s · Net×5 %s"),
 			m.styleLatency(c.ElapsedS, FormatDuration(c.ElapsedS)),
 			FormatUSD(c.CostUSD),
 			m.renderSignedUSDStyled(net5x)),
@@ -811,11 +811,11 @@ func (m Model) renderDetailModal(innerW int) string {
 	}
 	closeKey := "Esc/Enter/q"
 	if m.mouseEnabled {
-		closeKey = "Esc/Enter/q/Klick"
+		closeKey = data.Tr("Esc/Enter/q/Klick", "Esc/Enter/q/Click")
 	}
-	footer := m.hint(closeKey, "Schließen")
+	footer := m.hint(closeKey, data.Tr("Schließen", "Close"))
 	if m.detailNavigable {
-		footer = m.hint("j/k", "Vorher/Nächst") + "   " + footer
+		footer = m.hint("j/k", data.Tr("Vorher/Nächst", "Prev/Next")) + "   " + footer
 	}
 	lines = append(lines, footer)
 	for i := range lines {

@@ -7,7 +7,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/mattn/go-runewidth"
 
-	"github.com/0Bu/ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/v3/internal/data"
 )
 
 func (m Model) overviewTotalsSection() data.TotalsSection {
@@ -96,21 +96,21 @@ func (m Model) renderOverviewCompPanel(outerW, innerW, outerH int) string {
 		{backend: "openai", model: oaModel, agg: sec.OpenAI, tod: tod.OpenAI, prov: "openai"},
 		{backend: "openrouter", model: orModel, agg: sec.OpenRouter, tod: tod.OpenRouter, prov: "openrouter"},
 		{backend: "local", model: "prestrip/map", agg: sec.Local, tod: tod.Local, prov: "local"},
-		{backend: "GESAMT", model: "", agg: sec.All, tod: tod.All, prov: "all", bold: true},
+		{backend: data.Tr("GESAMT", "TOTAL"), model: "", agg: sec.All, tod: tod.All, prov: "all", bold: true},
 	}
 
 	needBackend := runewidth.StringWidth("BACKEND")
-	needModel := runewidth.StringWidth("MODELL")
+	needModel := runewidth.StringWidth(data.Tr("MODELL", "MODEL"))
 	needCalls := runewidth.StringWidth("CALLS")
 	if wide && m.overviewScope == ScopeAll {
-		needCalls = runewidth.StringWidth("CALLS (HEU)")
+		needCalls = runewidth.StringWidth(data.Tr("CALLS (HEU)", "CALLS (TOD)"))
 	}
-	needRF := runewidth.StringWidth("ROH → FILTER")
-	needSav := runewidth.StringWidth("GESPART")
+	needRF := runewidth.StringWidth(data.Tr("ROH → FILTER", "RAW → FILT."))
+	needSav := runewidth.StringWidth(data.Tr("GESPART", "SAVED"))
 	needPct := 6 // "100.0%"
-	needDur := runewidth.StringWidth("Ø ZEIT")
-	needCost := runewidth.StringWidth("KOSTEN")
-	needNet := runewidth.StringWidth("NETTO ×5")
+	needDur := runewidth.StringWidth(data.Tr("Ø ZEIT", "AVG DUR"))
+	needCost := runewidth.StringWidth(data.Tr("KOSTEN", "COST"))
+	needNet := runewidth.StringWidth(data.Tr("NETTO ×5", "NET ×5"))
 
 	for i := range rawRows {
 		r := &rawRows[i]
@@ -157,18 +157,18 @@ func (m Model) renderOverviewCompPanel(outerW, innerW, outerH int) string {
 
 		callsHdr := "CALLS"
 		if m.overviewScope == ScopeAll {
-			callsHdr = "CALLS (HEU)"
+			callsHdr = data.Tr("CALLS (HEU)", "CALLS (TOD)")
 		}
 		hdr = fmt.Sprintf("  %s %s %s %s %s %s %s %s %s",
 			PadRight("BACKEND", backendW),
-			PadRight("MODELL", modelW),
+			PadRight(data.Tr("MODELL", "MODEL"), modelW),
 			PadLeft(callsHdr, callsW),
-			PadLeft("ROH → FILTER", rfW),
-			PadLeft("GESPART", savW),
+			PadLeft(data.Tr("ROH → FILTER", "RAW → FILT."), rfW),
+			PadLeft(data.Tr("GESPART", "SAVED"), savW),
 			PadLeft("%", pctW),
-			PadLeft("Ø ZEIT", durW),
-			PadLeft("KOSTEN", costW),
-			PadLeft("NETTO ×5", netW),
+			PadLeft(data.Tr("Ø ZEIT", "AVG DUR"), durW),
+			PadLeft(data.Tr("KOSTEN", "COST"), costW),
+			PadLeft(data.Tr("NETTO ×5", "NET ×5"), netW),
 		)
 	case ultraNarrow:
 		backendW, callsW, savW, pctW, costW, netW = 10, 7, 8, 6, 7, 10
@@ -183,10 +183,10 @@ func (m Model) renderOverviewCompPanel(outerW, innerW, outerH int) string {
 		hdr = fmt.Sprintf("  %s %s %s %s %s %s",
 			PadRight("BACKEND", backendW),
 			PadLeft("CALLS", callsW),
-			PadLeft("GESPART", savW),
+			PadLeft(data.Tr("GESPART", "SAVED"), savW),
 			PadLeft("%", pctW),
-			PadLeft("KOSTEN", costW),
-			PadLeft("NETTO×5", netW),
+			PadLeft(data.Tr("KOSTEN", "COST"), costW),
+			PadLeft(data.Tr("NETTO×5", "NET×5"), netW),
 		)
 	default:
 		backendW, modelW, callsW, savW, pctW, costW, netW = 10, 9, 8, 8, 6, 7, 10
@@ -204,16 +204,16 @@ func (m Model) renderOverviewCompPanel(outerW, innerW, outerH int) string {
 		distributeExtra(extra, &backendW, &modelW, &callsW, &savW, &pctW, &costW, &netW)
 		callsHdr := "CALLS"
 		if m.overviewScope == ScopeAll && callsW >= 11 {
-			callsHdr = "CALLS (HEU)"
+			callsHdr = data.Tr("CALLS (HEU)", "CALLS (TOD)")
 		}
 		hdr = fmt.Sprintf("  %s %s %s %s %s %s %s",
 			PadRight("BACKEND", backendW),
-			PadRight("MODELL", modelW),
+			PadRight(data.Tr("MODELL", "MODEL"), modelW),
 			PadLeft(callsHdr, callsW),
-			PadLeft("GESPART", savW),
+			PadLeft(data.Tr("GESPART", "SAVED"), savW),
 			PadLeft("%", pctW),
-			PadLeft("KOSTEN", costW),
-			PadLeft("NETTO ×5", netW),
+			PadLeft(data.Tr("KOSTEN", "COST"), costW),
+			PadLeft(data.Tr("NETTO ×5", "NET ×5"), netW),
 		)
 	}
 
@@ -268,8 +268,8 @@ func (m Model) renderOverviewCompPanel(outerW, innerW, outerH int) string {
 		}
 	}
 
-	titleL := m.styles.Accent.Render("Backend-Vergleich (" + m.overviewScope.Label() + ")")
-	titleR := m.styles.Muted.Render("[t] Gesamt / 7d / Heute")
+	titleL := m.styles.Accent.Render(data.Tr("Backend-Vergleich (", "Backend Comparison (") + m.overviewScope.Label() + ")")
+	titleR := m.styles.Muted.Render(data.Tr("[t] Gesamt / 7d / Heute", "[t] All / 7d / Today"))
 	return RenderTitledBox(titleL, titleR, lines, outerW, outerH, false, m.styles)
 }
 
@@ -302,12 +302,12 @@ func (m Model) renderOverviewMidSection(w, midH int) string {
 		anomBadge = fmt.Sprintf(">60k:%d · >20s:%d · <20%%:%d · Dupl:%d · Tee:%d",
 			len(a.LargePayloads), len(a.SlowCalls), len(a.LowSavings), a.DuplicateSuspects, len(m.audit.TeeFiles))
 	} else {
-		anomBadge = "lädt…"
+		anomBadge = data.Tr("lädt…", "loading…")
 	}
 
 	if midH == 1 {
 		spark := RenderSparkline(callsS, 7, m.styles.Sparkline)
-		txt := fmt.Sprintf(" %dd: %s Ø%.0f/d · %s | Lokal map:%d strip:%d cache:%d pd:%d | Prestrip +%s | Anom: %s",
+		txt := fmt.Sprintf(data.Tr(" %dd: %s Ø%.0f/d · %s | Lokal map:%d strip:%d cache:%d pd:%d | Prestrip +%s | Anom: %s", " %dd: %s Ø%.0f/d · %s | Local map:%d strip:%d cache:%d pd:%d | Prestrip +%s | Anom: %s"),
 			m.auditDays, spark, callsAvg, FormatUSDAdaptive(cost7d),
 			lb.Map, lb.PassStrip, lb.CacheHit, lb.PassDirect,
 			FormatCompactTokens(lb.PrestripTotalTokens),
@@ -325,20 +325,20 @@ func (m Model) renderOverviewMidSection(w, midH int) string {
 				sparkCalls, callsAvg, FormatUSDAdaptive(cost7d),
 				lb.Map, lb.PassStrip, lb.CacheHit, lb.PassDirect, anomBadge)
 			return RenderTitledBox(
-				m.styles.Accent.Render(fmt.Sprintf("%dd-Trend & Lokal", m.auditDays)),
-				m.styles.Muted.Render("[2] Aufrufe [3] Audit"),
+				m.styles.Accent.Render(fmt.Sprintf(data.Tr("%dd-Trend & Lokal", "%dd Trend & Local"), m.auditDays)),
+				m.styles.Muted.Render(data.Tr("[2] Aufrufe [3] Audit", "[2] Calls [3] Audit")),
 				[]string{PadOrTruncateANSI(l1, innerW)},
 				w, midH, false, m.styles,
 			)
 		}
-		l1 := fmt.Sprintf("Calls/d %s Ø%.0f/d · Kosten %s %s · p90 %.1fs · Ersp 24h %.1f%%",
+		l1 := fmt.Sprintf(data.Tr("Calls/d %s Ø%.0f/d · Kosten %s %s · p90 %.1fs · Ersp 24h %.1f%%", "Calls/d %s Ø%.0f/d · Cost %s %s · p90 %.1fs · Sav 24h %.1f%%"),
 			sparkCalls, callsAvg, sparkCost, FormatUSDAdaptive(cost7d), p90_7d, pct24h)
-		l2 := fmt.Sprintf("Lokal map:%d strip:%d cache:%d pd:%d · Prestrip +%s (Heu +%s) · Anom %s",
+		l2 := fmt.Sprintf(data.Tr("Lokal map:%d strip:%d cache:%d pd:%d · Prestrip +%s (Heu +%s) · Anom %s", "Local map:%d strip:%d cache:%d pd:%d · Prestrip +%s (Tod +%s) · Anom %s"),
 			lb.Map, lb.PassStrip, lb.CacheHit, lb.PassDirect,
 			FormatCompactTokens(lb.PrestripTotalTokens), FormatCompactTokens(lb.PrestripTodayTokens),
 			anomBadge)
 		return RenderTitledBox(
-			m.styles.Accent.Render(fmt.Sprintf("%dd-Trend & Lokal/Anomalien", m.auditDays)),
+			m.styles.Accent.Render(fmt.Sprintf(data.Tr("%dd-Trend & Lokal/Anomalien", "%dd Trend & Local/Anomalies"), m.auditDays)),
 			m.styles.Muted.Render("[3] Audit"),
 			[]string{PadOrTruncateANSI(l1, innerW), PadOrTruncateANSI(l2, innerW)},
 			w, midH, false, m.styles,
@@ -360,11 +360,11 @@ func (m Model) renderOverviewMidSection(w, midH int) string {
 	}
 	sparkW := maxInt(7, minInt(dataN, maxSparkW))
 	leftLines := []string{
-		fmt.Sprintf("Calls/d  %s  %s heute · Ø %.0f/d",
+		fmt.Sprintf(data.Tr("Calls/d  %s  %s heute · Ø %.0f/d", "Calls/d  %s  %s today · Ø %.0f/d"),
 			RenderSparkline(callsS, sparkW, m.styles.Sparkline),
 			m.styles.Bold.Render(FormatInt(int64(m.snap.Today.All.Calls))),
 			callsAvg),
-		fmt.Sprintf("Kosten   %s  %s heute · %s / %dd",
+		fmt.Sprintf(data.Tr("Kosten   %s  %s heute · %s / %dd", "Cost     %s  %s today · %s / %dd"),
 			RenderSparkline(costsS, sparkW, m.styles.Success),
 			FormatUSDAdaptive(m.snap.Today.All.CostSum),
 			FormatUSDAdaptive(cost7d),
@@ -372,7 +372,7 @@ func (m Model) renderOverviewMidSection(w, midH int) string {
 		fmt.Sprintf("p90 Lat  %s  %.1fs / %dd Cloud-p90",
 			RenderSparkline(p90S, sparkW, m.styles.Warning),
 			p90_7d, m.auditDays),
-		fmt.Sprintf("Ersparn  %s  %.1f%% heute · %.1f%% / 24h",
+		fmt.Sprintf(data.Tr("Ersparn  %s  %.1f%% heute · %.1f%% / 24h", "Savings  %s  %.1f%% today · %.1f%% / 24h"),
 			RenderSparkline(pctS, sparkW, m.styles.Success),
 			m.snap.Today.All.PctDirect, pct24h),
 	}
@@ -380,7 +380,7 @@ func (m Model) renderOverviewMidSection(w, midH int) string {
 		leftLines[i] = PadOrTruncateANSI(leftLines[i], leftInner)
 	}
 	leftPanel := RenderTitledBox(
-		m.styles.Accent.Render(fmt.Sprintf("%d-Tage-Trend (Sparklines)", m.auditDays)),
+		m.styles.Accent.Render(fmt.Sprintf(data.Tr("%d-Tage-Trend (Sparklines)", "%d-Day Trend (Sparklines)"), m.auditDays)),
 		m.styles.Muted.Render("[3] Audit"),
 		leftLines, leftW, midH, false, m.styles,
 	)
@@ -397,7 +397,7 @@ func (m Model) renderOverviewMidSection(w, midH int) string {
 		modeStr = strings.Join(modeParts, " · ")
 	}
 	tightRight := rightInner < 56
-	anomLine := m.styles.Muted.Render("Anom 24h  lädt…")
+	anomLine := m.styles.Muted.Render(data.Tr("Anom 24h  lädt…", "Anom 24h  loading…"))
 	if m.hasAudit {
 		a := m.audit.Anomalies24h
 		if len(a.LargePayloads) > 0 || len(a.SlowCalls) > 0 || len(a.LowSavings) > 0 || a.DuplicateSuspects > 0 {
@@ -415,20 +415,20 @@ func (m Model) renderOverviewMidSection(w, midH int) string {
 				)
 			}
 		} else {
-			anomLine = fmt.Sprintf("%s keine Ausreißer · Tee:%d",
+			anomLine = fmt.Sprintf(data.Tr("%s keine Ausreißer · Tee:%d", "%s no outliers · Tee:%d"),
 				m.styles.Success.Render("Anom 24h ✓"), len(m.audit.TeeFiles))
 		}
 	}
 
-	lokalLine := fmt.Sprintf("Lokal     map:%d · strip:%d · cache:%d · direct:%d",
+	lokalLine := fmt.Sprintf(data.Tr("Lokal     map:%d · strip:%d · cache:%d · direct:%d", "Local     map:%d · strip:%d · cache:%d · direct:%d"),
 		lb.Map, lb.PassStrip, lb.CacheHit, lb.PassDirect)
-	prestripLine := fmt.Sprintf("Prestrip  %s gesamt · %s heute (vor API)",
+	prestripLine := fmt.Sprintf(data.Tr("Prestrip  %s gesamt · %s heute (vor API)", "Prestrip  %s total · %s today (pre-API)"),
 		m.styles.Cyan.Render("+"+FormatCompactTokens(lb.PrestripTotalTokens)),
 		"+"+FormatCompactTokens(lb.PrestripTodayTokens))
 	if tightRight {
-		lokalLine = fmt.Sprintf("Lokal     map:%d · strip:%d · cache:%d · pd:%d",
+		lokalLine = fmt.Sprintf(data.Tr("Lokal     map:%d · strip:%d · cache:%d · pd:%d", "Local     map:%d · strip:%d · cache:%d · pd:%d"),
 			lb.Map, lb.PassStrip, lb.CacheHit, lb.PassDirect)
-		prestripLine = fmt.Sprintf("Prestrip  %s ges. · %s heute",
+		prestripLine = fmt.Sprintf(data.Tr("Prestrip  %s ges. · %s heute", "Prestrip  %s tot. · %s today"),
 			m.styles.Cyan.Render("+"+FormatCompactTokens(lb.PrestripTotalTokens)),
 			"+"+FormatCompactTokens(lb.PrestripTodayTokens))
 	}
@@ -437,13 +437,13 @@ func (m Model) renderOverviewMidSection(w, midH int) string {
 		lokalLine,
 		prestripLine,
 		anomLine,
-		fmt.Sprintf("Top-Modi  %s", m.styles.Muted.Render(modeStr)),
+		fmt.Sprintf(data.Tr("Top-Modi  %s", "Top Modes %s"), m.styles.Muted.Render(modeStr)),
 	}
 	for i := range rightLines {
 		rightLines[i] = PadOrTruncateANSI(rightLines[i], rightInner)
 	}
 	rightPanel := RenderTitledBox(
-		m.styles.Accent.Render("Lokal, Cache & 24h-Anomalien"),
+		m.styles.Accent.Render(data.Tr("Lokal, Cache & 24h-Anomalien", "Local, Cache & 24h Anomalies")),
 		"",
 		rightLines, rightW, midH, false, m.styles,
 	)
@@ -460,21 +460,21 @@ func (m Model) renderOverviewPreviewPanel(outerW, innerW, outerH, page int) stri
 	lines = append(lines, m.renderCallsTableHeader(cols.contentMax, cols, false))
 
 	if len(calls) == 0 {
-		lines = append(lines, m.styles.Muted.Render("  (keine gefilterten Aufrufe — [p] für pass-direct)"))
+		lines = append(lines, m.styles.Muted.Render(data.Tr("  (keine gefilterten Aufrufe — [p] für pass-direct)", "  (no filtered calls — [p] for pass-direct)")))
 	} else {
 		for i := 0; i < limit; i++ {
 			lines = append(lines, m.renderCallTableRow(calls[i], cols.contentMax, cols, i == m.overviewCursor))
 		}
 	}
 
-	titleL := m.styles.Accent.Render("Neueste Aufrufe (Enter = Details · [2] alle)")
+	titleL := m.styles.Accent.Render(data.Tr("Neueste Aufrufe (Enter = Details · [2] alle)", "Latest Calls (Enter = Details · [2] all)"))
 	posTxt := "0 / 0"
 	if limit > 0 {
 		posTxt = fmt.Sprintf("1–%d / %d", limit, len(calls))
 	}
 	titleR := m.styles.Muted.Render(posTxt)
 	if !m.showPassDirect && m.snap.RecentHiddenPassDirect > 0 {
-		titleR = m.styles.Muted.Render(fmt.Sprintf("%d/%d (+%d PD aus)", limit, len(calls), m.snap.RecentHiddenPassDirect))
+		titleR = m.styles.Muted.Render(fmt.Sprintf(data.Tr("%d/%d (+%d PD aus)", "%d/%d (+%d PD off)"), limit, len(calls), m.snap.RecentHiddenPassDirect))
 	}
 	return RenderTitledBox(titleL, titleR, lines, outerW, outerH, false, m.styles)
 }

@@ -6,6 +6,8 @@ import (
 
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
+
+	"github.com/0Bu/ctx-filter/v3/internal/data"
 )
 
 type auditBarInfo struct {
@@ -17,9 +19,19 @@ type auditBarInfo struct {
 }
 
 func (m Model) auditBarLayout() auditBarInfo {
-	secNames := [4]string{"Verlauf", "Kostentreiber", "Anomalien", "Tee & Agent"}
+	secNames := [4]string{
+		data.Tr("Verlauf", "History"),
+		data.Tr("Kostentreiber", "Cost Drivers"),
+		data.Tr("Anomalien", "Anomalies"),
+		"Tee & Agent",
+	}
 	if m.width < 96 {
-		secNames = [4]string{"Verl", "Kost", "Anom", "Tee"}
+		secNames = [4]string{
+			data.Tr("Verl", "Hist"),
+			data.Tr("Kost", "Cost"),
+			"Anom",
+			"Tee",
+		}
 	}
 	var info auditBarInfo
 	winChip := m.styles.Cyan.Render(fmt.Sprintf("[t] %dd", m.auditDays))
@@ -46,9 +58,9 @@ func (m Model) auditBarLayout() auditBarInfo {
 
 	if !m.hasAudit {
 		if m.auditErr != "" {
-			info.right = m.styles.Error.Render("Fehler: "+Truncate(m.auditErr, maxInt(8, minInt(28, availRight-9)))) + " "
+			info.right = m.styles.Error.Render(data.Tr("Fehler: ", "Error: ")+Truncate(m.auditErr, maxInt(8, minInt(28, availRight-9)))) + " "
 		} else {
-			info.right = m.styles.Muted.Render("lädt…") + " "
+			info.right = m.styles.Muted.Render(data.Tr("lädt…", "loading…")) + " "
 		}
 	} else {
 		l24 := m.audit.Last24h
@@ -119,27 +131,27 @@ func (m Model) renderAuditDailyPanel(outerW, outerH, page int, active bool) stri
 
 	var lines []string
 	hdr := fmt.Sprintf("  %s %s %s %s %s %s",
-		PadRight("DATUM", dateW),
+		PadRight(data.Tr("DATUM", "DATE"), dateW),
 		PadLeft("CALLS", callsW),
 		PadLeft("CLD/CA", cldW),
-		PadLeft("ERSP", pctW),
+		PadLeft(data.Tr("ERSP", "SAV%"), pctW),
 		PadLeft("P90", p90W),
-		PadLeft("KOSTEN", costW),
+		PadLeft(data.Tr("KOSTEN", "COST"), costW),
 	)
 	lines = append(lines, m.styles.TableHeaderRow.Render(PadOrTruncateANSI(hdr, avail))+" ")
 
 	daily := m.audit.Daily
 	if !m.hasAudit {
 		if m.auditErr != "" {
-			lines = append(lines, m.styles.Error.Render("  Fehler: "+Truncate(m.auditErr, maxInt(12, avail-10))))
+			lines = append(lines, m.styles.Error.Render(data.Tr("  Fehler: ", "  Error: ")+Truncate(m.auditErr, maxInt(12, avail-10))))
 		} else {
-			lines = append(lines, m.styles.Muted.Render("  Audit-Daten werden geladen…"))
+			lines = append(lines, m.styles.Muted.Render(data.Tr("  Audit-Daten werden geladen…", "  Loading audit data…")))
 		}
-		return RenderTitledBox(m.styles.Accent.Render(fmt.Sprintf("Tagesverlauf (%dd)", m.auditDays)), "", lines, outerW, outerH, active, m.styles)
+		return RenderTitledBox(m.styles.Accent.Render(fmt.Sprintf(data.Tr("Tagesverlauf (%dd)", "Daily History (%dd)"), m.auditDays)), "", lines, outerW, outerH, active, m.styles)
 	}
 	if len(daily) == 0 {
-		lines = append(lines, m.styles.Muted.Render("  (keine Tagesdaten im Fenster)"))
-		return RenderTitledBox(m.styles.Accent.Render(fmt.Sprintf("Tagesverlauf (%dd)", m.auditDays)), "", lines, outerW, outerH, active, m.styles)
+		lines = append(lines, m.styles.Muted.Render(data.Tr("  (keine Tagesdaten im Fenster)", "  (no daily data in window)")))
+		return RenderTitledBox(m.styles.Accent.Render(fmt.Sprintf(data.Tr("Tagesverlauf (%dd)", "Daily History (%dd)"), m.auditDays)), "", lines, outerW, outerH, active, m.styles)
 	}
 
 	// Show newest dates first for scannability, or chronological? Chronological keeps sparkline direction,
@@ -176,7 +188,7 @@ func (m Model) renderAuditDailyPanel(outerW, outerH, page int, active bool) stri
 
 	spark := RenderSparkline(sparkVals, minInt(12, maxInt(4, len(sparkVals))), m.styles.Sparkline)
 	return RenderTitledBox(
-		m.styles.Accent.Render(fmt.Sprintf("Tagesverlauf (%dd)", m.auditDays)),
+		m.styles.Accent.Render(fmt.Sprintf(data.Tr("Tagesverlauf (%dd)", "Daily History (%dd)"), m.auditDays)),
 		spark,
 		lines, outerW, outerH, active, m.styles,
 	)
@@ -211,33 +223,33 @@ func (m Model) renderAuditDriversPanel(outerW, outerH, page int, active bool) st
 	var hdr string
 	if showBar {
 		hdr = fmt.Sprintf("  %s %s %s %s %s",
-			PadRight("SLUG / MODUS", keyW),
+			PadRight(data.Tr("SLUG / MODUS", "SLUG / MODE"), keyW),
 			PadLeft("CALLS", 6),
 			PadLeft("P90", 6),
-			PadRight("ANTEIL", barW),
-			PadLeft("KOSTEN", costW),
+			PadRight(data.Tr("ANTEIL", "SHARE"), barW),
+			PadLeft(data.Tr("KOSTEN", "COST"), costW),
 		)
 	} else {
 		hdr = fmt.Sprintf("  %s %s %s %s",
-			PadRight("SLUG / MODUS", keyW),
+			PadRight(data.Tr("SLUG / MODUS", "SLUG / MODE"), keyW),
 			PadLeft("CALLS", 6),
 			PadLeft("P90", 6),
-			PadLeft("KOSTEN", costW),
+			PadLeft(data.Tr("KOSTEN", "COST"), costW),
 		)
 	}
 	lines := []string{m.styles.TableHeaderRow.Render(PadOrTruncateANSI(hdr, avail)) + " "}
 
 	if !m.hasAudit {
 		if m.auditErr != "" {
-			lines = append(lines, m.styles.Error.Render("  Fehler: "+Truncate(m.auditErr, maxInt(12, avail-10))))
+			lines = append(lines, m.styles.Error.Render(data.Tr("  Fehler: ", "  Error: ")+Truncate(m.auditErr, maxInt(12, avail-10))))
 		} else {
-			lines = append(lines, m.styles.Muted.Render("  Audit-Daten werden geladen…"))
+			lines = append(lines, m.styles.Muted.Render(data.Tr("  Audit-Daten werden geladen…", "  Loading audit data…")))
 		}
-		return RenderTitledBox(m.styles.Accent.Render("Top-Kostentreiber"), "", lines, outerW, outerH, active, m.styles)
+		return RenderTitledBox(m.styles.Accent.Render(data.Tr("Top-Kostentreiber", "Top Cost Drivers")), "", lines, outerW, outerH, active, m.styles)
 	}
 	if len(drivers) == 0 {
-		lines = append(lines, m.styles.Muted.Render("  (keine Kostentreiber im Fenster)"))
-		return RenderTitledBox(m.styles.Accent.Render("Top-Kostentreiber"), "", lines, outerW, outerH, active, m.styles)
+		lines = append(lines, m.styles.Muted.Render(data.Tr("  (keine Kostentreiber im Fenster)", "  (no cost drivers in window)")))
+		return RenderTitledBox(m.styles.Accent.Render(data.Tr("Top-Kostentreiber", "Top Cost Drivers")), "", lines, outerW, outerH, active, m.styles)
 	}
 
 	cursor, scroll := clampCursorAndScroll(m.auditCursor[1], m.auditScroll[1], len(drivers), page)
@@ -266,8 +278,8 @@ func (m Model) renderAuditDriversPanel(outerW, outerH, page int, active bool) st
 	}
 
 	return RenderTitledBox(
-		m.styles.Accent.Render("Top-Kostentreiber"),
-		m.styles.Muted.Render("[Enter] → Aufrufe"),
+		m.styles.Accent.Render(data.Tr("Top-Kostentreiber", "Top Cost Drivers")),
+		m.styles.Muted.Render(data.Tr("[Enter] → Aufrufe", "[Enter] → Calls")),
 		lines, outerW, outerH, active, m.styles,
 	)
 }
@@ -305,29 +317,29 @@ func (m Model) renderAuditAnomaliesPanel(outerW, outerH, page int, active bool) 
 	slugW := maxInt(10, avail-32)
 
 	hdr := fmt.Sprintf("  %s %s %s %s %s",
-		PadRight("TYP", 5),
-		PadRight("MODUS / SLUG", slugW),
+		PadRight(data.Tr("TYP", "TYPE"), 5),
+		PadRight(data.Tr("MODUS / SLUG", "MODE / SLUG"), slugW),
 		PadLeft("POST-PRE", 9),
-		PadLeft("DAUER", 6),
-		PadLeft("ERSP", 6),
+		PadLeft(data.Tr("DAUER", "DUR."), 6),
+		PadLeft(data.Tr("ERSP", "SAV%"), 6),
 	)
 	lines := []string{m.styles.TableHeaderRow.Render(PadOrTruncateANSI(hdr, avail)) + " "}
 
 	if !m.hasAudit {
 		if m.auditErr != "" {
-			lines = append(lines, m.styles.Error.Render("  Fehler: "+Truncate(m.auditErr, maxInt(12, avail-10))))
+			lines = append(lines, m.styles.Error.Render(data.Tr("  Fehler: ", "  Error: ")+Truncate(m.auditErr, maxInt(12, avail-10))))
 		} else {
-			lines = append(lines, m.styles.Muted.Render("  Audit-Daten werden geladen…"))
+			lines = append(lines, m.styles.Muted.Render(data.Tr("  Audit-Daten werden geladen…", "  Loading audit data…")))
 		}
-		return RenderTitledBox(m.styles.Accent.Render("24h-Anomalien"), "", lines, outerW, outerH, active, m.styles)
+		return RenderTitledBox(m.styles.Accent.Render(data.Tr("24h-Anomalien", "24h Anomalies")), "", lines, outerW, outerH, active, m.styles)
 	}
 
 	items := m.auditAnomalyItems()
 	a := m.audit.Anomalies24h
 	titleR := fmt.Sprintf("Dupl:%d", a.DuplicateSuspects)
 	if len(items) == 0 {
-		lines = append(lines, m.styles.Success.Render("  ✓ Keine 24h-Anomalien (>60k, >20s, <20%) erkannt."))
-		return RenderTitledBox(m.styles.Accent.Render("24h-Anomalien"), m.styles.Muted.Render(titleR), lines, outerW, outerH, active, m.styles)
+		lines = append(lines, m.styles.Success.Render(data.Tr("  ✓ Keine 24h-Anomalien (>60k, >20s, <20%) erkannt.", "  ✓ No 24h anomalies (>60k, >20s, <20%) detected.")))
+		return RenderTitledBox(m.styles.Accent.Render(data.Tr("24h-Anomalien", "24h Anomalies")), m.styles.Muted.Render(titleR), lines, outerW, outerH, active, m.styles)
 	}
 
 	cursor, scroll := clampCursorAndScroll(m.auditCursor[2], m.auditScroll[2], len(items), page)
@@ -357,7 +369,7 @@ func (m Model) renderAuditAnomaliesPanel(outerW, outerH, page int, active bool) 
 	}
 
 	return RenderTitledBox(
-		m.styles.Accent.Render(fmt.Sprintf("24h-Anomalien (%d)", len(items))),
+		m.styles.Accent.Render(fmt.Sprintf(data.Tr("24h-Anomalien (%d)", "24h Anomalies (%d)"), len(items))),
 		m.styles.Muted.Render(titleR+" · [Enter]"),
 		lines, outerW, outerH, active, m.styles,
 	)
@@ -365,13 +377,13 @@ func (m Model) renderAuditAnomaliesPanel(outerW, outerH, page int, active bool) 
 
 func (m Model) auditPanel3Lines(avail int) []string {
 	if !m.hasAudit {
-		return []string{m.styles.Muted.Render("Audit-Daten werden geladen…")}
+		return []string{m.styles.Muted.Render(data.Tr("Audit-Daten werden geladen…", "Loading audit data…"))}
 	}
 	var out []string
 	au := m.audit.AgentUsage
-	out = append(out, m.styles.Bold.Render("Agenten-Compliance (24h)"))
+	out = append(out, m.styles.Bold.Render(data.Tr("Agenten-Compliance (24h)", "Agent Compliance (24h)")))
 	if !au.Readable {
-		reason := "Transkripte nicht lesbar"
+		reason := data.Tr("Transkripte nicht lesbar", "Transcripts unreadable")
 		if au.UnreadablePath != "" {
 			reason += " (" + Truncate(au.UnreadablePath, maxInt(12, avail-30)) + ")"
 		}
@@ -395,9 +407,9 @@ func (m Model) auditPanel3Lines(avail int) []string {
 	}
 
 	out = append(out, "")
-	out = append(out, m.styles.Bold.Render(fmt.Sprintf("Tee-Roh-Logs (%d)", len(m.audit.TeeFiles))))
+	out = append(out, m.styles.Bold.Render(fmt.Sprintf(data.Tr("Tee-Roh-Logs (%d)", "Tee Raw Logs (%d)"), len(m.audit.TeeFiles))))
 	if len(m.audit.TeeFiles) == 0 {
-		out = append(out, m.styles.Muted.Render("  Keine Tee-Archive vorhanden."))
+		out = append(out, m.styles.Muted.Render(data.Tr("  Keine Tee-Archive vorhanden.", "  No tee archives found.")))
 	} else {
 		for _, tf := range m.audit.TeeFiles {
 			modDisp := tf.ModTime
@@ -443,8 +455,8 @@ func (m Model) renderAuditCompliancePanel(outerW, outerH, page int, active bool)
 	}
 
 	return RenderTitledBox(
-		m.styles.Accent.Render("Tee-Logs & Agent-Compliance"),
-		m.styles.Muted.Render(fmt.Sprintf("%d Zeilen", len(allLines))),
+		m.styles.Accent.Render(data.Tr("Tee-Logs & Agent-Compliance", "Tee Logs & Agent Compliance")),
+		m.styles.Muted.Render(fmt.Sprintf(data.Tr("%d Zeilen", "%d lines"), len(allLines))),
 		lines, outerW, outerH, active, m.styles,
 	)
 }

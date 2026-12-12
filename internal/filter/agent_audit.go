@@ -12,7 +12,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/0Bu/ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/v3/internal/data"
 )
 
 // AgentUsagePattern counts occurrences of a sanitized pattern category.
@@ -23,7 +23,7 @@ type AgentUsageAudit = data.AgentUsageAudit
 
 var (
 	reShowingLines    = regexp.MustCompile(`Showing lines (\d+)-(\d+) of (\d+)`)
-	reRohLogHint      = regexp.MustCompile(`\[Roh-Log:\s*([^\]\r\n]+)\]`)
+	reRohLogHint      = regexp.MustCompile(`\[(?:Roh|Raw)-Log:\s*([^\]\r\n]+)\]`)
 	reEnvAssign       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
 	reHeredocDelim    = regexp.MustCompile(`<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?`)
 	reSanitizerScript = regexp.MustCompile(`^run-sanitizer(?:-fuzz)?-tests\.sh$`)
@@ -731,10 +731,16 @@ func classifyReadFileCategory(path string) (excluded bool, category string, isLo
 func buildCoachingSignals(a AgentUsageAudit) []string {
 	var sigs []string
 	if a.LegacyNameCalls > 0 {
-		sigs = append(sigs, fmt.Sprintf("%d Alt-Namen-Aufruf(e) (z. B. ai-filter/agy-filter/openai-filter) in 24h — überall nur noch ctx verwenden.", a.LegacyNameCalls))
+		sigs = append(sigs, data.Trf(
+			"%d Alt-Namen-Aufruf(e) (z. B. ai-filter/agy-filter/openai-filter) in 24h — überall nur noch ctx verwenden.",
+			"%d legacy binary call(s) (e.g. ai-filter/agy-filter/openai-filter) in 24h — use only ctx everywhere.",
+			a.LegacyNameCalls))
 	}
 	if a.HookGuardViolations > 0 {
-		sigs = append(sigs, fmt.Sprintf("%d Hook-Guard-Verstöß(e) (ctx run um espsecure/gh pr/git push) — AGENTS.md Ausnahmepflicht betonen.", a.HookGuardViolations))
+		sigs = append(sigs, data.Trf(
+			"%d Hook-Guard-Verstöß(e) (ctx run um espsecure/gh pr/git push) — AGENTS.md Ausnahmepflicht betonen.",
+			"%d hook-guard violation(s) (ctx run wrapping espsecure/gh pr/git push) — emphasize AGENTS.md exception rule.",
+			a.HookGuardViolations))
 	}
 	if a.UnwrappedHeavyCommands > 0 {
 		var top []string
@@ -744,10 +750,16 @@ func buildCoachingSignals(a AgentUsageAudit) []string {
 			}
 			top = append(top, fmt.Sprintf("%s (%d×)", p.Pattern, p.Count))
 		}
-		sigs = append(sigs, fmt.Sprintf("%d schwere Kommandos ohne ctx run (%s) — AGENTS.md Abschnitt 1 schärfer formulieren.", a.UnwrappedHeavyCommands, strings.Join(top, ", ")))
+		sigs = append(sigs, data.Trf(
+			"%d schwere Kommandos ohne ctx run (%s) — AGENTS.md Abschnitt 1 schärfer formulieren.",
+			"%d heavy command(s) without ctx run (%s) — tighten AGENTS.md section 1.",
+			a.UnwrappedHeavyCommands, strings.Join(top, ", ")))
 	}
 	if a.TeeIgnoredReruns > 0 || (a.TeeEmitted >= 2 && a.TeeOpenedByAgent == 0) {
-		sigs = append(sigs, fmt.Sprintf("[Roh-Log: <pfad>] nur %d/%d× geöffnet (%d ignorierte Re-Runs) — AGENTS.md tee-Regel noch stärker hervorheben.", a.TeeOpenedByAgent, a.TeeEmitted, a.TeeIgnoredReruns))
+		sigs = append(sigs, data.Trf(
+			"[Roh-Log: <pfad>] nur %d/%d× geöffnet (%d ignorierte Re-Runs) — AGENTS.md tee-Regel noch stärker hervorheben.",
+			"[Raw-Log: <path>] opened only %d/%d× (%d ignored re-runs) — emphasize AGENTS.md tee rule.",
+			a.TeeOpenedByAgent, a.TeeEmitted, a.TeeIgnoredReruns))
 	}
 	if a.LargeReadFileCalls >= 3 {
 		var cats []string
@@ -758,16 +770,28 @@ func buildCoachingSignals(a AgentUsageAudit) []string {
 			cats = append(cats, fmt.Sprintf("%s %d×", c.Pattern, c.Count))
 		}
 		if len(cats) > 0 {
-			sigs = append(sigs, fmt.Sprintf("%d große read_file-Aufrufe (%s) — ctx read / map aus AGENTS.md Abschnitt 2 stärker nutzen.", a.LargeReadFileCalls, strings.Join(cats, ", ")))
+			sigs = append(sigs, data.Trf(
+				"%d große read_file-Aufrufe (%s) — ctx read / map aus AGENTS.md Abschnitt 2 stärker nutzen.",
+				"%d large read_file calls (%s) — prefer ctx read / map per AGENTS.md section 2.",
+				a.LargeReadFileCalls, strings.Join(cats, ", ")))
 		} else {
-			sigs = append(sigs, fmt.Sprintf("%d große read_file-Aufrufe (>200/300 Zeilen) — ctx read / map aus AGENTS.md Abschnitt 2 stärker nutzen.", a.LargeReadFileCalls))
+			sigs = append(sigs, data.Trf(
+				"%d große read_file-Aufrufe (>200/300 Zeilen) — ctx read / map aus AGENTS.md Abschnitt 2 stärker nutzen.",
+				"%d large read_file calls (>200/300 lines) — prefer ctx read / map per AGENTS.md section 2.",
+				a.LargeReadFileCalls))
 		}
 	}
 	if a.RedundantBackendFlags > 0 {
-		sigs = append(sigs, fmt.Sprintf("%d redundante --backend openai/luna Flags — Standard-Backend ist bereits gpt-6-luna.", a.RedundantBackendFlags))
+		sigs = append(sigs, data.Trf(
+			"%d redundante --backend openai/luna Flags — Standard-Backend ist bereits gpt-6-luna.",
+			"%d redundant --backend openai/luna flag(s) — default backend is already gpt-6-luna.",
+			a.RedundantBackendFlags))
 	}
 	if a.ResearchNonFlashSub > 0 {
-		sigs = append(sigs, fmt.Sprintf("%d Recherche-/Survey-Subagent(en) ohne Model=\"flash\"/\"flash_lite\" — AGENTS.md Abschnitt 5 (Subagent-Tiering) prüfen.", a.ResearchNonFlashSub))
+		sigs = append(sigs, data.Trf(
+			"%d Recherche-/Survey-Subagent(en) ohne Model=\"flash\"/\"flash_lite\" — AGENTS.md Abschnitt 5 (Subagent-Tiering) prüfen.",
+			"%d research/survey subagent(s) without Model=\"flash\"/\"flash_lite\" — check AGENTS.md subagent tiering.",
+			a.ResearchNonFlashSub))
 	}
 	return sigs
 }
@@ -843,7 +867,9 @@ func respHasCtxExecutionMarker(content string) bool {
 	if strings.Contains(content, "[ctx:") ||
 		strings.Contains(content, "[ctx]") ||
 		strings.Contains(content, "Gespart:") ||
+		strings.Contains(content, "Saved:") ||
 		strings.Contains(content, "Tokens gespart") ||
+		strings.Contains(content, "Tokens saved") ||
 		strings.Contains(content, "Task Description: ctx ") ||
 		strings.Contains(content, "/ctx run ") {
 		return true
@@ -1252,11 +1278,13 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 
 				if !isReadFileResp && !isAuditResp && !isGoTestOutput && (strings.Contains(rec.Content, "[ctx: FILTER_FAILED") ||
 					strings.Contains(rec.Content, "[ctx] FILTER NICHT VERFÜGBAR") ||
+					strings.Contains(rec.Content, "[ctx] FILTER UNAVAILABLE") ||
 					strings.Contains(rec.Content, "[ai-filter: FILTER_FAILED") ||
 					strings.Contains(rec.Content, "[ai-filter] FILTER NICHT VERFÜGBAR") ||
 					strings.Contains(rec.Content, "[agy-filter] FILTER NICHT VERFÜGBAR") ||
 					strings.Contains(rec.Content, "Terminal-stdin (PTY) ohne Datei") ||
-					strings.Contains(rec.Content, "stdin ist ein Terminal (PTY)")) {
+					strings.Contains(rec.Content, "stdin ist ein Terminal (PTY)") ||
+					strings.Contains(rec.Content, "stdin is a terminal (PTY)")) {
 					out.FilterFailureEvents++
 				}
 			}

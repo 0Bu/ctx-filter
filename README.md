@@ -9,7 +9,7 @@ Requires Go 1.24.2+ and a Unix-like system. CI runs on Linux. Windows users can 
 ```bash
 go build -o ~/.local/bin/ctx ./cmd/ctx
 # or
-go install github.com/0Bu/ctx-filter/cmd/ctx@latest
+go install github.com/0Bu/ctx-filter/v3/cmd/ctx@latest
 ```
 
 ## Setup with an AI Agent
@@ -18,7 +18,7 @@ Paste this prompt into any coding agent (Claude Code, Codex CLI, Antigravity, Op
 
 ```text
 Install and set up ctx-filter globally on this machine:
-1. Check Go 1.24.2+, run `go install github.com/0Bu/ctx-filter/cmd/ctx@latest`, and ensure `ctx` is on `PATH` (or use its full path in the rules).
+1. Check Go 1.24.2+, run `go install github.com/0Bu/ctx-filter/v3/cmd/ctx@latest`, and ensure `ctx` is on `PATH` (or use its full path in the rules).
 2. Fetch `https://raw.githubusercontent.com/0Bu/ctx-filter/main/docs/AGENTS.md` and merge or update the rules below its divider in my global agent instructions file (e.g. `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) without overwriting unrelated rules.
 3. Check whether `OPENAI_API_KEY` or `OPENROUTER_API_KEY` is configured (only check presence — never print or log secret values) and tell me if a key is missing.
 4. Verify with `ctx --version` and `ctx run echo ok`, then summarize what you changed.
@@ -45,12 +45,13 @@ Run `ctx stats --audit` separately from `--reset`, `--clear-cooldown`, and `--dr
 
 Use `git diff --patch --no-color | ctx hygiene` to review piped changes. Review binary files separately. Use `ctx diff --` to select the working-tree diff when stdin is connected to a pipe. Command and log capture is bounded. Oversized binary command output fails with a diagnostic.
 
-When enabled via `ctx hook pre-tool`, the rewriter wraps single heavy commands (including trailing `2>&1`) and a simple leading `cd <dir> &&`, wraps `git show --oneline` because Git still prints the patch, and guards oversized direct `read_file` calls (`CTX_FILTER_NO_READ_GUARD=1` opts out). Cached replies and archived logs use best-effort secret masking. Keep credentials out of commands, prompts, and input files. See the [reference](docs/REFERENCE.md) for file limits, cache keys, and stats maintenance.
+When enabled via `ctx hook pre-tool`, the rewriter wraps single heavy commands (including trailing `2>&1`) and a simple leading `cd <dir> &&`, wraps `git show --oneline` because Git still prints the patch, and guards oversized direct `read_file` calls (`CTX_FILTER_NO_READ_GUARD=1` opts out). CLI and TUI messages follow the system locale automatically (German on German locales, English otherwise; override with `CTX_FILTER_LANG=de|en|auto`). Cached replies and archived logs use best-effort secret masking. Keep credentials out of commands, prompts, and input files. See the [reference](docs/REFERENCE.md) for file limits, cache keys, and stats maintenance.
 
 ## Documentation
 
 - [Agent Instructions (`docs/AGENTS.md`)](docs/AGENTS.md) — ready-to-paste ruleset for coding agents (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`)
 - [Reference (`docs/REFERENCE.md`)](docs/REFERENCE.md) — architecture, state layout, environment variables & TUI keybindings
+- [Comparison (`docs/COMPARISON.md`)](docs/COMPARISON.md) — comparison with peer CLI pre-filters, MCP/wire-proxy layers, and native coding-agent harnesses
 
 ## License
 

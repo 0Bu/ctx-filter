@@ -13,6 +13,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"time"
+
+	"github.com/0Bu/ctx-filter/v3/internal/data"
 )
 
 var teeSeq atomic.Uint64
@@ -249,13 +251,13 @@ func resolveTeeTargetFile(spec string) (string, error) {
 	if spec == "" || spec == "latest" {
 		files := teeFileMetadata(1)
 		if len(files) == 0 {
-			return "", fmt.Errorf("Keine archivierten Tee-Logs gefunden.")
+			return "", errors.New(data.Tr("Keine archivierten Tee-Logs gefunden.", "No archived tee logs found."))
 		}
 		return files[0].Path, nil
 	}
 	expanded := ExpandHome(spec)
 	if IsSensitivePath(expanded) {
-		return "", fmt.Errorf("Zugriff verweigert (sensible Datei): %s", spec)
+		return "", fmt.Errorf(data.Tr("Zugriff verweigert (sensible Datei): %s", "Access denied (sensitive file): %s"), spec)
 	}
 	candPath := expanded
 	if !strings.ContainsRune(expanded, filepath.Separator) {
@@ -269,20 +271,20 @@ func resolveTeeTargetFile(spec string) (string, error) {
 	}
 	target, err := filepath.EvalSymlinks(candPath)
 	if errors.Is(err, os.ErrNotExist) {
-		return "", fmt.Errorf("Tee-Log nicht gefunden: %s", spec)
+		return "", fmt.Errorf(data.Tr("Tee-Log nicht gefunden: %s", "Tee log not found: %s"), spec)
 	}
 	if err != nil {
 		return "", err
 	}
 	if IsSensitivePath(target) {
-		return "", fmt.Errorf("Zugriff verweigert (sensible Datei): %s", spec)
+		return "", fmt.Errorf(data.Tr("Zugriff verweigert (sensible Datei): %s", "Access denied (sensitive file): %s"), spec)
 	}
 	st, err := os.Stat(target)
 	if err != nil {
-		return "", fmt.Errorf("Tee-Log nicht gefunden: %s", spec)
+		return "", fmt.Errorf(data.Tr("Tee-Log nicht gefunden: %s", "Tee log not found: %s"), spec)
 	}
 	if !st.Mode().IsRegular() {
-		return "", fmt.Errorf("Keine reguläre Datei: %s", spec)
+		return "", fmt.Errorf(data.Tr("Keine reguläre Datei: %s", "Not a regular file: %s"), spec)
 	}
 	return target, nil
 }
@@ -351,7 +353,10 @@ func parseTeeSearch(args []string) (teeSearchOptions, bool) {
 
 // RunTeeCLI handles `ctx tee <list|search>` subcommands locally without any LLM API call.
 func RunTeeCLI(rest []string, stdout, stderr io.Writer) int {
-	usage := "Usage: ctx tee <list [--limit N] | search [-C N] [-i] [-m MAX] [<datei>|latest] <muster>>"
+	usage := data.Tr(
+		"Usage: ctx tee <list [--limit N] | search [-C N] [-i] [-m MAX] [<datei>|latest] <muster>>",
+		"Usage: ctx tee <list [--limit N] | search [-C N] [-i] [-m MAX] [<file>|latest] <pattern>>",
+	)
 	beforeSeparator := rest
 	if i := slices.Index(rest, "--"); i >= 0 {
 		beforeSeparator = rest[:i]
@@ -375,12 +380,12 @@ func RunTeeCLI(rest []string, stdout, stderr io.Writer) int {
 		}
 		files := ListTeeFiles(limit)
 		if len(files) == 0 {
-			fmt.Fprintln(stdout, "Keine archivierten Tee-Logs vorhanden.")
+			fmt.Fprintln(stdout, data.Tr("Keine archivierten Tee-Logs vorhanden.", "No archived tee logs found."))
 			return 0
 		}
-		fmt.Fprintf(stdout, "Archivierte Tee-Logs (%d):\n", len(files))
+		fmt.Fprintf(stdout, data.Tr("Archivierte Tee-Logs (%d):\n", "Archived tee logs (%d):\n"), len(files))
 		for _, f := range files {
-			fmt.Fprintf(stdout, "  %s  (%s, %d Zeilen)  %s\n",
+			fmt.Fprintf(stdout, data.Tr("  %s  (%s, %d Zeilen)  %s\n", "  %s  (%s, %d lines)  %s\n"),
 				f.ModTime.Format("2006-01-02 15:04:05"),
 				formatShortBytes(f.Size),
 				f.Lines,
@@ -402,7 +407,7 @@ func RunTeeCLI(rest []string, stdout, stderr io.Writer) int {
 		}
 		raw, _, err := readFilterFile(targetPath, maxTeeArchiveBytes, true)
 		if err != nil {
-			fmt.Fprintf(stderr, "[ctx] Fehler beim Lesen von %s: %v\n", targetPath, err)
+			fmt.Fprintf(stderr, data.Tr("[ctx] Fehler beim Lesen von %s: %v\n", "[ctx] Error reading %s: %v\n"), targetPath, err)
 			return 1
 		}
 		rePat := opts.pattern
@@ -429,7 +434,7 @@ func RunTeeCLI(rest []string, stdout, stderr io.Writer) int {
 			}
 		}
 		if len(matched) == 0 {
-			fmt.Fprintf(stdout, "[ctx tee: %s (%d Zeilen) | 0 Treffer für %q]\n", targetPath, len(lines), opts.pattern)
+			fmt.Fprintf(stdout, data.Tr("[ctx tee: %s (%d Zeilen) | 0 Treffer für %q]\n", "[ctx tee: %s (%d lines) | 0 matches for %q]\n"), targetPath, len(lines), opts.pattern)
 			return 1
 		}
 
@@ -452,7 +457,7 @@ func RunTeeCLI(rest []string, stdout, stderr io.Writer) int {
 			}
 		}
 
-		fmt.Fprintf(stdout, "[ctx tee: %s (%d Zeilen) | %d Treffer]\n", targetPath, len(lines), len(matched))
+		fmt.Fprintf(stdout, data.Tr("[ctx tee: %s (%d Zeilen) | %d Treffer]\n", "[ctx tee: %s (%d lines) | %d matches]\n"), targetPath, len(lines), len(matched))
 		for hi, h := range hunks {
 			if hi > 0 {
 				fmt.Fprintln(stdout, "--")
@@ -468,7 +473,7 @@ func RunTeeCLI(rest []string, stdout, stderr io.Writer) int {
 		return 0
 
 	default:
-		fmt.Fprintf(stderr, "[ctx] Unbekanntes tee-Unterkommando: %s\n%s\n", sub, usage)
+		fmt.Fprintf(stderr, data.Tr("[ctx] Unbekanntes tee-Unterkommando: %s\n%s\n", "[ctx] Unknown tee subcommand: %s\n%s\n"), sub, usage)
 		return 1
 	}
 }

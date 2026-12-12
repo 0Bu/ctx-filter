@@ -7,7 +7,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/0Bu/ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/v3/internal/data"
 )
 
 func (m Model) renderCallsTab() string {
@@ -18,8 +18,8 @@ func (m Model) renderCallsTab() string {
 	// Top filter / search bar (1 line)
 	var filterBar string
 	if m.searching {
-		filterBar = " " + m.styles.Accent.Render("Suche: ") + m.searchInput.View() +
-			m.styles.Muted.Render("  [Enter] übernehmen · [Esc] leeren")
+		filterBar = " " + m.styles.Accent.Render(data.Tr("Suche: ", "Search: ")) + m.searchInput.View() +
+			m.styles.Muted.Render(data.Tr("  [Enter] übernehmen · [Esc] leeren", "  [Enter] apply · [Esc] clear"))
 	} else {
 		chip := func(label, val string, active bool) string {
 			txt := label + ":" + val
@@ -28,28 +28,29 @@ func (m Model) renderCallsTab() string {
 			}
 			return m.styles.ChipInactive.Render(txt)
 		}
+		allLbl := data.Tr("alle", "all")
 		be := m.callBackend
 		if be == "" {
-			be = "alle"
+			be = allLbl
 		}
 		mo := m.callMode
 		if mo == "" {
-			mo = "alle"
+			mo = allLbl
 		}
 		ws := m.callWs
 		if ws == "" {
-			ws = "alle"
+			ws = allLbl
 		}
 		q := m.callSearch
 		if q == "" {
 			q = "—"
 		}
-		inspVal := "aus"
+		inspVal := data.Tr("aus", "off")
 		if inspOpen {
-			inspVal = "an"
+			inspVal = data.Tr("an", "on")
 		}
 		sortChip := m.styles.Cyan.Render("[s/S] " + m.callSort.LabelWithArrow(m.callSortRev))
-		hitsStr := m.styles.Bold.Render(fmt.Sprintf("%d Treffer", len(calls)))
+		hitsStr := m.styles.Bold.Render(fmt.Sprintf(data.Tr("%d Treffer", "%d hits"), len(calls)))
 
 		if m.width >= 135 {
 			chipsStr := " " + strings.Join([]string{
@@ -98,7 +99,7 @@ func (m Model) renderCallsTab() string {
 
 	sb := RenderScrollbar(len(calls), lay.callsPage, scroll, m.styles)
 	if len(calls) == 0 {
-		lines = append(lines, m.styles.Muted.Render("  Keine passenden Aufrufe — [Esc] Filter zurücksetzen oder [p] pass-direct umschalten."))
+		lines = append(lines, m.styles.Muted.Render(data.Tr("  Keine passenden Aufrufe — [Esc] Filter zurücksetzen oder [p] pass-direct umschalten.", "  No matching calls — [Esc] reset filters or [p] toggle pass-direct.")))
 	} else {
 		end := minInt(len(calls), scroll+lay.callsPage)
 		for rowIdx := 0; rowIdx < lay.callsPage; rowIdx++ {
@@ -118,7 +119,7 @@ func (m Model) renderCallsTab() string {
 		posLabel = fmt.Sprintf("%d–%d / %d", scroll+1, endPos, len(calls))
 	}
 	leftPanel := RenderTitledBox(
-		m.styles.Accent.Render("Aufrufe"),
+		m.styles.Accent.Render(data.Tr("Aufrufe", "Calls")),
 		m.styles.Muted.Render(posLabel),
 		lines, lay.callsLeftW, lay.callsPanelH, true, m.styles,
 	)
@@ -151,23 +152,23 @@ func (m Model) renderCallsTableHeader(availW int, cols callsTableCols, showSortA
 		return PadRight(txt, colWidthForCallSort(cols, s))
 	}
 
-	slugHdr := "MODUS / SLUG"
+	slugHdr := data.Tr("MODUS / SLUG", "MODE / SLUG")
 	if cols.slugW < 9 {
-		slugHdr = "MODUS"
+		slugHdr = data.Tr("MODUS", "MODE")
 	} else if cols.slugW < 12 {
 		slugHdr = "MOD/SLUG"
 	}
-	savTitle := "GESPART"
+	savTitle := data.Tr("GESPART", "SAVED")
 	if showSortArrow && m.callSort == SortSaved && cols.savW < 8 {
-		savTitle = "GESP"
+		savTitle = data.Tr("GESP", "SAV.")
 	}
-	durTitle := "DAUER"
+	durTitle := data.Tr("DAUER", "DUR.")
 	if showSortArrow && m.callSort == SortDuration && cols.durW < 6 {
-		durTitle = "DAU"
+		durTitle = data.Tr("DAU", "DUR")
 	}
 
 	parts := []string{
-		colTitle("ZEIT", SortTime, false),
+		colTitle(data.Tr("ZEIT", "TIME"), SortTime, false),
 		PadRight("PROV", cols.provW),
 		PadRight(slugHdr, cols.slugW),
 	}
@@ -180,13 +181,13 @@ func (m Model) renderCallsTableHeader(availW int, cols callsTableCols, showSortA
 		colTitle(durTitle, SortDuration, true),
 	)
 	if cols.showCost {
-		parts = append(parts, colTitle("KOSTEN", SortCost, true))
+		parts = append(parts, colTitle(data.Tr("KOSTEN", "COST"), SortCost, true))
 	}
 	if cols.showTier {
 		parts = append(parts, PadRight("TIER", cols.tierW))
 	}
 	if cols.showRF {
-		parts = append(parts, colTitle("ROH → FILTER", SortRaw, true))
+		parts = append(parts, colTitle(data.Tr("ROH → FILTER", "RAW → FILT."), SortRaw, true))
 	}
 	if cols.showSpool {
 		parts = append(parts, "SP")
@@ -293,17 +294,17 @@ func (m Model) renderCallInspectorPane(c *data.CallEntry, outerW, outerH int) st
 	innerW := maxInt(18, outerW-4)
 	if c == nil {
 		return RenderTitledBox(
-			m.styles.Accent.Render("Aufruf-Inspector"),
-			m.styles.Muted.Render("[i] aus"),
-			[]string{"", m.styles.Muted.Render("  Kein Aufruf ausgewählt.")},
+			m.styles.Accent.Render(data.Tr("Aufruf-Inspector", "Call Inspector")),
+			m.styles.Muted.Render(data.Tr("[i] aus", "[i] off")),
+			[]string{"", m.styles.Muted.Render(data.Tr("  Kein Aufruf ausgewählt.", "  No call selected."))},
 			outerW, outerH, false, m.styles,
 		)
 	}
 
 	slug := FormatCallSlug(c.Mode, c.CmdSlug)
-	spoolStr := m.styles.Muted.Render("nein")
+	spoolStr := m.styles.Muted.Render(data.Tr("nein", "no"))
 	if c.FromSpool {
-		spoolStr = m.styles.Warning.Render("ja (Spool)")
+		spoolStr = m.styles.Warning.Render(data.Tr("ja (Spool)", "yes (spool)"))
 	}
 	barW := maxInt(8, innerW-8)
 	bar := RenderPipelineBar(c.RawTokens, c.PrestripSavedTokens, c.FilteredTokens, barW, m.styles)
@@ -317,7 +318,7 @@ func (m Model) renderCallInspectorPane(c *data.CallEntry, outerW, outerH int) st
 			tsDisp = strings.Replace(tsDisp[:19], "T", " ", 1)
 		}
 	}
-	enterHint := "[Enter] Vollbild"
+	enterHint := data.Tr("[Enter] Vollbild", "[Enter] Fullscreen")
 	if innerW < 36 {
 		enterHint = "[Enter] Det"
 	}
@@ -326,7 +327,7 @@ func (m Model) renderCallInspectorPane(c *data.CallEntry, outerW, outerH int) st
 	lines := []string{
 		fmt.Sprintf("%s · %s", m.styles.Muted.Render(tsDisp), m.styleProvider(c.Provider, c.Provider, true)),
 		fmt.Sprintf("Backend  %s", m.styles.Bold.Render(c.Backend)),
-		fmt.Sprintf("Modus    %s", m.styles.Cyan.Render(slug)),
+		fmt.Sprintf(data.Tr("Modus    %s", "Mode     %s"), m.styles.Cyan.Render(slug)),
 		fmt.Sprintf("Tier     %s · Spool %s", c.Tier, spoolStr),
 		fmt.Sprintf("Repo     %s", m.styles.Bold.Render(Truncate(c.Workspace, maxInt(10, innerW-9)))),
 		fmt.Sprintf("CWD      %s", m.styles.Muted.Render(Truncate(c.CWD, maxInt(10, innerW-9)))),
@@ -335,10 +336,10 @@ func (m Model) renderCallInspectorPane(c *data.CallEntry, outerW, outerH int) st
 		lines = append(lines, m.styles.Divider.Render(strings.Repeat("─", innerW)))
 	}
 	lines = append(lines,
-		fmt.Sprintf("Roh      %s   Prestrip %s",
+		fmt.Sprintf(data.Tr("Roh      %s   Prestrip %s", "Raw      %s   Prestrip %s"),
 			PadLeft(FormatCompactTokens(c.RawTokens), 7),
 			m.styles.Cyan.Render(FormatCompactTokens(c.PrestripSavedTokens))),
-		fmt.Sprintf("Filter   %s   Gespart  %s",
+		fmt.Sprintf(data.Tr("Filter   %s   Gespart  %s", "Filtered %s   Saved    %s"),
 			PadLeft(FormatCompactTokens(c.FilteredTokens), 7),
 			m.styleSavingsPct(c.SavedPct, FormatPct(c.SavedPct), true)),
 		fmt.Sprintf("%s %s", bar, m.styleSavingsPct(c.SavedPct, FormatPct(c.SavedPct), false)),
@@ -352,18 +353,18 @@ func (m Model) renderCallInspectorPane(c *data.CallEntry, outerW, outerH int) st
 		lines = append(lines, m.styles.Divider.Render(strings.Repeat("─", innerW)))
 	}
 	lines = append(lines,
-		fmt.Sprintf("Dauer    %s   Kosten %s",
+		fmt.Sprintf(data.Tr("Dauer    %s   Kosten %s", "Dur.     %s   Cost   %s"),
 			m.styleLatency(c.ElapsedS, FormatDuration(c.ElapsedS)),
 			FormatUSD(c.CostUSD)),
-		fmt.Sprintf("Netto×5  %s   %s", m.renderSignedUSDStyled(net5x), enterHint),
+		fmt.Sprintf(data.Tr("Netto×5  %s   %s", "Net×5    %s   %s"), m.renderSignedUSDStyled(net5x), enterHint),
 	)
 	for i := range lines {
 		lines[i] = ansi.Truncate(lines[i], innerW, "…")
 	}
 
 	return RenderTitledBox(
-		m.styles.Accent.Render("Aufruf-Inspector"),
-		m.styles.Muted.Render("[i] aus"),
+		m.styles.Accent.Render(data.Tr("Aufruf-Inspector", "Call Inspector")),
+		m.styles.Muted.Render(data.Tr("[i] aus", "[i] off")),
 		lines, outerW, outerH, false, m.styles,
 	)
 }

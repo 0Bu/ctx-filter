@@ -10,7 +10,7 @@ import (
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
 
-	"github.com/0Bu/ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/v3/internal/data"
 )
 
 type Tab int
@@ -35,11 +35,11 @@ const (
 func (s OverviewScope) Label() string {
 	switch s {
 	case Scope7d:
-		return "7 Tage"
+		return data.Tr("7 Tage", "7 Days")
 	case ScopeToday:
-		return "Heute"
+		return data.Tr("Heute", "Today")
 	default:
-		return "Gesamt"
+		return data.Tr("Gesamt", "All Time")
 	}
 }
 
@@ -209,7 +209,7 @@ func NewModel(client data.Client, cfg Config) Model {
 	}
 	ti := textinput.New()
 	ti.Prompt = "/ "
-	ti.Placeholder = "Filtertext eingeben…"
+	ti.Placeholder = data.Tr("Filtertext eingeben…", "Enter filter text…")
 	ti.CharLimit = 128
 
 	return Model{
@@ -486,7 +486,7 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.balance = &data.Balance{OK: false, Currency: "USD", Error: &errTxt}
 			}
 			if manual {
-				m.setToast(ToastError, "Balance-Abruf fehlgeschlagen: "+errTxt)
+				m.setToast(ToastError, data.Tr("Balance-Abruf fehlgeschlagen: ", "Balance fetch failed: ")+errTxt)
 			}
 		} else {
 			b := msg.bal
@@ -503,13 +503,13 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 					if b.Currency != "" && !strings.EqualFold(b.Currency, "USD") {
 						prefix = ""
 					}
-					m.setToast(ToastSuccess, fmt.Sprintf("OpenRouter-Balance aktualisiert: %s%s %s", prefix, *b.Total, b.Currency))
+					m.setToast(ToastSuccess, fmt.Sprintf(data.Tr("OpenRouter-Balance aktualisiert: %s%s %s", "OpenRouter balance updated: %s%s %s"), prefix, *b.Total, b.Currency))
 				} else if b.OK && b.UsageDaily != nil {
-					m.setToast(ToastSuccess, fmt.Sprintf("OpenRouter-Usage aktualisiert: $%s heute", *b.UsageDaily))
+					m.setToast(ToastSuccess, fmt.Sprintf(data.Tr("OpenRouter-Usage aktualisiert: $%s heute", "OpenRouter usage updated: $%s today"), *b.UsageDaily))
 				} else if b.OK {
-					m.setToast(ToastSuccess, "OpenRouter-Status aktualisiert.")
+					m.setToast(ToastSuccess, data.Tr("OpenRouter-Status aktualisiert.", "OpenRouter status updated."))
 				} else if !b.OK && b.Error != nil {
-					m.setToast(ToastError, "Balance-Abruf fehlgeschlagen: "+*b.Error)
+					m.setToast(ToastError, data.Tr("Balance-Abruf fehlgeschlagen: ", "Balance fetch failed: ")+*b.Error)
 				}
 			}
 		}
@@ -522,11 +522,11 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			if msg.res.Error != nil && *msg.res.Error != "" {
 				errTxt = *msg.res.Error
 			}
-			m.setToast(ToastError, "Spool-Drain fehlgeschlagen: "+errTxt)
+			m.setToast(ToastError, data.Tr("Spool-Drain fehlgeschlagen: ", "Spool drain failed: ")+errTxt)
 		} else if msg.res.OK {
-			m.setToast(ToastSuccess, fmt.Sprintf("Spool gedrainet (%d Einträge übernommen).", msg.res.Drained))
+			m.setToast(ToastSuccess, fmt.Sprintf(data.Tr("Spool gedrainet (%d Einträge übernommen).", "Spool drained (%d entries merged)."), msg.res.Drained))
 		} else {
-			m.setToast(ToastError, fmt.Sprintf("Spool-Drain unvollständig (%d offen).", msg.res.SpoolPending))
+			m.setToast(ToastError, fmt.Sprintf(data.Tr("Spool-Drain unvollständig (%d offen).", "Spool drain incomplete (%d pending)."), msg.res.SpoolPending))
 		}
 		return m, m.triggerAllPolls(false)
 
@@ -539,18 +539,18 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			} else if msg.res.Error != nil {
 				errTxt = *msg.res.Error
 			}
-			m.setToast(ToastError, "Cooldown löschen fehlgeschlagen: "+errTxt)
+			m.setToast(ToastError, data.Tr("Cooldown löschen fehlgeschlagen: ", "Failed to clear cooldown: ")+errTxt)
 		} else {
-			m.setToast(ToastSuccess, fmt.Sprintf("Quota-Cooldown gelöscht (%s).", msg.res.Cleared))
+			m.setToast(ToastSuccess, fmt.Sprintf(data.Tr("Quota-Cooldown gelöscht (%s).", "Quota cooldown cleared (%s)."), msg.res.Cleared))
 		}
 		return m, m.triggerAllPolls(false)
 
 	case repairCacheClearedMsg:
 		m.actionInFlight = false
 		if msg.err != nil {
-			m.setToast(ToastError, "Repair-Cache löschen fehlgeschlagen: "+msg.err.Error())
+			m.setToast(ToastError, data.Tr("Repair-Cache löschen fehlgeschlagen: ", "Failed to clear repair cache: ")+msg.err.Error())
 		} else {
-			m.setToast(ToastSuccess, "Repair-Lock unfixable-Cache geleert.")
+			m.setToast(ToastSuccess, data.Tr("Repair-Lock unfixable-Cache geleert.", "Repair-lock unfixable cache cleared."))
 		}
 		return m, m.triggerLockPoll()
 
@@ -665,12 +665,12 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.modal = ModalNone
 				if !m.actionInFlight {
 					m.actionInFlight = true
-					m.setToast(ToastInfo, "Quota-Cooldown wird gelöscht…")
+					m.setToast(ToastInfo, data.Tr("Quota-Cooldown wird gelöscht…", "Clearing quota cooldown…"))
 					return m, clearCooldownCmd(m.client, "all")
 				}
 			case "n", "N", "esc", "q":
 				m.modal = ModalNone
-				m.setToast(ToastInfo, "Cooldown-Löschung abgebrochen.")
+				m.setToast(ToastInfo, data.Tr("Cooldown-Löschung abgebrochen.", "Cooldown clear cancelled."))
 			}
 			return m, nil
 
@@ -680,12 +680,12 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 				m.modal = ModalNone
 				if !m.actionInFlight {
 					m.actionInFlight = true
-					m.setToast(ToastInfo, "Repair-Lock Cache wird geleert…")
+					m.setToast(ToastInfo, data.Tr("Repair-Lock Cache wird geleert…", "Clearing repair-lock cache…"))
 					return m, clearRepairCacheCmd(m.client)
 				}
 			case "n", "N", "esc", "q":
 				m.modal = ModalNone
-				m.setToast(ToastInfo, "Cache-Löschung abgebrochen.")
+				m.setToast(ToastInfo, data.Tr("Cache-Löschung abgebrochen.", "Cache clear cancelled."))
 			}
 			return m, nil
 		}
@@ -769,13 +769,13 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 	case " ":
 		m.paused = !m.paused
 		if m.paused {
-			m.setToast(ToastInfo, "Live-Refresh pausiert ([Space] zum Fortsetzen).")
+			m.setToast(ToastInfo, data.Tr("Live-Refresh pausiert ([Space] zum Fortsetzen).", "Live refresh paused ([Space] to resume)."))
 			return m, nil
 		}
-		m.setToast(ToastInfo, "Live-Refresh fortgesetzt.")
+		m.setToast(ToastInfo, data.Tr("Live-Refresh fortgesetzt.", "Live refresh resumed."))
 		return m, m.triggerAllPolls(false)
 	case "R":
-		m.setToast(ToastInfo, "Daten werden aktualisiert…")
+		m.setToast(ToastInfo, data.Tr("Daten werden aktualisiert…", "Refreshing data…"))
 		return m, tea.Batch(tea.ClearScreen, m.triggerAllPolls(true))
 	case "ctrl+l":
 		return m, tea.Batch(tea.WindowSize(), tea.ClearScreen)
@@ -787,33 +787,33 @@ func (m Model) handleKey(msg tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.callScroll = 0
 		m.overviewCursor = 0
 		if m.showPassDirect {
-			m.setToast(ToastInfo, "pass-direct eingeblendet.")
+			m.setToast(ToastInfo, data.Tr("pass-direct eingeblendet.", "pass-direct shown."))
 		} else {
-			m.setToast(ToastInfo, "pass-direct ausgeblendet.")
+			m.setToast(ToastInfo, data.Tr("pass-direct ausgeblendet.", "pass-direct hidden."))
 		}
 		return m, m.triggerStatsPoll()
 	case "r":
 		if m.cfg.NoBalance {
-			m.setToast(ToastInfo, "Balance-Abruf per --no-balance deaktiviert.")
+			m.setToast(ToastInfo, data.Tr("Balance-Abruf per --no-balance deaktiviert.", "Balance fetch disabled via --no-balance."))
 			return m, nil
 		}
 		if !m.balanceInFlight {
 			m.balanceInFlight = true
 			m.manualBalanceReq = true
-			m.setToast(ToastInfo, "OpenRouter-Balance wird aktualisiert…")
+			m.setToast(ToastInfo, data.Tr("OpenRouter-Balance wird aktualisiert…", "Refreshing OpenRouter balance…"))
 			return m, fetchBalanceCmd(m.client)
 		}
 		return m, nil
 	case "d":
 		if !m.actionInFlight {
 			m.actionInFlight = true
-			m.setToast(ToastInfo, "Spool wird gedrainet…")
+			m.setToast(ToastInfo, data.Tr("Spool wird gedrainet…", "Draining spool…"))
 			return m, drainSpoolCmd(m.client)
 		}
 		return m, nil
 	case "c":
 		if m.snap.Providers.OpenAI.Cooldown == nil && m.snap.Providers.OpenRouter.Cooldown == nil {
-			m.setToast(ToastInfo, "Kein aktiver Quota-Cooldown vorhanden.")
+			m.setToast(ToastInfo, data.Tr("Kein aktiver Quota-Cooldown vorhanden.", "No active quota cooldown."))
 			return m, nil
 		}
 		m.modal = ModalConfirmCooldown
@@ -870,10 +870,10 @@ func (m *Model) stepDetailModal(delta int) {
 func (m Model) toggleMouse() (Model, tea.Cmd) {
 	m.mouseEnabled = !m.mouseEnabled
 	if m.mouseEnabled {
-		m.setToast(ToastInfo, "Maus aktiv (Scrollen & Klicks). [m] aus für Text-Auswahl.")
+		m.setToast(ToastInfo, data.Tr("Maus aktiv (Scrollen & Klicks). [m] aus für Text-Auswahl.", "Mouse enabled (scroll & clicks). [m] off for text selection."))
 		return m, tea.EnableMouseCellMotion
 	}
-	m.setToast(ToastInfo, "Maus aus — Text-Auswahl im Terminal aktiv. [m] wieder ein.")
+	m.setToast(ToastInfo, data.Tr("Maus aus — Text-Auswahl im Terminal aktiv. [m] wieder ein.", "Mouse off — terminal text selection active. [m] to re-enable."))
 	return m, tea.DisableMouse
 }
 
@@ -1005,9 +1005,9 @@ func (m Model) handleMouse(msg tea.MouseMsg) (tea.Model, tea.Cmd) {
 			m.callScroll = 0
 			m.overviewCursor = 0
 			if m.showPassDirect {
-				m.setToast(ToastInfo, "pass-direct eingeblendet.")
+				m.setToast(ToastInfo, data.Tr("pass-direct eingeblendet.", "pass-direct shown."))
 			} else {
-				m.setToast(ToastInfo, "pass-direct ausgeblendet.")
+				m.setToast(ToastInfo, data.Tr("pass-direct ausgeblendet.", "pass-direct hidden."))
 			}
 			return m, m.triggerStatsPoll()
 		}
@@ -1159,7 +1159,7 @@ func (m Model) handleOverviewTabKey(k string) (tea.Model, tea.Cmd) {
 	switch k {
 	case "t":
 		m.overviewScope = m.overviewScope.Next()
-		m.setToast(ToastInfo, "Zeitraum: "+m.overviewScope.Label())
+		m.setToast(ToastInfo, data.Tr("Zeitraum: ", "Range: ")+m.overviewScope.Label())
 	case "j", "down":
 		if limit > 0 && m.overviewCursor < limit-1 {
 			m.overviewCursor++
@@ -1235,7 +1235,7 @@ func (m Model) handleCallsTabKey(k string) (tea.Model, tea.Cmd) {
 		m.callScroll = 0
 	case "i":
 		if m.width < 96 {
-			m.setToast(ToastInfo, "Split-Inspector benötigt mindestens 96 Spalten Breite.")
+			m.setToast(ToastInfo, data.Tr("Split-Inspector benötigt mindestens 96 Spalten Breite.", "Split inspector requires at least 96 columns."))
 			return m, nil
 		}
 		if m.inspectorVisible() {
@@ -1258,7 +1258,7 @@ func (m Model) handleCallsTabKey(k string) (tea.Model, tea.Cmd) {
 			m.callSearch = ""
 			m.callCursor = 0
 			m.callScroll = 0
-			m.setToast(ToastInfo, "Aufruf-Filter zurückgesetzt.")
+			m.setToast(ToastInfo, data.Tr("Aufruf-Filter zurückgesetzt.", "Call filters reset."))
 		}
 	case "enter":
 		if m.callCursor >= 0 && m.callCursor < len(calls) {
@@ -1355,7 +1355,7 @@ func (m *Model) activateAuditItem(sec int) {
 			m.activeTab = TabCalls
 			m.clampCursors()
 			m.syncSelectedCallKey()
-			m.setToast(ToastInfo, "Gefiltert auf Kostentreiber: "+slug.Key)
+			m.setToast(ToastInfo, data.Tr("Gefiltert auf Kostentreiber: ", "Filtered by cost driver: ")+slug.Key)
 		}
 	case 2:
 		items := m.auditAnomalyItems()
@@ -1412,7 +1412,7 @@ func (m Model) handleAuditTabKey(k string) (tea.Model, tea.Cmd) {
 		}
 		m.auditCursor = [4]int{}
 		m.auditScroll = [4]int{}
-		m.setToast(ToastInfo, fmt.Sprintf("Audit-Fenster: %d Tage (lädt…)", m.auditDays))
+		m.setToast(ToastInfo, fmt.Sprintf(data.Tr("Audit-Fenster: %d Tage (lädt…)", "Audit window: %d days (loading…)"), m.auditDays))
 		return m, m.triggerAuditPoll()
 	case "h", "left":
 		m.auditSection = (m.auditSection + 3) % 4
@@ -1450,7 +1450,7 @@ func (m *Model) jumpToWorkspaceCalls(wsName string) {
 	m.activeTab = TabCalls
 	m.clampCursors()
 	m.syncSelectedCallKey()
-	m.setToast(ToastInfo, "Gefiltert auf Workspace: "+m.callWs)
+	m.setToast(ToastInfo, data.Tr("Gefiltert auf Workspace: ", "Filtered by workspace: ")+m.callWs)
 }
 
 func (m Model) handleWorkspacesTabKey(k string) (tea.Model, tea.Cmd) {
@@ -1500,7 +1500,7 @@ func (m Model) handleWorkspacesTabKey(k string) (tea.Model, tea.Cmd) {
 		m.wsFilter = m.wsFilter.Next()
 		m.wsCursor = 0
 		m.wsScroll = 0
-		m.setToast(ToastInfo, "Workspace-Filter: "+m.wsFilter.Label())
+		m.setToast(ToastInfo, data.Tr("Workspace-Filter: ", "Workspace filter: ")+m.wsFilter.Label())
 	case "s":
 		m.wsSort = m.wsSort.Next()
 		m.wsSortRev = false
@@ -1524,7 +1524,7 @@ func (m Model) handleWorkspacesTabKey(k string) (tea.Model, tea.Cmd) {
 			m.wsFilter = WsFilterAll
 			m.wsCursor = 0
 			m.wsScroll = 0
-			m.setToast(ToastInfo, "Workspace-Filter zurückgesetzt.")
+			m.setToast(ToastInfo, data.Tr("Workspace-Filter zurückgesetzt.", "Workspace filters reset."))
 		}
 	case "enter":
 		if !m.wsFocusHealth && m.wsCursor >= 0 && m.wsCursor < len(ws) {

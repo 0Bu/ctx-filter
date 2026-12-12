@@ -5,7 +5,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/0Bu/ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/v3/internal/data"
 )
 
 type CallSort int
@@ -23,19 +23,19 @@ const (
 func (s CallSort) Label() string {
 	switch s {
 	case SortTime:
-		return "Zeit"
+		return data.Tr("Zeit", "Time")
 	case SortSaved:
-		return "Gespart"
+		return data.Tr("Gespart", "Saved")
 	case SortRaw:
-		return "Roh"
+		return data.Tr("Roh", "Raw")
 	case SortCost:
-		return "Kosten"
+		return data.Tr("Kosten", "Cost")
 	case SortDuration:
-		return "Dauer"
+		return data.Tr("Dauer", "Dur.")
 	case SortWorkspace:
 		return "Workspace"
 	default:
-		return "Zeit"
+		return data.Tr("Zeit", "Time")
 	}
 }
 
@@ -79,13 +79,13 @@ func (s WsSort) Label() string {
 	case WsSortCalls:
 		return "Calls"
 	case WsSortToday:
-		return "Heute"
+		return data.Tr("Heute", "Today")
 	case WsSortSaved:
-		return "Gespart"
+		return data.Tr("Gespart", "Saved")
 	case WsSortCost:
-		return "Kosten"
+		return data.Tr("Kosten", "Cost")
 	case WsSortNet5x:
-		return "Netto ×5"
+		return data.Tr("Netto ×5", "Net ×5")
 	case WsSortName:
 		return "Name"
 	default:
@@ -128,11 +128,11 @@ const (
 func (f WsFilter) Label() string {
 	switch f {
 	case WsFilterToday:
-		return "heute"
+		return data.Tr("heute", "today")
 	case WsFilterMin5:
-		return "≥5 Calls"
+		return data.Tr("≥5 Calls", "≥5 calls")
 	default:
-		return "alle"
+		return data.Tr("alle", "all")
 	}
 }
 

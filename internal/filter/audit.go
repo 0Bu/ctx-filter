@@ -8,7 +8,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/0Bu/ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/v3/internal/data"
 )
 
 const (
@@ -489,38 +489,46 @@ func FormatAuditText(rep AuditReport, color bool) string {
 
 	var out []string
 	out = append(out, fmt.Sprintf("%s  %s  %s",
-		c(fmt.Sprintf("ctx-filter Audit (%d Tage: %s .. %s)", rep.WindowDays, rep.FromDate, rep.ToDate), "1", "96"),
+		c(data.Trf("ctx-filter Audit (%d Tage: %s .. %s)", "ctx-filter Audit (%d days: %s .. %s)", rep.WindowDays, rep.FromDate, rep.ToDate), "1", "96"),
 		c("·  "+rep.OpenAIBadge, "36"),
-		c("·  Stand "+rep.GeneratedLocal, "90"),
+		c(data.Tr("·  Stand ", "·  As of ")+rep.GeneratedLocal, "90"),
 	))
 
 	if !rep.StatsReadable {
-		out = append(out, c("WARNUNG: Primäre Statistikdateien nicht lesbar (z. B. Sandbox-Zugriffsschutz): "+strings.Join(rep.UnreadablePaths, ", "), "33"))
+		out = append(out, c(data.Tr("WARNUNG: Primäre Statistikdateien nicht lesbar (z. B. Sandbox-Zugriffsschutz): ", "WARNING: Primary stats files unreadable (e.g. sandbox access restriction): ")+strings.Join(rep.UnreadablePaths, ", "), "33"))
 	}
 
 	l24 := rep.Last24h
 	wt := rep.WindowTotal
-	out = append(out, fmt.Sprintf("24h: %d Calls (%d Cloud / %d cache-hit %.1f%% / %d pass-strip %.1f%%) · Ersparnis %.1f%% (%s Tok) · Cost $%.4f · Cloud Ø %.2fs / p90 %.2fs",
+	out = append(out, data.Trf(
+		"24h: %d Calls (%d Cloud / %d cache-hit %.1f%% / %d pass-strip %.1f%%) · Ersparnis %.1f%% (%s Tok) · Cost $%.4f · Cloud Ø %.2fs / p90 %.2fs",
+		"24h: %d calls (%d cloud / %d cache-hit %.1f%% / %d pass-strip %.1f%%) · Saved %.1f%% (%s tok) · Cost $%.4f · Cloud avg %.2fs / p90 %.2fs",
 		l24.Calls, l24.CloudCalls, l24.CacheHits, l24.CacheHitPct, l24.PassStrip, l24.PassStripPct,
 		l24.SavedPct, formatCommaInt64(l24.SavedTokens), l24.CostUSD, l24.CloudAvgElapsedS, l24.CloudP90ElapsedS))
 	if l24.OpenAIStdCalls > 0 && l24.OpenAIFlexCalls > 0 {
-		out = append(out, fmt.Sprintf("  OpenAI 24h: std Ø %.2fs / p90 %.2fs (%d) · flex Ø %.2fs / p90 %.2fs (%d)",
+		out = append(out, data.Trf(
+			"  OpenAI 24h: std Ø %.2fs / p90 %.2fs (%d) · flex Ø %.2fs / p90 %.2fs (%d)",
+			"  OpenAI 24h: std avg %.2fs / p90 %.2fs (%d) · flex avg %.2fs / p90 %.2fs (%d)",
 			l24.OpenAIStdAvgElapsedS, l24.OpenAIStdP90ElapsedS, l24.OpenAIStdCalls,
 			l24.OpenAIFlexAvgElapsedS, l24.OpenAIFlexP90ElapsedS, l24.OpenAIFlexCalls))
 	}
-	out = append(out, fmt.Sprintf("%dd:  %d Calls (%d Cloud / %d cache-hit %.1f%% / %d pass-strip %.1f%%) · Ersparnis %.1f%% (%s Tok) · Cost $%.4f · Cloud Ø %.2fs / p90 %.2fs",
+	out = append(out, data.Trf(
+		"%dd:  %d Calls (%d Cloud / %d cache-hit %.1f%% / %d pass-strip %.1f%%) · Ersparnis %.1f%% (%s Tok) · Cost $%.4f · Cloud Ø %.2fs / p90 %.2fs",
+		"%dd:  %d calls (%d cloud / %d cache-hit %.1f%% / %d pass-strip %.1f%%) · Saved %.1f%% (%s tok) · Cost $%.4f · Cloud avg %.2fs / p90 %.2fs",
 		rep.WindowDays, wt.Calls, wt.CloudCalls, wt.CacheHits, wt.CacheHitPct, wt.PassStrip, wt.PassStripPct,
 		wt.SavedPct, formatCommaInt64(wt.SavedTokens), wt.CostUSD, wt.CloudAvgElapsedS, wt.CloudP90ElapsedS))
 
 	if len(rep.Daily) > 0 {
-		out = append(out, c("\nTagesverlauf:", "1"))
+		out = append(out, c(data.Tr("\nTagesverlauf:", "\nDaily Trends:"), "1"))
 		preW, costW := 7, 7
 		for _, d := range rep.Daily {
 			preW = maxInt(preW, len(formatCommaInt64(d.PrestripSavedTokens)))
 			costW = maxInt(costW, len(fmt.Sprintf("%.4f", d.CostUSD)))
 		}
 		for _, d := range rep.Daily {
-			out = append(out, fmt.Sprintf("  %s  %4d Calls (%3d Cloud, %3d Cache, %3d Strip)  Ersparnis %5.1f%%  Prestrip %*s Tok  Ø %5.2fs  p90 %5.2fs  $%*s",
+			out = append(out, data.Trf(
+				"  %s  %4d Calls (%3d Cloud, %3d Cache, %3d Strip)  Ersparnis %5.1f%%  Prestrip %*s Tok  Ø %5.2fs  p90 %5.2fs  $%*s",
+				"  %s  %4d calls (%3d cloud, %3d cache, %3d strip)  Saved %5.1f%%  Prestrip %*s tok  avg %5.2fs  p90 %5.2fs  $%*s",
 				d.Date, d.Calls, d.CloudCalls, d.CacheHits, d.PassStrip, d.SavedPct,
 				preW, formatCommaInt64(d.PrestripSavedTokens), d.AvgElapsedS, d.P90ElapsedS,
 				costW, fmt.Sprintf("%.4f", d.CostUSD)))
@@ -528,28 +536,37 @@ func FormatAuditText(rep AuditReport, color bool) string {
 	}
 
 	if len(rep.TopByCost) > 0 {
-		out = append(out, c("\nTop-Kostentreiber (nach cmd_slug / Modus):", "1"))
+		out = append(out, c(data.Tr("\nTop-Kostentreiber (nach cmd_slug / Modus):", "\nTop Cost Drivers (by cmd_slug / mode):"), "1"))
 		keyW, drvCostW := 24, 7
 		for _, s := range rep.TopByCost {
 			keyW = maxInt(keyW, len([]rune(s.Key)))
 			drvCostW = maxInt(drvCostW, len(fmt.Sprintf("%.4f", s.CostUSD)))
 		}
 		for _, s := range rep.TopByCost {
-			out = append(out, fmt.Sprintf("  %-*s  %4d Calls (%3d Cloud)  Ersparnis %5.1f%%  p90 %5.2fs  $%*s",
+			out = append(out, data.Trf(
+				"  %-*s  %4d Calls (%3d Cloud)  Ersparnis %5.1f%%  p90 %5.2fs  $%*s",
+				"  %-*s  %4d calls (%3d cloud)  Saved %5.1f%%  p90 %5.2fs  $%*s",
 				keyW, s.Key, s.Calls, s.CloudCalls, s.SavedPct, s.P90ElapsedS,
 				drvCostW, fmt.Sprintf("%.4f", s.CostUSD)))
 		}
 	}
 
 	anom := rep.Anomalies24h
-	out = append(out, fmt.Sprintf("\nAnomalien (24h): >60k Post-Prestrip=%d · <20%% Ersparnis=%d · >20s Slow=%d · Duplikat-Verdacht=%d · Spool=%d · Tee-Logs=%d",
+	out = append(out, data.Trf(
+		"\nAnomalien (24h): >60k Post-Prestrip=%d · <20%% Ersparnis=%d · >20s Slow=%d · Duplikat-Verdacht=%d · Spool=%d · Tee-Logs=%d",
+		"\nAnomalies (24h): >60k post-prestrip=%d · <20%% saved=%d · >20s slow=%d · duplicate-suspect=%d · spool=%d · tee-logs=%d",
 		len(anom.LargePayloads), len(anom.LowSavings), len(anom.SlowCalls), anom.DuplicateSuspects, rep.Spool.Pending, len(rep.TeeFiles)))
 
 	au := rep.AgentUsage
 	if !au.Readable {
-		out = append(out, c(fmt.Sprintf("Agenten-Nutzung (%dh): Transkripte nicht lesbar (z. B. Sandbox): %s", au.WindowHours, au.UnreadablePath), "33"))
+		out = append(out, c(data.Trf(
+			"Agenten-Nutzung (%dh): Transkripte nicht lesbar (z. B. Sandbox): %s",
+			"Agent usage (%dh): transcripts unreadable (e.g. sandbox): %s",
+			au.WindowHours, au.UnreadablePath), "33"))
 	} else {
-		out = append(out, fmt.Sprintf("Agenten-Nutzung (%dh): %d/%d Sessions mit Filter · %d Filter-Calls (%d Flex, %d Legacy) · %d schwere Calls ohne Filter · %d große read_file · Tee %d/%d geöffnet · %d Research-Sub ohne Flash",
+		out = append(out, data.Trf(
+			"Agenten-Nutzung (%dh): %d/%d Sessions mit Filter · %d Filter-Calls (%d Flex, %d Legacy) · %d schwere Calls ohne Filter · %d große read_file · Tee %d/%d geöffnet · %d Research-Sub ohne Flash",
+			"Agent usage (%dh): %d/%d sessions using filter · %d filter calls (%d flex, %d legacy) · %d heavy calls without filter · %d large read_file · tee %d/%d opened · %d research sub without flash",
 			au.WindowHours, au.SessionsUsingFilter, au.SessionsScanned, au.FilterInvocations, au.FlexInvocations,
 			au.LegacyNameCalls, au.UnwrappedHeavyCommands, au.LargeReadFileCalls, au.TeeOpenedByAgent, au.TeeEmitted, au.ResearchNonFlashSub))
 		for _, sig := range au.CoachingSignals {

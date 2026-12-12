@@ -12,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"syscall"
+
+	"github.com/0Bu/ctx-filter/v3/internal/data"
 )
 
 var (
@@ -390,7 +392,10 @@ func resolveSelfCtxBin() string {
 
 // RunRewriteCLI handles `ctx rewrite [--check] [--cwd DIR] [--bin PATH] <cmd...>`.
 func RunRewriteCLI(rest []string, stdout, stderr io.Writer) int {
-	usage := "Usage: ctx rewrite [--check] [--cwd DIR] [--bin PATH] <befehl...>"
+	usage := data.Tr(
+		"Usage: ctx rewrite [--check] [--cwd DIR] [--bin PATH] <befehl...>",
+		"Usage: ctx rewrite [--check] [--cwd DIR] [--bin PATH] <command...>",
+	)
 	checkOnly := false
 	cwd := SafeGetcwd()
 	ctxBin := "ctx"
@@ -686,21 +691,33 @@ func EvaluateReadFileGuard(args map[string]any, cwd, ctxBin string) string {
 	base := filepath.Base(resolvedPath)
 	if strings.Contains(slashPath, "/tee/") && strings.HasSuffix(strings.ToLower(resolvedPath), ".log") {
 		return fmt.Sprintf(
-			"[ctx] Tee-Log %s nicht großflächig per read_file laden (%d Zeilen angefordert, Limit %d). "+
-				"Nutze `%s tee search latest \"<muster>\"` oder begrenze StartLine/EndLine (<= 150 Zeilen). Opt-out: CTX_FILTER_NO_READ_GUARD=1",
+			data.Tr(
+				"[ctx] Tee-Log %s nicht großflächig per read_file laden (%d Zeilen angefordert, Limit %d). "+
+					"Nutze `%s tee search latest \"<muster>\"` oder begrenze StartLine/EndLine (<= 150 Zeilen). Opt-out: CTX_FILTER_NO_READ_GUARD=1",
+				"[ctx] Do not load tee log %s broadly via read_file (%d lines requested, limit %d). "+
+					"Use `%s tee search latest \"<pattern>\"` or bound StartLine/EndLine (<= 150 lines). Opt-out: CTX_FILTER_NO_READ_GUARD=1",
+			),
 			base, effectiveSpan, limit, bin,
 		)
 	}
 	if isLogOrDiff {
 		return fmt.Sprintf(
-			"[ctx] Große Log-/Diff-/Output-Datei %s nicht direkt per read_file laden (%d Zeilen angefordert, Limit %d). "+
-				"Nutze `%s read -q \"<frage>\" %s` oder `%s log %s` (oder StartLine/EndLine <= 150). Opt-out: CTX_FILTER_NO_READ_GUARD=1",
+			data.Tr(
+				"[ctx] Große Log-/Diff-/Output-Datei %s nicht direkt per read_file laden (%d Zeilen angefordert, Limit %d). "+
+					"Nutze `%s read -q \"<frage>\" %s` oder `%s log %s` (oder StartLine/EndLine <= 150). Opt-out: CTX_FILTER_NO_READ_GUARD=1",
+				"[ctx] Do not load large log/diff/output file %s directly via read_file (%d lines requested, limit %d). "+
+					"Use `%s read -q \"<question>\" %s` or `%s log %s` (or StartLine/EndLine <= 150). Opt-out: CTX_FILTER_NO_READ_GUARD=1",
+			),
 			base, effectiveSpan, limit, bin, base, bin, base,
 		)
 	}
 	return fmt.Sprintf(
-		"[ctx] Große Datei %s nicht unbegrenzt per read_file laden (%d Zeilen angefordert, Limit %d). "+
-			"Nutze zuerst `%s map %s` oder `%s read -q \"<frage>\" %s`, oder begrenze StartLine/EndLine auf <= 150 Zeilen. Opt-out: CTX_FILTER_NO_READ_GUARD=1",
+		data.Tr(
+			"[ctx] Große Datei %s nicht unbegrenzt per read_file laden (%d Zeilen angefordert, Limit %d). "+
+				"Nutze zuerst `%s map %s` oder `%s read -q \"<frage>\" %s`, oder begrenze StartLine/EndLine auf <= 150 Zeilen. Opt-out: CTX_FILTER_NO_READ_GUARD=1",
+			"[ctx] Do not load large file %s unbounded via read_file (%d lines requested, limit %d). "+
+				"Use `%s map %s` or `%s read -q \"<question>\" %s` first, or bound StartLine/EndLine to <= 150 lines. Opt-out: CTX_FILTER_NO_READ_GUARD=1",
+		),
 		base, effectiveSpan, limit, bin, base, bin, base,
 	)
 }
@@ -729,7 +746,7 @@ func RunHookCLI(rest []string, stdin io.Reader, stdout, stderr io.Writer) int {
 			ctxBin = strings.SplitN(a, "=", 2)[1]
 		default:
 			if i == 0 && !strings.HasPrefix(a, "-") {
-				fmt.Fprintf(stderr, "[ctx] Unbekanntes Hook-Format: %s\n%s\n", a, usage)
+				fmt.Fprintf(stderr, data.Tr("[ctx] Unbekanntes Hook-Format: %s\n%s\n", "[ctx] Unknown hook format: %s\n%s\n"), a, usage)
 				return 1
 			}
 		}

@@ -29,7 +29,7 @@ func TestMapOmissionNoticeFitsLineLimit(t *testing.T) {
 	var out, stderr bytes.Buffer
 	rc := RunMapMode([]string{"--max-lines", "20", first, second}, &out, &stderr)
 	if rc != 0 || strings.Count(out.String(), "\n") != 20 ||
-		!strings.Contains(out.String(), "Dateien gekürzt") || !strings.Contains(out.String(), "Example0") {
+		!strings.Contains(out.String(), "files omitted") || !strings.Contains(out.String(), "Example0") {
 		t.Fatalf("unexpected map output: code=%d stdout=%q stderr=%q", rc, &out, &stderr)
 	}
 }

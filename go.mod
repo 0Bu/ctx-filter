@@ -1,4 +1,4 @@
-module github.com/0Bu/ctx-filter
+module github.com/0Bu/ctx-filter/v3
 
 go 1.24.2
 

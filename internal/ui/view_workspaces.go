@@ -7,7 +7,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/0Bu/ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/v3/internal/data"
 )
 
 func (m Model) renderWorkspacesTab() string {
@@ -57,7 +57,7 @@ func (m Model) renderWorkspacePanel(
 		if len(ws) > 0 {
 			posTxt = fmt.Sprintf("%d–%d/%d", scroll+1, minInt(len(ws), scroll+page), len(ws))
 		}
-		titleR = m.styles.Muted.Render(posTxt + " · [Enter] Aufrufe")
+		titleR = m.styles.Muted.Render(posTxt + data.Tr(" · [Enter] Aufrufe", " · [Enter] Calls"))
 	}
 
 	colHdr := func(name string, s WsSort, w int, right bool) string {
@@ -76,16 +76,16 @@ func (m Model) renderWorkspacePanel(
 		colHdr("CALLS", WsSortCalls, cols.callsW, true),
 	}
 	if cols.showToday {
-		hdrParts = append(hdrParts, colHdr("HEU", WsSortToday, cols.todayW, true))
+		hdrParts = append(hdrParts, colHdr(data.Tr("HEU", "TOD"), WsSortToday, cols.todayW, true))
 	}
-	hdrParts = append(hdrParts, colHdr("GESPART", WsSortSaved, cols.savW, true))
+	hdrParts = append(hdrParts, colHdr(data.Tr("GESPART", "SAVED"), WsSortSaved, cols.savW, true))
 	if cols.showBar {
-		hdrParts = append(hdrParts, PadRight("QUOTE", cols.barW), PadLeft("%", cols.pctW))
+		hdrParts = append(hdrParts, PadRight(data.Tr("QUOTE", "RATIO"), cols.barW), PadLeft("%", cols.pctW))
 	}
 	if cols.showCost {
-		hdrParts = append(hdrParts, colHdr("KOSTEN", WsSortCost, cols.costW, true))
+		hdrParts = append(hdrParts, colHdr(data.Tr("KOSTEN", "COST"), WsSortCost, cols.costW, true))
 	}
-	hdrParts = append(hdrParts, colHdr("NETTO ×5", WsSortNet5x, cols.netW, true))
+	hdrParts = append(hdrParts, colHdr(data.Tr("NETTO ×5", "NET ×5"), WsSortNet5x, cols.netW, true))
 
 	hdrLine := m.styles.TableHeaderRow.Render(PadOrTruncateANSI("  "+strings.Join(hdrParts, " "), cols.contentMax)) + " "
 
@@ -94,7 +94,7 @@ func (m Model) renderWorkspacePanel(
 
 	sb := RenderScrollbar(len(ws), page, scroll, m.styles)
 	if len(ws) == 0 {
-		lines = append(lines, m.styles.Muted.Render("  Keine Workspaces gefunden ([f] Filter / [Esc] Reset)."))
+		lines = append(lines, m.styles.Muted.Render(data.Tr("  Keine Workspaces gefunden ([f] Filter / [Esc] Reset).", "  No workspaces found ([f] filter / [Esc] reset).")))
 	} else {
 		end := minInt(len(ws), scroll+page)
 		for rowIdx := 0; rowIdx < page; rowIdx++ {
@@ -194,13 +194,13 @@ func (m Model) buildHealthLines(avail int) []string {
 		lines = append(lines, "  "+continuation)
 	}
 
-	oaKey := m.styles.Error.Render("fehlt")
+	oaKey := m.styles.Error.Render(data.Tr("fehlt", "missing"))
 	if m.snap.Providers.OpenAI.KeyOK {
-		oaKey = m.styles.Success.Render("aktiv")
+		oaKey = m.styles.Success.Render(data.Tr("aktiv", "active"))
 	}
-	orKey := m.styles.Error.Render("fehlt")
+	orKey := m.styles.Error.Render(data.Tr("fehlt", "missing"))
 	if m.snap.Providers.OpenRouter.KeyOK {
-		orKey = m.styles.Success.Render("aktiv")
+		orKey = m.styles.Success.Render(data.Tr("aktiv", "active"))
 	}
 	appendWrap(fmt.Sprintf("API-Keys     OpenAI %s", oaKey), fmt.Sprintf("· OpenRouter %s", orKey))
 
@@ -222,7 +222,7 @@ func (m Model) buildHealthLines(avail int) []string {
 				}
 				appendWrap(
 					fmt.Sprintf("OR-Credits   $%s %s", tot, m.balance.Currency),
-					fmt.Sprintf("(Ges %s · Used $%s)  [r]", "$"+lim, usd),
+					fmt.Sprintf(data.Tr("(Ges %s · Used $%s)  [r]", "(Tot %s · Used $%s)  [r]"), "$"+lim, usd),
 				)
 			case "key_limit":
 				tot := "0.00"
@@ -239,7 +239,7 @@ func (m Model) buildHealthLines(avail int) []string {
 				}
 				appendWrap(
 					fmt.Sprintf("OR-Balance   $%s %s", tot, m.balance.Currency),
-					fmt.Sprintf("(Heu $%s · Ges $%s)  [r]", day, used),
+					fmt.Sprintf(data.Tr("(Heu $%s · Ges $%s)  [r]", "(Tod $%s · Tot $%s)  [r]"), day, used),
 				)
 			default:
 				day := "0.00"
@@ -251,8 +251,8 @@ func (m Model) buildHealthLines(avail int) []string {
 					used = *m.balance.Usage
 				}
 				appendWrap(
-					fmt.Sprintf("OR-Usage     Heu $%s · Ges $%s", day, used),
-					"(kein Limit)  [r]",
+					fmt.Sprintf(data.Tr("OR-Usage     Heu $%s · Ges $%s", "OR-Usage     Tod $%s · Tot $%s"), day, used),
+					data.Tr("(kein Limit)  [r]", "(no limit)  [r]"),
 				)
 			}
 		} else if m.balance.Error != nil {
@@ -272,17 +272,17 @@ func (m Model) buildHealthLines(avail int) []string {
 	}
 	if sp.Pending > 0 {
 		appendWrap(
-			m.styles.Warning.Render(fmt.Sprintf("Spool        %d offen (%s)", sp.Pending, spByProv)),
+			m.styles.Warning.Render(fmt.Sprintf(data.Tr("Spool        %d offen (%s)", "Spool        %d pending (%s)"), sp.Pending, spByProv)),
 			m.styles.Warning.Render(" [d] drain"),
 		)
 	} else {
 		appendWrap(
-			fmt.Sprintf("Spool        %s (%s)", m.styles.Success.Render("0 offen"), spByProv),
+			fmt.Sprintf("Spool        %s (%s)", m.styles.Success.Render(data.Tr("0 offen", "0 pending")), spByProv),
 			" [d]",
 		)
 	}
 
-	cdText := m.styles.Success.Render("keine aktiv")
+	cdText := m.styles.Success.Render(data.Tr("keine aktiv", "none active"))
 	var cdList []string
 	if cd := m.snap.Providers.OpenRouter.Cooldown; cd != nil {
 		cdList = append(cdList, fmt.Sprintf("OR %s (%s)", cd.RemainingLabel, Truncate(cd.Reason, 16)))
@@ -300,7 +300,7 @@ func (m Model) buildHealthLines(avail int) []string {
 	}
 
 	if !m.hasLock {
-		errPart := m.styles.Muted.Render("lädt…")
+		errPart := m.styles.Muted.Render(data.Tr("lädt…", "loading…"))
 		if m.lockErr != "" {
 			errPart = m.styles.Error.Render(Truncate(m.lockErr, maxInt(10, avail-15)))
 		}
@@ -309,17 +309,17 @@ func (m Model) buildHealthLines(avail int) []string {
 		if m.lockStatus.ActiveLock != nil {
 			lk := m.lockStatus.ActiveLock
 			appendWrap(
-				fmt.Sprintf("Repair-Lock  %s · Owner=%s", m.styles.Warning.Render("AKTIV"), Truncate(lk.Owner, 14)),
+				fmt.Sprintf("Repair-Lock  %s · Owner=%s", m.styles.Warning.Render(data.Tr("AKTIV", "ACTIVE")), Truncate(lk.Owner, 14)),
 				"· "+Truncate(lk.Reason, maxInt(14, avail-4)),
 			)
 		} else if m.lockStatus.UnfixableCacheActive {
 			appendWrap(
-				"Repair-Lock  frei · "+m.styles.Error.Render("unfixable-Cache AKTIV"),
-				" [x] leeren",
+				data.Tr("Repair-Lock  frei · ", "Repair-Lock  free · ")+m.styles.Error.Render(data.Tr("unfixable-Cache AKTIV", "unfixable cache ACTIVE")),
+				data.Tr(" [x] leeren", " [x] clear"),
 			)
 		} else {
 			appendWrap(
-				"Repair-Lock  "+m.styles.Success.Render("frei")+" · Cache: inaktiv",
+				"Repair-Lock  "+m.styles.Success.Render(data.Tr("frei", "free"))+data.Tr(" · Cache: inaktiv", " · Cache: inactive"),
 				" [x]",
 			)
 		}
@@ -383,7 +383,7 @@ func (m Model) renderHealthPanel(outerW, outerH, contentCap int, active bool) st
 	if len(allLines) > contentCap {
 		titleR = m.styles.Muted.Render(fmt.Sprintf("%d–%d/%d [h/l]", scroll+1, minInt(len(allLines), scroll+contentCap), len(allLines)))
 	} else {
-		titleR = m.styles.Muted.Render("[h/l] Fokus")
+		titleR = m.styles.Muted.Render(data.Tr("[h/l] Fokus", "[h/l] Focus"))
 	}
 	return RenderTitledBox(
 		m.styles.Accent.Render("System-Health & Repair-Lock"),

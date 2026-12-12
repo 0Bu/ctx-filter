@@ -37,7 +37,7 @@ func TestRunBinaryCapturePreservesSmallOutputAndRejectsOverflow(t *testing.T) {
 			if code != tc.exitCode || !bytes.Equal(out.Bytes(), tc.wantBytes) {
 				t.Fatalf("exit=%d, stdout length=%d, stderr=%q", code, out.Len(), stderr.String())
 			}
-			if tc.exitCode != 0 && !strings.Contains(stderr.String(), "Ausgabelimit") {
+			if tc.exitCode != 0 && !strings.Contains(stderr.String(), "output limit") {
 				t.Fatalf("missing capture-limit diagnostic: %q", stderr.String())
 			}
 		})
@@ -53,7 +53,7 @@ func TestRunArchivesInterruptedTextOutput(t *testing.T) {
 			[]string{"ctx", "run", "sh", "-c", `printf 'interrupted task output\n'; kill -INT "$PPID"; exec sleep 15`},
 			nil, false, &out, false, &stderr, nil,
 		)
-		if code != 130 || !strings.Contains(stderr.String(), "[Roh-Log:") {
+		if code != 130 || !strings.Contains(stderr.String(), "[Raw-Log:") {
 			t.Fatalf("exit=%d, stdout=%q, stderr=%q", code, out.String(), stderr.String())
 		}
 		logs, err := filepath.Glob(filepath.Join(stateDir, "tee", "*.log"))
@@ -96,7 +96,7 @@ func TestDiffUsesGitWithDevNullButNotAnEmptyPipe(t *testing.T) {
 		stderr.Reset()
 		code := RunCLI([]string{"ctx", mode}, pr, false, &out, false, &stderr, nil)
 		pr.Close()
-		if code != 0 || stderr.Len() != 0 || !strings.Contains(out.String(), "Kein Diff") {
+		if code != 0 || stderr.Len() != 0 || !strings.Contains(out.String(), "No diff") {
 			t.Fatalf("%s with empty pipe: exit=%d, stdout=%q, stderr=%q", mode, code, &out, &stderr)
 		}
 	}
@@ -107,7 +107,7 @@ func TestLogRejectsBinaryPrefixBeyondRetention(t *testing.T) {
 	input := append([]byte{0}, bytes.Repeat([]byte{'a'}, MaxCaptureBytes)...)
 	var out, stderr bytes.Buffer
 	code := RunCLI([]string{"ctx", "log"}, bytes.NewReader(input), false, &out, false, &stderr, nil)
-	if code != 1 || out.Len() != 0 || !strings.Contains(stderr.String(), "Binärdaten") {
+	if code != 1 || out.Len() != 0 || !strings.Contains(stderr.String(), "Binary data") {
 		t.Fatalf("exit=%d, stdout length=%d, stderr=%q", code, out.Len(), &stderr)
 	}
 }
@@ -216,7 +216,7 @@ func TestHygieneExitsOneWhenDiffWithheld(t *testing.T) {
 			uploaded = false
 			var out, stderr bytes.Buffer
 			code := RunCLI([]string{"ctx", "hygiene"}, strings.NewReader(tc.diff), false, &out, false, &stderr, nil)
-			if code != 1 || uploaded || !strings.Contains(stderr.String(), "Hygiene-Prüfung unvollständig") {
+			if code != 1 || uploaded || !strings.Contains(stderr.String(), "Hygiene check incomplete") {
 				t.Fatalf("hygiene withheld %s: code=%d uploaded=%v stdout=%q stderr=%q", tc.name, code, uploaded, &out, &stderr)
 			}
 		})

@@ -16,7 +16,7 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/0Bu/ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/v3/internal/data"
 )
 
 const (
@@ -28,21 +28,21 @@ const (
 
 func ensureSafeRepairDir(stateDir string) error {
 	if err := os.MkdirAll(stateDir, 0o700); err != nil {
-		return fmt.Errorf("Repair-State-Dir nicht erreichbar (%s): %w", stateDir, err)
+		return fmt.Errorf(data.Tr("Repair-State-Dir nicht erreichbar (%s): %w", "Repair state dir unreachable (%s): %w"), stateDir, err)
 	}
 	st, err := os.Lstat(stateDir)
 	if err != nil {
-		return fmt.Errorf("Repair-State-Dir nicht erreichbar (%s): %w", stateDir, err)
+		return fmt.Errorf(data.Tr("Repair-State-Dir nicht erreichbar (%s): %w", "Repair state dir unreachable (%s): %w"), stateDir, err)
 	}
 	if !st.IsDir() || (st.Mode()&os.ModeSymlink) != 0 {
-		return fmt.Errorf("Repair-State-Dir ist kein echtes Verzeichnis (Symlink?): %s", stateDir)
+		return fmt.Errorf(data.Tr("Repair-State-Dir ist kein echtes Verzeichnis (Symlink?): %s", "Repair state dir is not a real directory (symlink?): %s"), stateDir)
 	}
 	if sys, ok := st.Sys().(*syscall.Stat_t); ok && int(sys.Uid) != os.Getuid() {
-		return fmt.Errorf("Repair-State-Dir gehört nicht UID %d (gefunden: %d): %s", os.Getuid(), sys.Uid, stateDir)
+		return fmt.Errorf(data.Tr("Repair-State-Dir gehört nicht UID %d (gefunden: %d): %s", "Repair state dir not owned by UID %d (found: %d): %s"), os.Getuid(), sys.Uid, stateDir)
 	}
 	if st.Mode().Perm() != 0o700 {
 		if err := os.Chmod(stateDir, 0o700); err != nil {
-			return fmt.Errorf("Konnte Rechte 0700 für %s nicht setzen: %w", stateDir, err)
+			return fmt.Errorf(data.Tr("Konnte Rechte 0700 für %s nicht setzen: %w", "Could not set 0700 permissions on %s: %w"), stateDir, err)
 		}
 	}
 	return nil
@@ -56,19 +56,19 @@ func withRepairStateMutex(fn func(stateDir string) error) error {
 	mutexPath := filepath.Join(stateDir, "mutex.lock")
 	fd, err := syscall.Open(mutexPath, syscall.O_CREAT|syscall.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
-		return fmt.Errorf("Konnte Mutex-Datei nicht öffnen (%s): %w", mutexPath, err)
+		return fmt.Errorf(data.Tr("Konnte Mutex-Datei nicht öffnen (%s): %w", "Could not open mutex file (%s): %w"), mutexPath, err)
 	}
 	defer func() { _ = syscall.Close(fd) }()
 
 	var st syscall.Stat_t
 	if err := syscall.Fstat(fd, &st); err != nil {
-		return fmt.Errorf("Unsichere Mutex-Datei (%s): %w", mutexPath, err)
+		return fmt.Errorf(data.Tr("Unsichere Mutex-Datei (%s): %w", "Unsafe mutex file (%s): %w"), mutexPath, err)
 	}
 	if (st.Mode&syscall.S_IFMT) != syscall.S_IFREG || int(st.Uid) != os.Getuid() {
-		return fmt.Errorf("Unsichere Mutex-Datei: %s", mutexPath)
+		return fmt.Errorf(data.Tr("Unsichere Mutex-Datei: %s", "Unsafe mutex file: %s"), mutexPath)
 	}
 	if err := syscall.Flock(fd, syscall.LOCK_EX); err != nil {
-		return fmt.Errorf("Lock auf Mutex-Datei fehlgeschlagen (%s): %w", mutexPath, err)
+		return fmt.Errorf(data.Tr("Lock auf Mutex-Datei fehlgeschlagen (%s): %w", "Lock on mutex file failed (%s): %w"), mutexPath, err)
 	}
 	defer func() { _ = syscall.Flock(fd, syscall.LOCK_UN) }()
 
@@ -239,13 +239,13 @@ func parseRepairStringAndFloatFlags(args []string) (map[string]string, map[strin
 		}
 		if strings.HasPrefix(tok, "--") {
 			if i+1 >= len(args) {
-				return nil, nil, fmt.Errorf("Option %s erwartet einen Wert", tok)
+				return nil, nil, fmt.Errorf(data.Tr("Option %s erwartet einen Wert", "Option %s expects a value"), tok)
 			}
 			vals[tok] = args[i+1]
 			i++
 			continue
 		}
-		return nil, nil, fmt.Errorf("Unbekanntes Argument: %s", tok)
+		return nil, nil, fmt.Errorf(data.Tr("Unbekanntes Argument: %s", "Unknown argument: %s"), tok)
 	}
 	return vals, bools, nil
 }
@@ -257,7 +257,7 @@ func parsePositiveOrZeroFloat(vals map[string]string, key string, def, minVal fl
 	}
 	v, err := strconv.ParseFloat(strings.TrimSpace(raw), 64)
 	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-		return 0, fmt.Errorf("Ungültiger Zahlenwert für %s: %q", key, raw)
+		return 0, fmt.Errorf(data.Tr("Ungültiger Zahlenwert für %s: %q", "Invalid numeric value for %s: %q"), key, raw)
 	}
 	if v < minVal {
 		v = minVal
@@ -283,7 +283,7 @@ func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 		owner := strings.TrimSpace(vals["--owner"])
 		reason := strings.TrimSpace(vals["--reason"])
 		if owner == "" || reason == "" {
-			fmt.Fprintln(stderr, "[ctx] repair-lock acquire erfordert --owner und --reason")
+			fmt.Fprintln(stderr, data.Tr("[ctx] repair-lock acquire erfordert --owner und --reason", "[ctx] repair-lock acquire requires --owner and --reason"))
 			return 2
 		}
 		ttl, err := parsePositiveOrZeroFloat(vals, "--ttl", DefaultRepairLockTTLS, 1.0)
@@ -359,7 +359,7 @@ func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		if ioErr != nil {
-			fmt.Fprintf(stderr, "[ctx] repair-lock I/O Fehler: %v\n", ioErr)
+			fmt.Fprintf(stderr, data.Tr("[ctx] repair-lock I/O Fehler: %v\n", "[ctx] repair-lock I/O error: %v\n"), ioErr)
 			return 2
 		}
 		return exitCode
@@ -367,7 +367,7 @@ func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 	case "heartbeat":
 		token := vals["--token"]
 		if strings.TrimSpace(token) == "" {
-			fmt.Fprintln(stderr, "[ctx] repair-lock heartbeat erfordert --token")
+			fmt.Fprintln(stderr, data.Tr("[ctx] repair-lock heartbeat erfordert --token", "[ctx] repair-lock heartbeat requires --token"))
 			return 2
 		}
 		ttl, err := parsePositiveOrZeroFloat(vals, "--ttl", DefaultRepairLockTTLS, 1.0)
@@ -381,12 +381,12 @@ func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 			lockPath := filepath.Join(stateDir, "lock.json")
 			lockData, _ := readRepairJSONFile[data.RepairLock](lockPath)
 			if lockData == nil || lockData.Token == "" {
-				emitRepairJSON(stdout, map[string]any{"state": "error", "error": "Kein aktiver Lock vorhanden"})
+				emitRepairJSON(stdout, map[string]any{"state": "error", "error": data.Tr("Kein aktiver Lock vorhanden", "No active lock present")})
 				exitCode = 1
 				return nil
 			}
 			if subtle.ConstantTimeCompare([]byte(lockData.Token), []byte(token)) != 1 {
-				emitRepairJSON(stdout, map[string]any{"state": "error", "error": "Lock-Token stimmt nicht überein"})
+				emitRepairJSON(stdout, map[string]any{"state": "error", "error": data.Tr("Lock-Token stimmt nicht überein", "Lock token mismatch")})
 				exitCode = 1
 				return nil
 			}
@@ -405,7 +405,7 @@ func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		if ioErr != nil {
-			fmt.Fprintf(stderr, "[ctx] repair-lock I/O Fehler: %v\n", ioErr)
+			fmt.Fprintf(stderr, data.Tr("[ctx] repair-lock I/O Fehler: %v\n", "[ctx] repair-lock I/O error: %v\n"), ioErr)
 			return 2
 		}
 		return exitCode
@@ -413,13 +413,13 @@ func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 	case "release":
 		status := strings.TrimSpace(vals["--status"])
 		if status != "fixed" && status != "unfixable" && status != "aborted" {
-			fmt.Fprintln(stderr, "[ctx] repair-lock release erfordert --status fixed|unfixable|aborted")
+			fmt.Fprintln(stderr, data.Tr("[ctx] repair-lock release erfordert --status fixed|unfixable|aborted", "[ctx] repair-lock release requires --status fixed|unfixable|aborted"))
 			return 2
 		}
 		token := vals["--token"]
 		force := bools["--force"]
 		if !force && strings.TrimSpace(token) == "" {
-			emitRepairJSON(stdout, map[string]any{"state": "error", "error": "--token oder --force erforderlich"})
+			emitRepairJSON(stdout, map[string]any{"state": "error", "error": data.Tr("--token oder --force erforderlich", "--token or --force required")})
 			return 1
 		}
 		summary := vals["--summary"]
@@ -431,12 +431,12 @@ func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 			lockData, lockExisted := readRepairJSONFile[data.RepairLock](lockPath)
 			if !force {
 				if !lockExisted || lockData == nil {
-					emitRepairJSON(stdout, map[string]any{"state": "error", "error": "Kein aktiver Lock vorhanden"})
+					emitRepairJSON(stdout, map[string]any{"state": "error", "error": data.Tr("Kein aktiver Lock vorhanden", "No active lock present")})
 					exitCode = 1
 					return nil
 				}
 				if subtle.ConstantTimeCompare([]byte(lockData.Token), []byte(token)) != 1 {
-					emitRepairJSON(stdout, map[string]any{"state": "error", "error": "Lock-Token stimmt nicht überein"})
+					emitRepairJSON(stdout, map[string]any{"state": "error", "error": data.Tr("Lock-Token stimmt nicht überein", "Lock token mismatch")})
 					exitCode = 1
 					return nil
 				}
@@ -480,7 +480,7 @@ func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 			return 2
 		}
 		if ioErr != nil {
-			fmt.Fprintf(stderr, "[ctx] repair-lock I/O Fehler: %v\n", ioErr)
+			fmt.Fprintf(stderr, data.Tr("[ctx] repair-lock I/O Fehler: %v\n", "[ctx] repair-lock I/O error: %v\n"), ioErr)
 			return 2
 		}
 		return exitCode
@@ -582,7 +582,7 @@ func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 		return 0
 
 	default:
-		fmt.Fprintf(stderr, "[ctx] Unbekannter repair-lock Befehl %q\n", sub)
+		fmt.Fprintf(stderr, data.Tr("[ctx] Unbekannter repair-lock Befehl %q\n", "[ctx] Unknown repair-lock command %q\n"), sub)
 		return 2
 	}
 }

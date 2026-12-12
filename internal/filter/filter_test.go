@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/0Bu/ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/v3/internal/data"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -217,7 +217,7 @@ func TestPrestripBuildLogAndDiff(t *testing.T) {
 	lines = append(lines, "\x1b[31msrc/main.c:42:5: error: undeclared identifier 'x'\x1b[0m")
 	lines = append(lines, "ninja: build stopped: subcommand failed.")
 	out := string(PrestripBuildLog([]byte(strings.Join(lines, "\n"))))
-	if !strings.Contains(out, "Fortschritts-/Noise-Zeilen lokal entfernt") {
+	if !strings.Contains(out, "progress/noise lines stripped locally") {
 		t.Fatalf("expected prestrip header, got:\n%s", out)
 	}
 	if !strings.Contains(out, "src/main.c:42:5: error:") {
@@ -420,7 +420,7 @@ func TestBackendsAndFallbackWithHTTPTest(t *testing.T) {
 	RecordQuotaCooldown("openai", "insufficient_quota")
 	beforeOA := oaCalls.Load()
 	res2, reason2 := InvokeWithFallback(context.Background(), "openrouter", true, "noch ein text", 50, "run", &stderr)
-	if res2 != nil || !strings.Contains(reason2, "Beide Backends im Quota-/Budget-Cooldown") || oaCalls.Load() != beforeOA {
+	if res2 != nil || !strings.Contains(reason2, "Both backends in quota/budget cooldown") || oaCalls.Load() != beforeOA {
 		t.Fatalf("expected immediate dual-cooldown abort, got res=%v reason=%q", res2, reason2)
 	}
 }
@@ -541,7 +541,7 @@ func TestLogModeFilesAndPTYFailFast(t *testing.T) {
 	}()
 	select {
 	case code := <-done:
-		if code != 2 || !strings.Contains(errBuf.String(), "Terminal (PTY)") {
+		if code != 2 || !strings.Contains(errBuf.String(), "terminal (PTY)") {
 			t.Fatalf("expected exit 2 PTY usage hint, got code=%d stderr=%q", code, errBuf.String())
 		}
 	case <-time.After(1 * time.Second):
@@ -560,7 +560,7 @@ func TestLogModeFilesAndPTYFailFast(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	code = RunCLI([]string{"ctx", "log", "-q", "Fehler?", filepath.Join(tmp, "missing.log")}, blockingReader{}, true, &out, false, &errBuf, nil)
-	if code != 1 || !strings.Contains(errBuf.String(), "Datei nicht gefunden") {
+	if code != 1 || !strings.Contains(errBuf.String(), "File not found") {
 		t.Fatalf("expected exit 1 for missing log file, got code=%d stderr=%q", code, errBuf.String())
 	}
 
@@ -568,7 +568,7 @@ func TestLogModeFilesAndPTYFailFast(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	code = RunCLI([]string{"ctx", "log", pemFile}, blockingReader{}, true, &out, false, &errBuf, nil)
-	if code != 1 || !strings.Contains(errBuf.String(), "blockiert") {
+	if code != 1 || !strings.Contains(errBuf.String(), "blocked") {
 		t.Fatalf("expected exit 1 for sensitive file, got code=%d stderr=%q", code, errBuf.String())
 	}
 
@@ -643,7 +643,7 @@ func TestRunModeProgressHeartbeat(t *testing.T) {
 	if out.String() != "hello\ndone\n" {
 		t.Fatalf("expected clean stdout without heartbeat pollution, got %q", out.String())
 	}
-	if !strings.Contains(errBuf.String(), "[ctx] aktiv: Befehl läuft seit") {
+	if !strings.Contains(errBuf.String(), "[ctx] active: command running for") {
 		t.Fatalf("expected progress heartbeat on stderr, got %q", errBuf.String())
 	}
 }
@@ -1082,8 +1082,8 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 	if oaCalls.Load() != 2 || orCalls.Load() != 0 || len(seenServiceTiers) != 2 || seenServiceTiers[0] != "flex" || seenServiceTiers[1] != nil {
 		t.Fatalf("expected 2 oa calls [flex, nil], 0 or calls, got oa=%d or=%d tiers=%v", oaCalls.Load(), orCalls.Load(), seenServiceTiers)
 	}
-	if !strings.Contains(stderr.String(), "Fallback auf openai (std)") {
-		t.Fatalf("expected stderr to mention 'Fallback auf openai (std)', got %q", stderr.String())
+	if !strings.Contains(stderr.String(), "falling back to openai (std)") {
+		t.Fatalf("expected stderr to mention 'falling back to openai (std)', got %q", stderr.String())
 	}
 	if res.Tier != "std/none" {
 		t.Fatalf("expected Tier=std/none, got %q", res.Tier)
@@ -1177,7 +1177,7 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 			RecordQuotaCooldown("openrouter", "http_402")
 			beforeOA, beforeOR := oaCalls.Load(), orCalls.Load()
 			got2, rsn2 := InvokeWithFallback(context.Background(), "flex", true, "hello", 0, "run", &stderr)
-			if got2 != nil || !strings.Contains(rsn2, "Quota-/Budget-Cooldown") || oaCalls.Load() != beforeOA || orCalls.Load() != beforeOR {
+			if got2 != nil || !strings.Contains(rsn2, "quota/budget cooldown") || oaCalls.Load() != beforeOA || orCalls.Load() != beforeOR {
 				t.Fatalf("%s: expected dual cooldown abort with 0 HTTP calls, got res=%v reason=%q oa=%d or=%d", tc.name, got2, rsn2, oaCalls.Load(), orCalls.Load())
 			}
 		})
@@ -1290,7 +1290,7 @@ func TestPrestripBuildLogTestsDockerAndDrainFolding(t *testing.T) {
 	stripped := PrestripBuildLog(raw)
 	out := string(stripped)
 
-	if !strings.Contains(out, "Fortschritts-/Noise-Zeilen lokal entfernt") {
+	if !strings.Contains(out, "progress/noise lines stripped locally") {
 		t.Fatalf("expected PrestripBuildLog header, got:\n%s", out)
 	}
 	if !strings.Contains(out, "src/driver.c:88:12: error: invalid conversion in foo()") {
@@ -1331,11 +1331,11 @@ func TestPrestripDiffExtendedAndPerFileCap(t *testing.T) {
 		t.Fatal("expected hadSensitive=true")
 	}
 	for _, skipped := range []string{"go.sum", "proto/msg.pb.go", "tests/__snapshots__/ui.snap", "assets/logo.svg"} {
-		if !strings.Contains(s, "generierte/Lockfile-Datei lokal übersprungen") || strings.Contains(s, "line_0_in_"+filepath.Base(skipped)) {
+		if !strings.Contains(s, "generated/lockfile skipped locally") || strings.Contains(s, "line_0_in_"+filepath.Base(skipped)) {
 			t.Fatalf("expected %s hunk skipped, got:\n%s", skipped, s)
 		}
 	}
-	if !strings.Contains(s, "Diff-Zeilen in big_generated_table.go lokal gekürzt (504 Zeilen gesamt)") {
+	if !strings.Contains(s, "diff lines in big_generated_table.go trimmed locally (504 lines total)") {
 		t.Fatalf("expected big_generated_table.go hunk capped, got:\n%s", s)
 	}
 	if strings.Contains(s, "line_200_in_big_generated_table.go") || !strings.Contains(s, "line_499_in_big_generated_table.go") {
@@ -1446,8 +1446,10 @@ func TestTeeRawLogArchivingRedactionAndRingbuffer(t *testing.T) {
 
 	extractTeePath := func(outStr string) string {
 		for _, ln := range strings.Split(outStr, "\n") {
-			if strings.HasPrefix(ln, "[Roh-Log: ") && strings.HasSuffix(ln, "]") {
-				return strings.TrimSuffix(strings.TrimPrefix(ln, "[Roh-Log: "), "]")
+			for _, prefix := range []string{"[Raw-Log: ", "[Roh-Log: "} {
+				if strings.HasPrefix(ln, prefix) && strings.HasSuffix(ln, "]") {
+					return strings.TrimSuffix(strings.TrimPrefix(ln, prefix), "]")
+				}
 			}
 		}
 		return ""
@@ -1462,7 +1464,7 @@ func TestTeeRawLogArchivingRedactionAndRingbuffer(t *testing.T) {
 	}
 	teePath1 := extractTeePath(out.String())
 	if teePath1 == "" || !strings.HasPrefix(teePath1, filepath.Join(stateDir, "tee")+string(filepath.Separator)) {
-		t.Fatalf("expected [Roh-Log: ...] in stateDir/tee, got out=%q", out.String())
+		t.Fatalf("expected [Raw-Log: ...] in stateDir/tee, got out=%q", out.String())
 	}
 	info, err := os.Stat(teePath1)
 	if err != nil || info.Mode().Perm() != 0o600 {
@@ -2109,7 +2111,7 @@ func TestAuditFixesRegressionSuite(t *testing.T) {
 	RecordLocalStats("map", 4000, 400, 0.01, "map (0-API)", "/tmp/ws", &errBuf)
 	out.Reset()
 	errBuf.Reset()
-	if code := RunCLI([]string{"ctx", "stats", "--reset=local"}, strings.NewReader(""), false, &out, false, &errBuf, nil); code != 0 || !strings.Contains(out.String(), "Lokal-Statistik zurückgesetzt") {
+	if code := RunCLI([]string{"ctx", "stats", "--reset=local"}, strings.NewReader(""), false, &out, false, &errBuf, nil); code != 0 || !strings.Contains(out.String(), "Local stats reset") {
 		t.Fatalf("expected stats --reset=local to reset local stats, got code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 
@@ -2611,14 +2613,14 @@ func TestLegacyDeepSeekStatsCompatibilityAndReset(t *testing.T) {
 	if strings.Contains(rendered, "deepseek (flash)") {
 		t.Fatalf("did not expect separate deepseek overview row in RenderStats, got:\n%s", rendered)
 	}
-	if !strings.Contains(rendered, "Modell") || !strings.Contains(rendered, "openrouter") || !strings.Contains(rendered, "deepseek-v4.1-flash-1017") || !strings.Contains(rendered, "GESAMT") {
-		t.Fatalf("expected Modell column, openrouter, full model name, and GESAMT rows in RenderStats, got:\n%s", rendered)
+	if !strings.Contains(rendered, "Model") || !strings.Contains(rendered, "openrouter") || !strings.Contains(rendered, "deepseek-v4.1-flash-1017") || !strings.Contains(rendered, "TOTAL") {
+		t.Fatalf("expected Model column, openrouter, full model name, and TOTAL rows in RenderStats, got:\n%s", rendered)
 	}
 
 	// ResetStats("deepseek") cleans up legacy deepseek.jsonl
 	var out, errBuf bytes.Buffer
 	code := ResetStats("deepseek", &out, &errBuf)
-	if code != 0 || !strings.Contains(out.String(), "DeepSeek-Statistik zurückgesetzt") {
+	if code != 0 || !strings.Contains(out.String(), "DeepSeek stats reset") {
 		t.Fatalf("expected ResetStats(deepseek) to clean legacy file, code=%d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 	if _, err := os.Stat(StatsPathFor("deepseek")); !os.IsNotExist(err) {
@@ -2725,7 +2727,7 @@ func TestPrestripGHRunLogAndCheckLocalPassingSignals(t *testing.T) {
 		"✖ real broken test error here",
 		"ℹ fail 1",
 		"SUMMARY: check-local completed",
-		"wiederkehrende Log-Zeilen",
+		"recurring log lines",
 	} {
 		if !strings.Contains(clOut, kept) {
 			t.Fatalf("expected %q preserved/folded in output, got:\n%s", kept, clOut)
@@ -2819,8 +2821,8 @@ func TestTeeAnchorsAndTeeCLI(t *testing.T) {
 		t.Fatalf("expected exit 1 from failing run, got %d out=%q err=%q", code, out.String(), errBuf.String())
 	}
 	outStr := out.String()
-	if !strings.Contains(outStr, "[Roh-Log: ") || !strings.Contains(outStr, "[Roh-Log-Anker: ") {
-		t.Fatalf("expected both [Roh-Log: ...] and [Roh-Log-Anker: ...] lines, got:\n%s", outStr)
+	if !strings.Contains(outStr, "[Raw-Log: ") || !strings.Contains(outStr, "[Raw-Log-Anchor: ") {
+		t.Fatalf("expected both [Raw-Log: ...] and [Raw-Log-Anchor: ...] lines, got:\n%s", outStr)
 	}
 
 	// `ctx tee list`
@@ -2846,7 +2848,7 @@ func TestTeeAnchorsAndTeeCLI(t *testing.T) {
 	// Sensitive path rejection
 	out.Reset()
 	errBuf.Reset()
-	if code := RunCLI([]string{"ctx", "tee", "search", "/etc/secret.pem", "KEY"}, strings.NewReader(""), false, &out, true, &errBuf, nil); code != 1 || !strings.Contains(errBuf.String(), "sensible Datei") {
+	if code := RunCLI([]string{"ctx", "tee", "search", "/etc/secret.pem", "KEY"}, strings.NewReader(""), false, &out, true, &errBuf, nil); code != 1 || !strings.Contains(errBuf.String(), "sensitive file") {
 		t.Fatalf("expected sensitive file rejection, code=%d err=%q", code, errBuf.String())
 	}
 }
@@ -3112,6 +3114,9 @@ func TestAgentDocsParityContract(t *testing.T) {
 	if !strings.Contains(comparisonDoc, "v"+Version) {
 		t.Errorf("docs/COMPARISON.md does not mention v%s", Version)
 	}
+	if !strings.Contains(refDoc, "CTX_FILTER_LANG") {
+		t.Errorf("docs/REFERENCE.md does not document CTX_FILTER_LANG")
+	}
 	comparisonLower := strings.ToLower(comparisonDoc)
 	for _, privOrHW := range []string{"/users/", "espsecure", "esptool", "esp-idf", "esp32", "tesla", "daikin", "supramatic"} {
 		if strings.Contains(comparisonLower, privOrHW) {
@@ -3364,7 +3369,7 @@ func TestRenderStatsDynamicAlignmentAndSeparateModelColumn(t *testing.T) {
 	}
 
 	rendered := RenderStats(false, nil, true)
-	for _, needle := range []string{"Backend", "Modell", "gpt-6-luna", "deepseek-v4.1-flash-1017", "prestrip/map", "106,960,821"} {
+	for _, needle := range []string{"Backend", "Model", "gpt-6-luna", "deepseek-v4.1-flash-1017", "prestrip/map", "106,960,821"} {
 		if !strings.Contains(rendered, needle) {
 			t.Fatalf("expected %q in RenderStats output, got:\n%s", needle, rendered)
 		}
@@ -3577,7 +3582,7 @@ func TestPrestripStage1Fixes(t *testing.T) {
 	if got := strings.Count(burstOut, "[ERROR][Peer] Counter"); got != 3 {
 		t.Fatalf("expected 20x repetitive error folded to 3 kept lines (first 2 + last 1), got %d:\n%s", got, burstOut)
 	}
-	if !strings.Contains(burstOut, "wiederkehrende Log-Zeilen") {
+	if !strings.Contains(burstOut, "recurring log lines") {
 		t.Fatalf("expected deduplication marker in burst output, got:\n%s", burstOut)
 	}
 	if got := strings.Count(burstOut, "##[error]critical ci failure line"); got != 10 {
@@ -3691,10 +3696,10 @@ func TestPrestripExtendedTestsKconfigAndMultiRunFolding(t *testing.T) {
 	if got := strings.Count(multiOut, "HEARTBEAT seq="); got != 3 {
 		t.Fatalf("expected 10x4-line HEARTBEAT bursts collapsed to 3 lines in Pass 2, got %d:\n%s", got, multiOut)
 	}
-	if got := strings.Count(multiOut, "ähnliche Zeilen ausgelassen"); got != 1 {
+	if got := strings.Count(multiOut, "similar lines omitted"); got != 1 {
 		t.Fatalf("expected only preserved first burst to keep its Pass-1 placeholder (1 total, 0 orphaned in blocks 1..9), got %d:\n%s", got, multiOut)
 	}
-	if !strings.Contains(multiOut, "wiederkehrende Log-Zeilen") {
+	if !strings.Contains(multiOut, "recurring log lines") {
 		t.Fatalf("expected Pass-2 deduplication marker in multi-run output, got:\n%s", multiOut)
 	}
 
@@ -3709,7 +3714,7 @@ func TestPrestripExtendedTestsKconfigAndMultiRunFolding(t *testing.T) {
 		single = append(single, fmt.Sprintf("end_tail_%d", i))
 	}
 	singleOut := string(PrestripBuildLog([]byte(strings.Join(single, "\n"))))
-	if got := strings.Count(singleOut, "SINGLE_BURST item="); got != 2 || !strings.Contains(singleOut, "[... 48 ähnliche Zeilen ausgelassen ...]") {
+	if got := strings.Count(singleOut, "SINGLE_BURST item="); got != 2 || !strings.Contains(singleOut, "[... 48 similar lines omitted ...]") {
 		t.Fatalf("expected single 50-line burst to retain first/placeholder/last, got:\n%s", singleOut)
 	}
 }
@@ -3861,7 +3866,7 @@ func TestAuditOpenAIStdVsFlexSplit(t *testing.T) {
 		WindowTotal:    sum,
 	}
 	txt := FormatAuditText(rep, false)
-	if !strings.Contains(txt, "OpenAI 24h: std Ø 3.00s / p90 4.00s (2) · flex Ø 25.00s / p90 30.00s (2)") {
+	if !strings.Contains(txt, "OpenAI 24h: std avg 3.00s / p90 4.00s (2) · flex avg 25.00s / p90 30.00s (2)") {
 		t.Fatalf("expected OpenAI std/flex split line in FormatAuditText, got:\n%s", txt)
 	}
 }

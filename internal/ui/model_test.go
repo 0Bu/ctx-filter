@@ -10,7 +10,7 @@ import (
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 
-	"github.com/0Bu/ctx-filter/internal/data"
+	"github.com/0Bu/ctx-filter/v3/internal/data"
 )
 
 type mockClient struct {
@@ -323,7 +323,7 @@ func TestModelInteractionsAndModals(t *testing.T) {
 		t.Fatalf("expected non-truncated +$1,465.95 in overview, got:\n%s", ov)
 	}
 	m, _ = sendKey(m, runeKey('t'))
-	if m.overviewScope != Scope7d || !strings.Contains(m.View(), "7 Tage") {
+	if m.overviewScope != Scope7d || !strings.Contains(m.View(), "7 Days") {
 		t.Fatalf("expected Scope7d after 't', got %v", m.overviewScope)
 	}
 	m, _ = sendKey(m, runeKey('t'))
@@ -455,7 +455,7 @@ func TestModelInteractionsAndModals(t *testing.T) {
 	if m.modal != ModalDetail || m.detailEntry == nil || m.detailEntry.Workspace != "beta-repo" {
 		t.Fatalf("expected ModalDetail for beta-repo, got %+v", m.detailEntry)
 	}
-	if !strings.Contains(m.View(), "Aufruf-Details") {
+	if !strings.Contains(m.View(), "Call Details") {
 		t.Fatalf("expected detail modal rendered")
 	}
 	m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyEsc})
@@ -473,7 +473,7 @@ func TestModelInteractionsAndModals(t *testing.T) {
 
 	// Split-pane inspector toggle 'i' at width=100
 	m, _ = sendKey(m, runeKey('i'))
-	if !m.inspectorVisible() || !strings.Contains(m.View(), "Aufruf-Inspector") {
+	if !m.inspectorVisible() || !strings.Contains(m.View(), "Call Inspector") {
 		t.Fatalf("expected Split-Pane Inspector visible at width=100 after 'i'")
 	}
 	m, _ = sendKey(m, runeKey('i'))
@@ -559,7 +559,7 @@ func TestModelInteractionsAndModals(t *testing.T) {
 
 	// Help & Quit
 	m, _ = sendKey(m, runeKey('?'))
-	if m.modal != ModalHelp || !strings.Contains(m.View(), "Tastenkürzel") {
+	if m.modal != ModalHelp || !strings.Contains(m.View(), "Keybindings") {
 		t.Fatalf("expected Help modal")
 	}
 	m, _ = sendKey(m, tea.KeyMsg{Type: tea.KeyEsc})
@@ -602,7 +602,7 @@ func TestResponsiveResizeRendering(t *testing.T) {
 				t.Fatalf("empty view at %dx%d tab %v", sz.w, sz.h, tab)
 			}
 			if sz.w < 60 {
-				if !strings.Contains(view, "Terminal zu klein") {
+				if !strings.Contains(view, "Terminal too small") {
 					t.Fatalf("expected small terminal notice at %dx%d", sz.w, sz.h)
 				}
 				continue
@@ -614,8 +614,8 @@ func TestResponsiveResizeRendering(t *testing.T) {
 				t.Fatalf("view height %d exceeds terminal height %d on tab %v:\n%s", h, sz.h, tab, view)
 			}
 			if sz.w == 80 && tab == TabCalls {
-				if !strings.Contains(view, "ZEIT▼") || !strings.Contains(view, "KOSTEN") || !strings.Contains(view, "q Ende") {
-					t.Fatalf("expected sort arrow, KOSTEN column, and quit hint visible at 80 cols on TabCalls, got:\n%s", view)
+				if !strings.Contains(view, "TIME▼") || !strings.Contains(view, "COST") || !strings.Contains(view, "q Quit") {
+					t.Fatalf("expected sort arrow, COST column, and quit hint visible at 80 cols on TabCalls, got:\n%s", view)
 				}
 			}
 		}
@@ -744,7 +744,7 @@ func TestMouseSupportAndToggle(t *testing.T) {
 	}
 	nextBal, _ := m.Update(balCmd())
 	m = nextBal.(Model)
-	if m.manualBalanceReq || !strings.Contains(m.toastText, "aktualisiert") {
+	if m.manualBalanceReq || !strings.Contains(m.toastText, "updated") {
 		t.Fatalf("expected manualBalanceReq cleared and success toast shown, got req=%v toast=%q", m.manualBalanceReq, m.toastText)
 	}
 
@@ -806,15 +806,15 @@ func TestHelpModalContentAndScrolling(t *testing.T) {
 		t.Fatalf("help modal exceeded 120x48: %dx%d", lipgloss.Width(largeView), lipgloss.Height(largeView))
 	}
 	for _, needle := range []string{
-		"Netto ×5",
-		"Pipeline-Balken",
+		"Net ×5",
+		"Pipeline bar",
 		"Sparklines",
 		"cmd_slug",
 		"cache-hit",
 		"pass-strip",
 		"pass-direct",
 		"Space / R",
-		"Tastenkürzel",
+		"Keybindings",
 	} {
 		if !strings.Contains(largeView, needle) {
 			t.Fatalf("expected help modal to explain %q, got:\n%s", needle, largeView)
@@ -851,7 +851,7 @@ func TestHelpModalContentAndScrolling(t *testing.T) {
 			t.Fatalf("expected helpScroll == max (%d) after 'G', got %d", m.helpMaxScroll(), m.helpScroll)
 		}
 		bottomView := m.View()
-		if !strings.Contains(bottomView, "Hilfe öffnen/schließen") {
+		if !strings.Contains(bottomView, "Open/close help") {
 			t.Fatalf("expected last help item visible after 'G' at %dx%d, got:\n%s", sz.w, sz.h, bottomView)
 		}
 	}
@@ -946,15 +946,15 @@ func TestTableFullWidthExpansion(t *testing.T) {
 		t.Fatalf("TabCalls (with insp) exceeded 188x40: %dx%d", lipgloss.Width(callsWithInsp), lipgloss.Height(callsWithInsp))
 	}
 
-	// 3. Backend-Vergleich renders dedicated BACKEND & MODELL columns untruncated at 100x30, 120x35, and 188x40
+	// 3. Backend Comparison renders dedicated BACKEND & MODEL columns untruncated at 100x30, 120x35, and 188x40
 	m.activeTab = TabOverview
 	for _, sz := range []struct{ w, h int }{{100, 30}, {120, 35}, {188, 40}} {
 		next, _ = m.Update(tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
 		m = next.(Model)
 		ov := m.View()
-		for _, label := range []string{"BACKEND", "MODELL", "openai", "gpt-6-luna", "openrouter", "deepseek-v4.1-flash-1017", "local", "prestrip/map"} {
+		for _, label := range []string{"BACKEND", "MODEL", "openai", "gpt-6-luna", "openrouter", "deepseek-v4.1-flash-1017", "local", "prestrip/map"} {
 			if !strings.Contains(ov, label) {
-				t.Fatalf("expected %q untruncated in Backend-Vergleich at %dx%d, got:\n%s", label, sz.w, sz.h, ov)
+				t.Fatalf("expected %q untruncated in Backend Comparison at %dx%d, got:\n%s", label, sz.w, sz.h, ov)
 			}
 		}
 	}
@@ -1170,8 +1170,8 @@ func TestModalMouseClickDismiss(t *testing.T) {
 	if m.modal != ModalDetail || m.detailEntry == nil || !m.detailNavigable {
 		t.Fatalf("expected ModalDetail opened, got modal=%v entry=%v nav=%v", m.modal, m.detailEntry, m.detailNavigable)
 	}
-	if !strings.Contains(m.View(), "Esc/Enter/q/Klick") {
-		t.Fatalf("expected detail modal footer to advertise Klick when mouseEnabled=true, got:\n%s", m.View())
+	if !strings.Contains(m.View(), "Esc/Enter/q/Click") {
+		t.Fatalf("expected detail modal footer to advertise Click when mouseEnabled=true, got:\n%s", m.View())
 	}
 
 	// Release and motion events must NOT close ModalDetail
@@ -1314,7 +1314,7 @@ func TestOpenRouterBalanceModesAndLegacyDeepSeekRendering(t *testing.T) {
 	if strings.Contains(view, "Bal Err") {
 		t.Fatalf("expected no Bal Err for key_usage mode, got:\n%s", view)
 	}
-	if !strings.Contains(view, "OR $0.08/d") || !strings.Contains(view, "OR-Usage") || !strings.Contains(view, "kein Limit") {
+	if !strings.Contains(view, "OR $0.08/d") || !strings.Contains(view, "OR-Usage") || !strings.Contains(view, "no limit") {
 		t.Fatalf("expected OR $0.08/d badge and OR-Usage health line, got:\n%s", view)
 	}
 
@@ -1401,21 +1401,21 @@ func TestComprehensiveDisplayLayoutAndAuditFixes(t *testing.T) {
 	next, _ = m.Update(tea.WindowSizeMsg{Width: 60, Height: 16})
 	m = next.(Model)
 	v60 := m.View()
-	for _, needle := range []string{"Bal $20.18", "N×5:+$0.1905", "? Hilfe", "q Ende"} {
+	for _, needle := range []string{"Bal $20.18", "N×5:+$0.1905", "? Help", "q Quit"} {
 		if !strings.Contains(v60, needle) {
 			t.Fatalf("expected %q preserved at 60x16, got:\n%s", needle, v60)
 		}
 	}
 
-	// 3. Footer always preserves "? Hilfe" and "q Ende" across widths and tabs
+	// 3. Footer always preserves "? Help" and "q Quit" across widths and tabs
 	for _, sz := range []struct{ w, h int }{{60, 16}, {80, 24}, {105, 30}, {120, 35}, {140, 40}, {188, 45}} {
 		next, _ = m.Update(tea.WindowSizeMsg{Width: sz.w, Height: sz.h})
 		m = next.(Model)
 		for _, tab := range []Tab{TabOverview, TabCalls, TabAudit, TabWorkspaces} {
 			m.activeTab = tab
 			v := m.View()
-			if !strings.Contains(v, "? Hilfe") || !strings.Contains(v, "q Ende") {
-				t.Fatalf("expected '? Hilfe' and 'q Ende' in footer at %dx%d tab %v, got:\n%s", sz.w, sz.h, tab, v)
+			if !strings.Contains(v, "? Help") || !strings.Contains(v, "q Quit") {
+				t.Fatalf("expected '? Help' and 'q Quit' in footer at %dx%d tab %v, got:\n%s", sz.w, sz.h, tab, v)
 			}
 		}
 	}
@@ -1426,10 +1426,10 @@ func TestComprehensiveDisplayLayoutAndAuditFixes(t *testing.T) {
 	mLoading = next.(Model)
 	mLoading.activeTab = TabAudit
 	loadingView := mLoading.View()
-	if strings.Contains(loadingView, "Keine 24h-Anomalien") {
+	if strings.Contains(loadingView, "No 24h anomalies") {
 		t.Fatalf("expected loading state not to falsely report zero anomalies:\n%s", loadingView)
 	}
-	if !strings.Contains(loadingView, "Audit-Daten werden geladen") {
+	if !strings.Contains(loadingView, "Loading audit data") {
 		t.Fatalf("expected explicit loading indicator in TabAudit:\n%s", loadingView)
 	}
 
@@ -1446,7 +1446,7 @@ func TestComprehensiveDisplayLayoutAndAuditFixes(t *testing.T) {
 	next, _ = m.Update(tea.WindowSizeMsg{Width: 60, Height: 16})
 	m = next.(Model)
 	aud60 := m.View()
-	for _, chip := range []string{"Verl", "Kost", "Anom", "Tee"} {
+	for _, chip := range []string{"Hist", "Cost", "Anom", "Tee"} {
 		if !strings.Contains(aud60, chip) {
 			t.Fatalf("expected audit chip %q visible at 60x16, got:\n%s", chip, aud60)
 		}
@@ -1457,7 +1457,7 @@ func TestComprehensiveDisplayLayoutAndAuditFixes(t *testing.T) {
 	m = next.(Model)
 	m.activeTab = TabWorkspaces
 	ws120 := m.View()
-	for _, needle := range []string{"[r]", "[d]", "[x]", "OpenRouter aktiv"} {
+	for _, needle := range []string{"[r]", "[d]", "[x]", "OpenRouter active"} {
 		if !strings.Contains(ws120, needle) {
 			t.Fatalf("expected %q visible in Health panel at 120x35, got:\n%s", needle, ws120)
 		}
