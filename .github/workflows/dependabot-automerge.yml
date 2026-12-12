@@ -1,0 +1,72 @@
+---
+name: dependabot-automerge
+
+on:
+  workflow_run:
+    workflows: ["ci"]
+    types: [completed]
+
+permissions:
+  contents: read
+
+jobs:
+  auto-merge:
+    name: auto-merge
+    runs-on: ubuntu-latest
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.actor.login == 'dependabot[bot]' &&
+      github.event.workflow_run.head_repository.full_name == github.repository
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Verify and squash-merge Dependabot PR
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
+        run: |
+          set -euo pipefail
+
+          case "$HEAD_BRANCH" in
+            dependabot/go_modules/*|dependabot/github_actions/*)
+              ;;
+            *)
+              echo "Skipping non-eligible Dependabot branch: $HEAD_BRANCH"
+              exit 0
+              ;;
+          esac
+
+          pr_json="$(gh pr list --repo "$REPO" --state open --head "$HEAD_BRANCH" --base main --json number,headRefOid,author,isDraft)"
+          pr_count="$(printf '%s' "$pr_json" | jq 'length')"
+          if [ "$pr_count" -ne 1 ]; then
+            echo "Expected 1 open PR for $HEAD_BRANCH, found $pr_count; skipping."
+            exit 0
+          fi
+
+          pr_number="$(printf '%s' "$pr_json" | jq -r '.[0].number')"
+          pr_head="$(printf '%s' "$pr_json" | jq -r '.[0].headRefOid')"
+          pr_author="$(printf '%s' "$pr_json" | jq -r '.[0].author.login')"
+          pr_draft="$(printf '%s' "$pr_json" | jq -r '.[0].isDraft')"
+
+          if [ "$pr_author" != "app/dependabot" ] && [ "$pr_author" != "dependabot[bot]" ]; then
+            echo "Unexpected PR author: $pr_author" >&2
+            exit 1
+          fi
+          if [ "$pr_draft" = "true" ] || [ "$pr_head" != "$HEAD_SHA" ]; then
+            echo "PR #$pr_number is draft or head SHA changed ($pr_head != $HEAD_SHA); skipping."
+            exit 0
+          fi
+
+          commits_json="$(gh api "repos/$REPO/pulls/$pr_number/commits?per_page=100")"
+          commit_count="$(printf '%s' "$commits_json" | jq 'length')"
+          invalid_count="$(printf '%s' "$commits_json" | jq '[.[] | select(.author.login != "dependabot[bot]" or .commit.verification.verified != true)] | length')"
+          if [ "$commit_count" -eq 0 ] || [ "$invalid_count" -ne 0 ]; then
+            echo "PR #$pr_number has unverified or non-Dependabot commits ($invalid_count/$commit_count); refusing auto-merge." >&2
+            exit 1
+          fi
+
+          gh pr merge "$pr_number" --repo "$REPO" --squash --match-head-commit "$HEAD_SHA"

@@ -9,10 +9,17 @@ updates:
       day: monday
       time: "06:00"
       timezone: Europe/Berlin
+    open-pull-requests-limit: 5
+    rebase-strategy: auto
+    commit-message:
+      prefix: "chore(deps)"
     groups:
       go-dependencies:
         patterns:
           - "*"
+        update-types:
+          - minor
+          - patch
 
   - package-ecosystem: github-actions
     directory: /
@@ -21,6 +28,10 @@ updates:
       day: monday
       time: "06:15"
       timezone: Europe/Berlin
+    open-pull-requests-limit: 5
+    rebase-strategy: auto
+    commit-message:
+      prefix: "chore(deps)"
     groups:
       github-actions:
         patterns:
