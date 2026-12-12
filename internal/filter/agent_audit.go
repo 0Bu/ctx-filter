@@ -22,14 +22,13 @@ type AgentUsagePattern = data.AgentUsagePattern
 type AgentUsageAudit = data.AgentUsageAudit
 
 var (
-	reShowingLines        = regexp.MustCompile(`Showing lines (\d+)-(\d+) of (\d+)`)
-	reRohLogHint          = regexp.MustCompile(`\[Roh-Log:\s*([^\]\r\n]+)\]`)
-	reEnvAssign           = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
-	reHeredocDelim        = regexp.MustCompile(`<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?`)
-	reSanitizerScript     = regexp.MustCompile(`^run-sanitizer(?:-fuzz)?-tests\.sh$`)
-	reBrowserScript       = regexp.MustCompile(`^run-browser(?:-render)?-tests\S*$`)
-	reNiceNumFlag         = regexp.MustCompile(`^-\d+$`)
-	reGitShowMetadataFlag = regexp.MustCompile(`^(?:-s|--no-patch|--name-only|--name-status|--oneline|--numstat|--shortstat|--stat(?:=.*)?)$`)
+	reShowingLines    = regexp.MustCompile(`Showing lines (\d+)-(\d+) of (\d+)`)
+	reRohLogHint      = regexp.MustCompile(`\[Roh-Log:\s*([^\]\r\n]+)\]`)
+	reEnvAssign       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+	reHeredocDelim    = regexp.MustCompile(`<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?`)
+	reSanitizerScript = regexp.MustCompile(`^run-sanitizer(?:-fuzz)?-tests\.sh$`)
+	reBrowserScript   = regexp.MustCompile(`^run-browser(?:-render)?-tests\S*$`)
+	reNiceNumFlag     = regexp.MustCompile(`^-\d+$`)
 )
 
 type transcriptLine struct {
@@ -218,37 +217,23 @@ func markTeeOpenedBySearch(args []string, sessionTees []*teeEvent) int {
 	if len(args) == 0 || len(sessionTees) == 0 {
 		return 0
 	}
-	if strings.ToLower(args[0]) != "search" {
+	if args[0] != "search" && args[0] != "grep" {
 		return 0
 	}
-	var pos []string
-	for i := 1; i < len(args); i++ {
-		tok := args[i]
-		switch {
-		case tok == "-C" || tok == "-m" || tok == "--context" || tok == "--max":
-			i++
-			continue
-		case strings.HasPrefix(tok, "-"):
-			continue
-		default:
-			pos = append(pos, tok)
+	opts, ok := parseTeeSearch(args[1:])
+	if !ok {
+		return 0
+	}
+	target := strings.Trim(opts.file, `"'`)
+	if target == "latest" {
+		latest := sessionTees[len(sessionTees)-1]
+		if latest.opened {
+			return 0
 		}
-	}
-	if len(pos) == 0 {
-		return 0
+		latest.opened = true
+		return 1
 	}
 	opened := 0
-	target := strings.Trim(pos[0], `"'`)
-	if target == "latest" {
-		for i := len(sessionTees) - 1; i >= 0; i-- {
-			if !sessionTees[i].opened {
-				sessionTees[i].opened = true
-				opened++
-				break
-			}
-		}
-		return opened
-	}
 	targetBase := filepath.Base(target)
 	for i := range sessionTees {
 		if !sessionTees[i].opened && (target == sessionTees[i].path || (sessionTees[i].baseName != "" && targetBase == sessionTees[i].baseName)) {
@@ -260,7 +245,10 @@ func markTeeOpenedBySearch(args []string, sessionTees []*teeEvent) int {
 }
 
 func tokenizeSegment(seg string) []string {
-	fields := strings.Fields(seg)
+	_, fields, ok := splitShellWords(seg)
+	if !ok {
+		return nil
+	}
 	i := 0
 	for i < len(fields) && reEnvAssign.MatchString(fields[i]) {
 		i++
@@ -311,13 +299,36 @@ func detectFilterModeFromTokens(toks []string) (mode string, hasFlex bool, hasRe
 }
 
 func isSelfCtxFilterCommand(cmd string) bool {
-	if strings.Contains(cmd, "Projects/ctx-filter") || strings.Contains(cmd, "Projects/ai-filter") {
-		return true
+	for _, field := range strings.Fields(cmd) {
+		if isSelfWorkspaceCWD(strings.Trim(field, `"'`)) {
+			return true
+		}
 	}
 	if strings.Contains(cmd, "./cmd/ctx") || strings.Contains(cmd, "./cmd/ai-filter") || strings.Contains(cmd, "./internal/filter") {
 		return true
 	}
 	return false
+}
+
+// --oneline changes the commit formatting but still prints the patch.
+// An explicit patch flag can also accompany a stat summary.
+func gitShowMetadataOnly(args []string) bool {
+	summary, patch := false, false
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		name, _, _ := strings.Cut(arg, "=")
+		switch name {
+		case "-s", "--no-patch":
+			summary, patch = true, false
+		case "--stat", "--name-only", "--name-status", "--numstat", "--shortstat":
+			summary = true
+		case "-p", "-u", "--patch", "--patch-with-stat", "--patch-with-raw", "--word-diff", "--color-words":
+			patch = true
+		}
+	}
+	return summary && !patch
 }
 
 func matchHeavyScriptBase(base string) string {
@@ -668,13 +679,8 @@ func matchHeavyTokens(toks []string) string {
 			break
 		}
 		if subIdx >= 0 && rem[subIdx] == "show" {
-			for _, arg := range rem[subIdx+1:] {
-				if arg == "--" {
-					break
-				}
-				if reGitShowMetadataFlag.MatchString(arg) {
-					return ""
-				}
+			if gitShowMetadataOnly(rem[subIdx+1:]) {
+				return ""
 			}
 			return "git show"
 		}
@@ -899,9 +905,9 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 			continue
 		}
 
-		f, openErr := os.Open(tPath)
+		f, openErr := openRegularFile(tPath, os.O_RDONLY)
 		if openErr != nil {
-			if isPermissionError(openErr) && out.Readable {
+			if !os.IsNotExist(openErr) && out.Readable {
 				out.Readable = false
 				out.UnreadablePath = tPath
 			}
@@ -943,6 +949,10 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 					}
 				}
 			}
+		}
+		if scanner.Err() != nil && out.Readable {
+			out.Readable = false
+			out.UnreadablePath = tPath
 		}
 		_ = f.Close()
 		sessionInSelfRepo := selfFilePaths > 0 && otherFilePaths == 0

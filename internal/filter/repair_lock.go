@@ -89,7 +89,7 @@ func readRepairJSONFile[T any](path string) (*T, bool) {
 	if sys, ok := st.Sys().(*syscall.Stat_t); ok && int(sys.Uid) != os.Getuid() {
 		return nil, true
 	}
-	raw, err := os.ReadFile(path)
+	raw, err := readRegularFile(path, 1<<20)
 	if err != nil {
 		return nil, true
 	}
@@ -196,10 +196,17 @@ func GetRepairLockStatus(unfixableTTL float64) (data.RepairLockStatus, error) {
 	return out, err
 }
 
-// ClearRepairLockCacheReport removes the cached repair result under mutex protection.
+// ClearRepairLockCacheReport removes only a cached unfixable result under mutex protection.
 func ClearRepairLockCacheReport() (data.ClearCacheResult, error) {
 	err := withRepairStateMutex(func(stateDir string) error {
 		resPath := filepath.Join(stateDir, "last_result.json")
+		result, exists := readRepairJSONFile[data.RepairResult](resPath)
+		if !exists || (result != nil && result.Status != "unfixable") {
+			return nil
+		}
+		if result == nil {
+			return fmt.Errorf("unreadable repair result: %s", resPath)
+		}
 		if remErr := os.Remove(resPath); remErr != nil && !errors.Is(remErr, os.ErrNotExist) {
 			return remErr
 		}
@@ -446,21 +453,20 @@ func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 					tokVal = lockData.Token
 				}
 			}
-			if status == "fixed" || status == "unfixable" {
-				resPayload := data.RepairResult{
-					Status:      status,
-					Summary:     summary,
-					Owner:       owner,
-					Token:       tokVal,
-					Reason:      reason,
-					StartedAt:   startedPtr,
-					FinishedAt:  nowFloatSeconds(),
-					FinishedISO: time.Now().Format(time.RFC3339),
-				}
-				if wErr := writeRepairJSONAtomic(resultPath, resPayload); wErr != nil {
-					ioErr = wErr
-					return nil
-				}
+			// An aborted session must supersede any previous successful repair.
+			resPayload := data.RepairResult{
+				Status:      status,
+				Summary:     summary,
+				Owner:       owner,
+				Token:       tokVal,
+				Reason:      reason,
+				StartedAt:   startedPtr,
+				FinishedAt:  nowFloatSeconds(),
+				FinishedISO: time.Now().Format(time.RFC3339),
+			}
+			if wErr := writeRepairJSONAtomic(resultPath, resPayload); wErr != nil {
+				ioErr = wErr
+				return nil
 			}
 			if remErr := os.Remove(lockPath); remErr != nil && !errors.Is(remErr, os.ErrNotExist) {
 				ioErr = remErr
@@ -507,7 +513,7 @@ func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 				active := activeRepairLockOrNil(lockData, now)
 				if active == nil {
 					resData, _ := readRepairJSONFile[data.RepairResult](filepath.Join(stateDir, "last_result.json"))
-					if resData != nil {
+					if resData != nil && (lockData == nil || lockData.Token == resData.Token) {
 						if resData.Status == "fixed" && resData.FinishedAt >= waitStartedAt-120.0 {
 							emitRepairJSON(stdout, map[string]any{"state": "fixed", "result": resData})
 							done = true

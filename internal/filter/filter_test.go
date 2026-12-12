@@ -2364,7 +2364,6 @@ func TestDetectUnwrappedHeavyGitShowMetadata(t *testing.T) {
 		"git show --stat HEAD",
 		"git show --stat=120 HEAD",
 		"git show --name-only HEAD",
-		"git show --oneline HEAD",
 		"git -C /repo show -s --format=%s HEAD",
 	}
 	for _, cmd := range exempt {
@@ -2378,6 +2377,9 @@ func TestDetectUnwrappedHeavyGitShowMetadata(t *testing.T) {
 		"git show --format=%s HEAD",
 		"git show HEAD:main.go",
 		"git show --show-signature HEAD",
+		"git show --oneline HEAD",
+		"git show --stat -p HEAD",
+		"git show HEAD -- --stat",
 	}
 	for _, cmd := range heavy {
 		if got := detectUnwrappedHeavyPattern(cmd); got != "git show" {
@@ -3064,6 +3066,7 @@ func TestAgentDocsParityContract(t *testing.T) {
 		"tee search",
 		"[Roh-Log-Anker:",
 		"CTX_FILTER_NO_REWRITE",
+		"ctx-rewrite",
 		"CTX_FILTER_NO_READ_GUARD",
 	}
 	for _, tok := range requiredTokens {
@@ -3103,6 +3106,9 @@ func TestAgentDocsParityContract(t *testing.T) {
 		}
 	}
 
+	if !strings.Contains(comparisonDoc, "v"+Version) {
+		t.Errorf("docs/COMPARISON.md does not mention v%s", Version)
+	}
 	comparisonLower := strings.ToLower(comparisonDoc)
 	for _, privOrHW := range []string{"/users/", "espsecure", "esptool", "esp-idf", "esp32", "tesla", "daikin", "supramatic"} {
 		if strings.Contains(comparisonLower, privOrHW) {

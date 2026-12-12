@@ -283,14 +283,11 @@ func (m Model) overviewTrendSeries() (calls, costs, p90, pct []float64, callsAvg
 		p90 = append(p90, d.P90ElapsedS)
 		pct = append(pct, d.SavedPct)
 	}
-	if len(m.audit.Daily) > 0 {
-		callsAvg = float64(m.audit.WindowTotal.Calls) / float64(len(m.audit.Daily))
+	if m.audit.WindowDays > 0 {
+		callsAvg = float64(m.audit.WindowTotal.Calls) / float64(m.audit.WindowDays)
 	}
 	cost7d = m.audit.WindowTotal.CostUSD
 	p90_7d = m.audit.WindowTotal.CloudP90ElapsedS
-	if p90_7d == 0 {
-		p90_7d = m.audit.WindowTotal.P90ElapsedS
-	}
 	pct24h = m.audit.Last24h.SavedPct
 	return calls, costs, p90, pct, callsAvg, cost7d, p90_7d, pct24h
 }

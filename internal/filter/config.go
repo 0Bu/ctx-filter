@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	Version        = "3.3.5"
+	Version        = "3.3.6"
 	DefaultBackend = "openai"
 
 	DefaultQuotaCooldownS  = 1800.0
@@ -62,7 +62,7 @@ Regeln:
 - Nenne bei Diffs nur die semantischen Änderungen pro Datei und offensichtliche Risiken.
 - Antworte technisch präzise auf Deutsch (Code/Fehlermeldungen im Original belassen).`
 
-	UsageText = `Usage: ctx [--version] [--backend openai|flex|luna|openrouter|or] [--no-fallback] [tui|watch [--all] [--interval D] [--limit N] [--no-balance] | stats [--audit [--days N]] [--balance-only | --json [--limit N]] [--all] [--no-balance] [--no-color|--color] [--drain-spool] [--clear-cooldown [openai|openrouter|all]] [--reset [openai|openrouter|deepseek|local|all]] | repair-lock <acquire|heartbeat|release|wait|status|clear-cache> | tee <list|search> [...] | rewrite [--check] <cmd...> | hook <pre-tool|claude> | map [<pfad>...] [--max-lines N] | run <cmd...> | read [-q "Frage"] <datei...> | hygiene | log [-q "Frage"] [<datei...>] | diff | commit | ask]` + "\n" +
+	UsageText = `Usage: ctx [--version] [--backend openai|flex|luna|openrouter|or] [--no-fallback] [tui|watch [--all] [--interval D] [--limit N] [--no-balance] | stats [--audit [--days N]] [--balance-only | --json [--limit N]] [--all] [--no-balance] [--no-color|--color] [--drain-spool] [--clear-cooldown [openai|openrouter|all]] [--reset [openai|openrouter|deepseek|local|all]] | repair-lock <acquire|heartbeat|release|wait|status|clear-cache> | tee <list|search> [...] | rewrite [--check] <cmd...> | hook <pre-tool|antigravity|claude> | map [<pfad>...] [--max-lines N] | run <cmd...> | read [-q "Frage"] <datei...> | hygiene [git-diff-args...] | log [-q "Frage"] [<datei...>] | diff [git-diff-args...] | commit | ask]` + "\n" +
 		`Standard-Backend: openai (gpt-6-luna Standard / Luna) mit automatischem Fallback auf openrouter (deepseek/deepseek-v4.1-flash-1017); --backend flex bzw. CTX_OPENAI_SERVICE_TIER=flex aktiviert den 50 % Flex-Tarif (3-stufiges Fallback: Flex → Luna Standard → OpenRouter).`
 )
 
@@ -115,8 +115,8 @@ var (
 	reAWSKey     = regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{16}\b`)
 	reSlackTok   = regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`)
 	reJWT        = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{3,}\b`)
-	reURLCreds   = regexp.MustCompile(`(https?://[^:\s/@]+:)[^@\s/]+(@)`)
-	reBearer     = regexp.MustCompile(`\bBearer\s+[A-Za-z0-9._+/=-]{20,}\b`)
+	reURLCreds   = regexp.MustCompile(`(?i)(https?://)[^@\s/?#]+(@)`)
+	reBearer     = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._+/=-]{20,}`)
 
 	reHookGuarded = regexp.MustCompile(
 		`(?:^|[\s/])(?:espsecure(?:\.py)?|python3?\s+-m\s+espsecure)\b` +
@@ -309,7 +309,7 @@ func EnsurePrivateDir(path string, checkOwner bool) bool {
 		}
 	}
 	if st.Mode().Perm() != 0o700 {
-		_ = os.Chmod(path, 0o700)
+		return os.Chmod(path, 0o700) == nil
 	}
 	return true
 }
@@ -405,25 +405,23 @@ func loadLoginEnvKeys() map[string]string {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(
-		ctx,
-		"zsh",
-		"-lc",
-		`printf "%s\n%s\n%s" "${OPENAI_API_KEY:-}" "${OPENROUTER_API_KEY:-}" "${OPENROUTER_MANAGEMENT_KEY:-}"`,
-	)
+	// NUL-framed, named fields keep login scripts' stdout separate from credentials.
+	cmd := exec.CommandContext(ctx, "zsh", "-lc",
+		`printf '\0OPENAI_API_KEY=%s\0OPENROUTER_API_KEY=%s\0OPENROUTER_MANAGEMENT_KEY=%s\0' "${OPENAI_API_KEY:-}" "${OPENROUTER_API_KEY:-}" "${OPENROUTER_MANAGEMENT_KEY:-}"`)
 	out, err := cmd.Output()
 	if err != nil {
 		return loginEnvCache
 	}
-	lines := strings.Split(strings.ReplaceAll(string(out), "\r\n", "\n"), "\n")
-	if len(lines) >= 1 && strings.TrimSpace(lines[0]) != "" {
-		loginEnvCache["OPENAI_API_KEY"] = strings.TrimSpace(lines[0])
-	}
-	if len(lines) >= 2 && strings.TrimSpace(lines[1]) != "" {
-		loginEnvCache["OPENROUTER_API_KEY"] = strings.TrimSpace(lines[1])
-	}
-	if len(lines) >= 3 && strings.TrimSpace(lines[2]) != "" {
-		loginEnvCache["OPENROUTER_MANAGEMENT_KEY"] = strings.TrimSpace(lines[2])
+	fields := strings.Split(string(out), "\x00")
+	for i := 1; i+1 < len(fields); i++ {
+		name, value, ok := strings.Cut(fields[i], "=")
+		if !ok {
+			continue
+		}
+		switch name {
+		case "OPENAI_API_KEY", "OPENROUTER_API_KEY", "OPENROUTER_MANAGEMENT_KEY":
+			loginEnvCache[name] = strings.TrimSpace(value)
+		}
 	}
 	return loginEnvCache
 }
@@ -448,7 +446,7 @@ func GetAPIKey(envName string) string {
 	if err != nil {
 		return ""
 	}
-	pat := regexp.MustCompile(`(?m)^\s*` + regexp.QuoteMeta(envName) + `:\s*["']?([^\s"']+)`)
+	pat := regexp.MustCompile(`(?m)^[ \t]*` + regexp.QuoteMeta(envName) + `:[ \t]*["']?([^\s"'#]+)`)
 	if m := pat.FindStringSubmatch(string(data)); len(m) >= 2 {
 		return strings.TrimSpace(m[1])
 	}
@@ -814,7 +812,7 @@ func IsSensitivePath(path string) bool {
 			return true
 		}
 	}
-	if strings.HasPrefix(name, ".env.") || strings.Contains(name, "credentials") || name == "sdkconfig.local" {
+	if strings.HasPrefix(name, ".env") || strings.Contains(name, "credentials") || name == "sdkconfig.local" || name == ".netrc" || name == ".zprofile" {
 		return true
 	}
 	for _, pref := range []string{"id_rsa", "id_ed25519", "id_ecdsa", "wake-capture-"} {

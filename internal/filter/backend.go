@@ -427,9 +427,13 @@ func doChatCompletionWithHeaders(ctx context.Context, url, key string, payload [
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		msg := string(errBody)
+		if key != "" {
+			msg = strings.ReplaceAll(msg, key, "[REDACTED]")
+		}
 		return chatCompletionResponse{}, &BackendHTTPError{
 			StatusCode:  resp.StatusCode,
-			ErrBody:     string(errBody),
+			ErrBody:     RedactSecrets(msg),
 			RetryAfterS: ParseRetryAfter(resp.Header),
 		}
 	}

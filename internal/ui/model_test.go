@@ -1519,3 +1519,19 @@ func TestSortCallsUsesTimeInstantAcrossOffsets(t *testing.T) {
 		}
 	}
 }
+
+func TestOverviewUsesCalendarWindowAndCloudOnlyLatency(t *testing.T) {
+	m := NewModel(&mockClient{}, Config{Limit: 0})
+	if m.cfg.Limit != 0 {
+		t.Errorf("explicit zero limit became %d", m.cfg.Limit)
+	}
+	m.hasAudit = true
+	m.audit.WindowDays = 7
+	m.audit.WindowTotal.Calls = 7
+	m.audit.WindowTotal.P90ElapsedS = 3
+	m.audit.Daily = []data.AuditDayStat{{Calls: 7, P90ElapsedS: 3}}
+	_, _, _, _, avg, _, p90, _ := m.overviewTrendSeries()
+	if avg != 1 || p90 != 0 {
+		t.Errorf("calls per day=%v cloud p90=%v", avg, p90)
+	}
+}

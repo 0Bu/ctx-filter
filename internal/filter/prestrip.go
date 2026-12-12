@@ -960,6 +960,10 @@ func PrestripDiff(rawBytes []byte, allowSingleFileSkip bool) ([]byte, bool) {
 
 func prestripDiff(rawBytes []byte, allowSingleFileSkip, truncateHunks bool) ([]byte, bool, bool) {
 	text := DecodeUTF8Replace(rawBytes)
+	if strings.ContainsRune(text, '\x1b') {
+		// Color codes can hide the file headers used to withhold sensitive paths.
+		text = reANSICSI.ReplaceAllString(text, "")
+	}
 	parts := splitDiffParts(text)
 	if len(parts) <= 1 && !isGitDiffHeader(text) {
 		return rawBytes, false, false
@@ -996,7 +1000,7 @@ func prestripDiff(rawBytes []byte, allowSingleFileSkip, truncateHunks bool) ([]b
 				outParts = append(outParts, fmt.Sprintf("%s[WARNUNG: sensible Datei lokal vor Cloud-Upload entfernt (%d Zeilen): %s]\n", lines[0], len(lines), bPath))
 				continue
 			}
-			if len(lines) > 20 && isGeneratedDiffPath(bPath) && (allowSingleFileSkip || fileChunkCount > 1) {
+			if len(lines) > 20 && isGeneratedDiffPath(aPath) && isGeneratedDiffPath(bPath) && (allowSingleFileSkip || fileChunkCount > 1) {
 				skippedGenerated++
 				outParts = append(outParts, fmt.Sprintf("%s[ctx: generierte/Lockfile-Datei lokal übersprungen (%d Zeilen): %s]\n", lines[0], len(lines), bPath))
 				continue
@@ -1063,7 +1067,7 @@ func readFilterFile(path string, limit int, tailOnly bool) ([]byte, int64, error
 	if !info.Mode().IsRegular() {
 		return nil, 0, fmt.Errorf("Keine reguläre Datei: %s", path)
 	}
-	f, err := os.Open(target)
+	f, err := openRegularFile(target, os.O_RDONLY)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -1097,7 +1101,7 @@ func readFilterFile(path string, limit int, tailOnly bool) ([]byte, int64, error
 	if err != nil {
 		return nil, 0, err
 	}
-	if bytes.IndexByte(head[:min(4096, len(head))], 0) >= 0 {
+	if bytes.IndexByte(head, 0) >= 0 {
 		return nil, 0, fmt.Errorf("Binärdatei nicht unterstützt: %s", path)
 	}
 	if size <= int64(limit) {
@@ -1111,6 +1115,9 @@ func readFilterFile(path string, limit int, tailOnly bool) ([]byte, int64, error
 	tail, err := io.ReadAll(io.NewSectionReader(f, size-tailSize, tailSize))
 	if err != nil {
 		return nil, 0, err
+	}
+	if bytes.IndexByte(tail, 0) >= 0 {
+		return nil, 0, fmt.Errorf("Binary file is not supported: %s", path)
 	}
 	if tailOnly {
 		sample := fmt.Sprintf("[... %s Bytes am Anfang gekürzt ...]\n%s",
@@ -1155,7 +1162,11 @@ func BuildReadPayload(rest []string, maxBytes int) ([]byte, string, bool, error)
 			}
 		}
 		if anyPrevExists {
-			question = strings.TrimSpace(candidates[len(candidates)-1])
+			last := candidates[len(candidates)-1]
+			if looksLikeFilePath(last) || (!strings.ContainsAny(last, " \t?") && filepath.Ext(last) != "") {
+				return nil, "", false, fmt.Errorf("File not found: %s", last)
+			}
+			question = strings.TrimSpace(last)
 			candidates = candidates[:len(candidates)-1]
 		}
 	}
@@ -1357,7 +1368,7 @@ func LoadIgnoreNames(root string) map[string]bool {
 		names[k] = v
 	}
 	for _, fname := range []string{".geminiignore", ".aiignore"} {
-		raw, err := os.ReadFile(filepath.Join(root, fname))
+		raw, err := readRegularFile(filepath.Join(root, fname), MaxCaptureBytes)
 		if err != nil {
 			continue
 		}
@@ -1379,7 +1390,10 @@ type symbolItem struct {
 // ExtractSymbols extracts top-level function/type declarations from supported source files.
 func ExtractSymbols(path string) []symbolItem {
 	ext := strings.ToLower(filepath.Ext(path))
-	raw, err := os.ReadFile(path)
+	if !mapSourceExts[ext] || IsSensitivePath(path) {
+		return nil
+	}
+	raw, err := readRegularFile(path, MaxCaptureBytes)
 	if err != nil {
 		return nil
 	}
@@ -1476,7 +1490,11 @@ func RunMapMode(rest []string, stdout, stderr io.Writer) int {
 				fmt.Fprintln(stderr, "[ctx] Ungültiger Wert für --max-lines")
 				return 1
 			}
-			maxLines = maxInt(20, v)
+			if v < 1 {
+				fmt.Fprintln(stderr, "[ctx] --max-lines must be positive")
+				return 1
+			}
+			maxLines = v
 			i += 2
 			continue
 		}
@@ -1486,7 +1504,11 @@ func RunMapMode(rest []string, stdout, stderr io.Writer) int {
 				fmt.Fprintln(stderr, "[ctx] Ungültiger Wert für --max-lines")
 				return 1
 			}
-			maxLines = maxInt(20, v)
+			if v < 1 {
+				fmt.Fprintln(stderr, "[ctx] --max-lines must be positive")
+				return 1
+			}
+			maxLines = v
 			i++
 			continue
 		}

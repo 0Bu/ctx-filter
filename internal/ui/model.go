@@ -204,7 +204,7 @@ func NewModel(client data.Client, cfg Config) Model {
 	if cfg.Interval <= 0 {
 		cfg.Interval = 2 * time.Second
 	}
-	if cfg.Limit <= 0 {
+	if cfg.Limit < 0 {
 		cfg.Limit = 500
 	}
 	ti := textinput.New()

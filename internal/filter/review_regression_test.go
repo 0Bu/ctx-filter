@@ -124,13 +124,31 @@ func TestRecentStatsSortByInstant(t *testing.T) {
 	}
 }
 
+// Restore the subprocess soft limit before the Go test runner writes coverage.
+func limitSpoolWrites(t *testing.T) {
+	t.Helper()
+	var original syscall.Rlimit
+	if err := syscall.Getrlimit(syscall.RLIMIT_FSIZE, &original); err != nil {
+		t.Fatal(err)
+	}
+	signal.Ignore(syscall.SIGXFSZ)
+	limit := original
+	limit.Cur = 256
+	if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &limit); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &original); err != nil {
+			t.Error(err)
+		}
+		signal.Reset(syscall.SIGXFSZ)
+	})
+}
+
 func TestSpoolDrainRetainsBatchOnShortWrite(t *testing.T) {
 	const subprocess = "CTX_TEST_SPOOL_SHORT_WRITE"
 	if os.Getenv(subprocess) == "1" {
-		signal.Ignore(syscall.SIGXFSZ)
-		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 256, Max: 256}); err != nil {
-			t.Fatal(err)
-		}
+		limitSpoolWrites(t)
 		result := DrainSpoolReport()
 		if result.OK || result.Drained != 0 || result.SpoolPending != 1 || result.Error == nil {
 			t.Fatalf("incorrect failure report: %+v", result)
@@ -309,10 +327,7 @@ func TestReadAndLogRejectSensitiveSymlink(t *testing.T) {
 func TestAppendSpoolStatsRollsBackShortWrite(t *testing.T) {
 	const subprocess = "CTX_TEST_SPOOL_APPEND_SHORT_WRITE"
 	if os.Getenv(subprocess) == "1" {
-		signal.Ignore(syscall.SIGXFSZ)
-		if err := syscall.Setrlimit(syscall.RLIMIT_FSIZE, &syscall.Rlimit{Cur: 256, Max: 256}); err != nil {
-			t.Fatal(err)
-		}
+		limitSpoolWrites(t)
 		queued := RawEntry{Mode: "oversized", TS: "2026-10-25T02:05:00+01:00", CWD: strings.Repeat("b", 1024)}
 		if ok, err := appendSpoolStats("local", queued); ok || err == nil {
 			t.Fatalf("expected appendSpoolStats to fail under RLIMIT_FSIZE, ok=%v err=%v", ok, err)
