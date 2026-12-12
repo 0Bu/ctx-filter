@@ -18,7 +18,7 @@ import (
 )
 
 const (
-	Version        = "3.3.4"
+	Version        = "3.3.5"
 	DefaultBackend = "openai"
 
 	DefaultQuotaCooldownS  = 1800.0
