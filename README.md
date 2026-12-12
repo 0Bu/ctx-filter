@@ -41,6 +41,8 @@ ctx commit                       # draft Conventional Commit message
 ctx stats --audit                # inspect savings, anomalies & agent usage
 ```
 
+Run `ctx stats --audit` separately from `--reset`, `--clear-cooldown`, and `--drain-spool` (combining them exits with code 2). Use `git show -s --oneline HEAD` for metadata only; omitting `-s` includes the patch.
+
 Use `git diff --patch --no-color | ctx hygiene` to review piped changes. Review binary files separately. Use `ctx diff --` to select the working-tree diff when stdin is connected to a pipe. Command and log capture is bounded. Oversized binary command output fails with a diagnostic.
 
 When enabled via `ctx hook pre-tool`, the rewriter wraps single heavy commands (including trailing `2>&1`) and a simple leading `cd <dir> &&`, wraps `git show --oneline` because Git still prints the patch, and guards oversized direct `read_file` calls (`CTX_FILTER_NO_READ_GUARD=1` opts out). Cached replies and archived logs use best-effort secret masking. Keep credentials out of commands, prompts, and input files. See the [reference](docs/REFERENCE.md) for file limits, cache keys, and stats maintenance.
