@@ -17,6 +17,9 @@ import (
 
 var teeSeq atomic.Uint64
 
+// TrimBytes may prepend a byte-count banner outside the retained payload.
+const maxTeeArchiveBytes = DefaultTeeMaxFileBytes + 128
+
 // BuildTeeSlug builds a short, filesystem-safe slug from command arguments (up to first 2 tokens).
 func BuildTeeSlug(cmdArgs []string) string {
 	if len(cmdArgs) == 1 {
@@ -129,7 +132,7 @@ func SaveTeeRawLogWithAnchors(slug string, origRawBytes []byte) (string, []strin
 	if maxFiles <= 0 {
 		return "", nil
 	}
-	if strings.TrimSpace(slug) == "" {
+	if strings.TrimSpace(slug) == "" || IsSensitivePath(slug+".log") {
 		slug = "run"
 	}
 
@@ -181,7 +184,7 @@ func ListTeeFiles(limit int) []TeeFileInfo {
 	files := teeFileMetadata(limit)
 	for i, file := range files {
 		// Older archives can include the trim banner in addition to the payload.
-		if raw, err := readRegularFile(file.Path, DefaultTeeMaxFileBytes+128); err == nil {
+		if raw, err := readRegularFile(file.Path, maxTeeArchiveBytes); err == nil {
 			files[i].Lines = len(splitLinesLikePython(DecodeUTF8Replace(raw)))
 		}
 	}
@@ -209,8 +212,17 @@ func teeFileMetadata(limit int) []TeeFileInfo {
 			}
 			seen[p] = true
 			info, err := ent.Info()
-			if err != nil || !info.Mode().IsRegular() || IsSensitivePath(p) || info.Size() > DefaultTeeMaxFileBytes+128 {
+			if err != nil || !info.Mode().IsRegular() || IsSensitivePath(p) || info.Size() > maxTeeArchiveBytes {
 				continue
+			}
+			if info.Size() > DefaultTeeMaxFileBytes {
+				raw, err := readRegularFile(p, maxTeeArchiveBytes)
+				if err != nil {
+					continue
+				}
+				if _, body, _ := parseLeadingTrimBanner(raw); len(body) > DefaultTeeMaxFileBytes {
+					continue
+				}
 			}
 			files = append(files, TeeFileInfo{
 				Path:    p,
@@ -388,7 +400,7 @@ func RunTeeCLI(rest []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "[ctx] %v\n", err)
 			return 1
 		}
-		raw, _, err := readFilterFile(targetPath, MaxCaptureBytes, true)
+		raw, _, err := readFilterFile(targetPath, maxTeeArchiveBytes, true)
 		if err != nil {
 			fmt.Fprintf(stderr, "[ctx] Fehler beim Lesen von %s: %v\n", targetPath, err)
 			return 1

@@ -415,6 +415,9 @@ func parseStatsOptions(args []string) (statsOptions, error) {
 			return opts, fmt.Errorf("unknown stats argument: %s", args[i])
 		}
 	}
+	if hasFlag(args, "--audit") && (opts.reset != "" || opts.clear != "" || hasFlag(args, "--drain-spool")) {
+		return opts, errors.New("--audit cannot be combined with --reset, --clear-cooldown or --drain-spool")
+	}
 	if opts.reset != "" && hasReportOptions {
 		return opts, errors.New("--reset cannot be combined with report options")
 	}

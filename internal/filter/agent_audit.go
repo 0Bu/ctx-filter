@@ -318,6 +318,9 @@ func gitShowMetadataOnly(args []string) bool {
 		if arg == "--" {
 			break
 		}
+		if !strings.HasPrefix(arg, "-") && strings.Contains(arg, ":") {
+			return false
+		}
 		name, _, _ := strings.Cut(arg, "=")
 		switch name {
 		case "-s", "--no-patch":
