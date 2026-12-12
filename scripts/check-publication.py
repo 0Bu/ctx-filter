@@ -41,6 +41,9 @@ BLOCKED_NAMES = {".ds_store", ".git-credentials", ".netrc", ".zprofile", ".crede
 GITHUB_COMMITTER = re.compile(
     rb"(?m)^committer [^\n]* <noreply@github\.com> [0-9]+ [+-][0-9]{4}$"
 )
+DEPENDABOT_SIGNOFF = re.compile(
+    rb"(?m)^Signed-off-by: dependabot\[bot\] <support@github\.com>$"
+)
 
 ALLOWED_EMAIL_DOMAINS = {
     b"users.noreply.github.com",
@@ -148,7 +151,8 @@ class Audit:
         seen: set[tuple[str, str]] = set()
         for oid in git(*cmd).decode("ascii").splitlines():
             raw_commit = git("cat-file", "commit", oid)
-            self.check(f"commit:{oid[:12]}", GITHUB_COMMITTER.sub(b"", raw_commit))
+            sanitized_commit = DEPENDABOT_SIGNOFF.sub(b"", GITHUB_COMMITTER.sub(b"", raw_commit))
+            self.check(f"commit:{oid[:12]}", sanitized_commit)
             raw = git("diff-tree", "--root", "-m", "-r", "--raw", "--no-commit-id",
                       "--no-renames", "--diff-filter=AMT", "-z", oid)
             fields = iter(raw.split(b"\0"))
@@ -215,12 +219,18 @@ def run_self_test() -> int:
         ).encode(),
     )
     b.check("docs/README.md", ("author@example.com\n127.0.0.1\n").encode())
+    b.check(
+        "commit:abcdef123456",
+        DEPENDABOT_SIGNOFF.sub(b"", b"Signed-off-by: dependabot[bot] <support@" + b"github.com>\n"),
+    )
     assert not b.errors, f"approved fixtures flagged: {b.errors}"
 
-    # 3. Same token outside filter_test.go must be caught
+    # 3. Same token outside filter_test.go (or support email in regular files) must be caught
     c = Audit(show_paths=True)
     c.check("README.md", ("sk-" + "abcdefghijklmnopqrstuvwxyz1234").encode())
+    c.check("notes.md", b"contact: support@" + b"github.com\n")
     assert ("README.md", "access-token", 1) in c.errors
+    assert ("notes.md", "email", 1) in c.errors
 
     print("check-publication self-test: PASS (3/3)")
     return 0
