@@ -296,13 +296,35 @@ func runHygieneGitDiff(ctx context.Context, args []string, stderr io.Writer) ([]
 	return runGitDiff(ctx, patchArgs, stderr)
 }
 
+// A patch can contain a mix of text hunks and metadata-only changes. Do
+// not let one valid file mask a later empty header or unreviewable binary.
 func containsGitPatch(raw []byte) bool {
+	inFile, hasChange := false, false
 	for line := range bytes.Lines(raw) {
-		if isGitDiffHeader(string(line)) {
-			return true
+		text := string(line)
+		if strings.ContainsAny(text, "\x00\x1b") {
+			return false
+		}
+		if isGitDiffHeader(text) {
+			if inFile && !hasChange {
+				return false
+			}
+			inFile, hasChange = true, false
+			continue
+		}
+		if !inFile {
+			continue
+		}
+		switch {
+		case strings.HasPrefix(text, "Binary files "), strings.HasPrefix(text, "GIT binary patch"):
+			return false
+		case strings.HasPrefix(text, "@@ "), strings.HasPrefix(text, "@@@"),
+			strings.HasPrefix(text, "new file mode "), strings.HasPrefix(text, "deleted file mode "),
+			strings.HasPrefix(text, "new mode "), strings.HasPrefix(text, "rename to "), strings.HasPrefix(text, "copy to "):
+			hasChange = true
 		}
 	}
-	return false
+	return inFile && hasChange
 }
 
 // useGitDiff selects the working-tree input when no upstream data source exists.
@@ -333,71 +355,70 @@ func readDiffInput(stdin io.Reader) ([]byte, error) {
 	return raw, err
 }
 
-func parseStatsLimit(rest []string, def int) (int, error) {
-	for i := 0; i < len(rest); i++ {
-		tok := rest[i]
-		if tok == "--limit" {
-			if i+1 >= len(rest) {
-				return 0, errors.New("Option --limit erwartet eine nicht-negative Ganzzahl")
-			}
-			v, err := strconv.Atoi(rest[i+1])
-			if err != nil || v < 0 {
-				return 0, errors.New("Option --limit muss >= 0 sein")
-			}
-			return v, nil
-		}
-		if strings.HasPrefix(tok, "--limit=") {
-			v, err := strconv.Atoi(strings.SplitN(tok, "=", 2)[1])
-			if err != nil || v < 0 {
-				return 0, errors.New("Option --limit muss >= 0 sein")
-			}
-			return v, nil
-		}
-	}
-	return def, nil
+type statsOptions struct {
+	limit, days  int
+	reset, clear string
 }
 
-func parseStatsDays(rest []string, def int) (int, error) {
-	for i := 0; i < len(rest); i++ {
-		tok := rest[i]
-		if tok == "--days" {
-			if i+1 >= len(rest) {
-				return 0, errors.New("Option --days erwartet eine Ganzzahl (1..365)")
+// Parse all arguments before dispatching maintenance commands. A typo after
+// --reset must never be treated as an implicit request to delete all providers.
+func parseStatsOptions(args []string) (statsOptions, error) {
+	opts := statsOptions{limit: 500, days: 7}
+	hasReportOptions := false
+	for i := 0; i < len(args); i++ {
+		name, value, inline := strings.Cut(args[i], "=")
+		switch name {
+		case "--limit", "--days":
+			hasReportOptions = true
+			if !inline && i+1 < len(args) {
+				i++
+				value = args[i]
 			}
-			v, err := strconv.Atoi(rest[i+1])
-			if err != nil || v < 1 || v > 365 {
-				return 0, errors.New("Option --days muss zwischen 1 und 365 liegen")
+			n, err := strconv.Atoi(value)
+			if name == "--days" {
+				if err != nil || n < 1 || n > 365 {
+					return opts, errors.New("--days must be between 1 and 365")
+				}
+				opts.days = n
+			} else {
+				if err != nil || n < 0 {
+					return opts, errors.New("--limit must be a non-negative integer")
+				}
+				opts.limit = n
 			}
-			return v, nil
-		}
-		if strings.HasPrefix(tok, "--days=") {
-			v, err := strconv.Atoi(strings.SplitN(tok, "=", 2)[1])
-			if err != nil || v < 1 || v > 365 {
-				return 0, errors.New("Option --days muss zwischen 1 und 365 liegen")
+		case "--reset", "--clear-cooldown":
+			if opts.reset != "" || opts.clear != "" || hasFlag(args, "--drain-spool") {
+				return opts, errors.New("choose only one stats maintenance command")
 			}
-			return v, nil
+			if !inline {
+				value = "all"
+				if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+					i++
+					value = args[i]
+				}
+			}
+			value = strings.ToLower(strings.TrimSpace(value))
+			if value == "" {
+				return opts, fmt.Errorf("%s requires a non-empty provider", name)
+			}
+			if name == "--reset" {
+				opts.reset = value
+			} else {
+				opts.clear = value
+			}
+		case "--audit", "--balance-only", "--json", "--all", "--include-pass-direct", "--no-balance", "--color", "--no-color", "--drain-spool":
+			hasReportOptions = true
+			if inline {
+				return opts, fmt.Errorf("%s does not take a value", name)
+			}
+		default:
+			return opts, fmt.Errorf("unknown stats argument: %s", args[i])
 		}
 	}
-	return def, nil
-}
-
-func parseClearCooldownTarget(rest []string) (string, bool) {
-	for idx, tok := range rest {
-		if tok == "--clear-cooldown" {
-			if idx+1 < len(rest) && !strings.HasPrefix(rest[idx+1], "-") {
-				return strings.TrimSpace(strings.ToLower(rest[idx+1])), true
-			}
-			return "all", true
-		}
-		if strings.HasPrefix(tok, "--clear-cooldown=") {
-			val := strings.TrimSpace(strings.ToLower(strings.SplitN(tok, "=", 2)[1]))
-			if val == "" {
-				val = "all"
-			}
-			return val, true
-		}
+	if opts.reset != "" && hasReportOptions {
+		return opts, errors.New("--reset cannot be combined with report options")
 	}
-	return "", false
+	return opts, nil
 }
 
 func hasFlag(rest []string, flag string) bool {
@@ -477,29 +498,15 @@ func parseTUIConfig(rest []string) (TUIConfig, *bool, error) {
 	return cfg, forceColor, nil
 }
 
-func parseResetTarget(rest []string) (string, bool) {
-	for idx, tok := range rest {
-		if tok == "--reset" {
-			if idx+1 < len(rest) && !strings.HasPrefix(rest[idx+1], "-") {
-				return strings.TrimSpace(strings.ToLower(rest[idx+1])), true
-			}
-			return "all", true
-		}
-		if strings.HasPrefix(tok, "--reset=") {
-			val := strings.TrimSpace(strings.ToLower(strings.SplitN(tok, "=", 2)[1]))
-			if val == "" {
-				val = "all"
-			}
-			return val, true
-		}
-	}
-	return "", false
-}
-
 func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, stdoutIsTTY bool) int {
 	if hasFlag(rest, "-h") || hasFlag(rest, "--help") {
 		fmt.Fprintln(stdout, UsageText)
 		return 0
+	}
+	opts, err := parseStatsOptions(rest)
+	if err != nil {
+		fmt.Fprintf(stderr, "[ctx] %v\n", err)
+		return 2
 	}
 	hasJSON := hasFlag(rest, "--json")
 	withBalance := !hasFlag(rest, "--no-balance")
@@ -533,7 +540,7 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 		return 1
 	}
 
-	if cdTarget, ok := parseClearCooldownTarget(rest); ok {
+	if cdTarget := opts.clear; cdTarget != "" {
 		res, code := ClearCooldownReport(cdTarget)
 		if hasJSON {
 			b, _ := json.Marshal(res)
@@ -546,17 +553,12 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 		return code
 	}
 
-	if resetTarget, ok := parseResetTarget(rest); ok {
-		return ResetStats(resetTarget, stdout, stderr)
+	if opts.reset != "" {
+		return ResetStats(opts.reset, stdout, stderr)
 	}
 
 	if hasFlag(rest, "--audit") {
-		days, err := parseStatsDays(rest, 7)
-		if err != nil {
-			fmt.Fprintf(stderr, "[ctx] %v\n", err)
-			return 2
-		}
-		rep := BuildAuditReport(days)
+		rep := BuildAuditReport(opts.days)
 		if hasJSON {
 			b, _ := json.Marshal(rep)
 			fmt.Fprintln(stdout, string(b))
@@ -583,12 +585,7 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 	}
 
 	if hasJSON {
-		limit, err := parseStatsLimit(rest, 500)
-		if err != nil {
-			fmt.Fprintf(stderr, "[ctx] %v\n", err)
-			return 1
-		}
-		snap := BuildStatsSnapshot(ctx, withBalance, includePassDirect, limit)
+		snap := BuildStatsSnapshot(ctx, withBalance, includePassDirect, opts.limit)
 		b, _ := json.Marshal(snap)
 		fmt.Fprintln(stdout, string(b))
 		return 0
@@ -993,7 +990,7 @@ func RunCLI(
 			return 0
 		}
 		if !containsGitPatch(rawBytes) {
-			fmt.Fprintln(stderr, "[ctx] Hygiene benötigt einen Git-Patch mit Datei-Headern. Bitte git diff --patch verwenden.")
+			fmt.Fprintln(stderr, "[ctx] Hygiene-Prüfung unvollständig: Bitte für jede Datei einen Text-Patch mit git diff --patch --no-color liefern. Binärdateien lokal prüfen.")
 			return 1
 		}
 		origLen := len(rawBytes)
@@ -1158,14 +1155,20 @@ func RunCLI(
 		}
 	}
 
-	var userContent string
+	var userContent, snippet, suffix string
 	var overhead int
 	if !hasRawInput {
 		userContent = taskPrompt
 		overhead = len(SystemPrompt) / 4
 	} else {
-		snippet := TrimBytes(rawBytes, MaxInputBytes, fromTail)
-		suffix := fmt.Sprintf("\n\n---\nAufgabe: %s\n", taskPrompt)
+		// Mask complete credentials before a final size cut can split them.
+		sanitized := RedactSecrets(DecodeUTF8Replace(rawBytes))
+		if mode == "hygiene" && len(sanitized) > MaxInputBytes {
+			fmt.Fprintln(stderr, "[ctx] Redacted patch exceeds the review limit. Split it by file.")
+			return 1
+		}
+		snippet = TrimBytes([]byte(sanitized), MaxInputBytes, fromTail)
+		suffix = fmt.Sprintf("\n\n---\nAufgabe: %s\n", RedactSecrets(taskPrompt))
 		userContent = snippet + suffix
 		overhead = (len(SystemPrompt) + len(suffix)) / 4
 	}
@@ -1173,17 +1176,12 @@ func RunCLI(
 	var cacheKey string
 	if ResolveCacheEnabled() && IsCacheableMode(mode) {
 		if cacheTTL := ResolveCacheTTL(); cacheTTL > 0 {
-			cacheInput := RedactSecrets(userContent)
-			switch {
-			case mode == "run" && exitCode == 0:
-				cacheInput = NormalizeCacheKeyVolatile(cacheInput, true)
-			case mode == "run":
-				// Preserve exact temp paths in failure diagnostics while normalizing timestamps/durations/PIDs.
-				cacheInput = NormalizeCacheKeyVolatile(cacheInput, false)
-			case mode == "log":
-				cacheInput = NormalizeCacheKeyVolatile(cacheInput, true)
+			// Normalize volatile log data, never the user's question.
+			cacheInput := snippet
+			if mode == "run" || mode == "log" {
+				cacheInput = NormalizeCacheKeyVolatile(cacheInput, mode == "log" || exitCode == 0)
 			}
-			cacheKey = responseCacheKeyForRoute(mode, backend, allowFallback, cacheInput)
+			cacheKey = responseCacheKeyForRoute(mode, backend, allowFallback, cacheInput+suffix)
 			tCache := time.Now()
 			if hit, ok := LookupResponseCache(cacheKey, cacheTTL); ok {
 				filtTok := hit.FilteredTokens
@@ -1239,6 +1237,7 @@ func RunCLI(
 			)
 			return exitCode
 		}
+		emitTeeHint()
 		return 1
 	}
 

@@ -14,51 +14,23 @@ func TestStatsSnapshotHoldsSpoolLockWhileReadingPrimary(t *testing.T) {
 	if ok, err := appendSpoolStats("local", RawEntry{Mode: "spooled"}); !ok || err != nil {
 		t.Fatalf("spool fixture: %v", err)
 	}
-	path := StatsPathFor("openai")
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	// Synchronize with the snapshot by waiting until it opens its first
-	// primary input, then confirm that a drain cannot move the spool file.
-	if err := syscall.Mkfifo(path, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	done := make(chan []RawEntry, 1)
-	go func() {
-		entries, _ := LoadAllStatsWithMeta(false)
-		done <- entries
-	}()
-
-	var writer *os.File
-	deadline := time.Now().Add(5 * time.Second)
-	for writer == nil {
-		fd, err := syscall.Open(path, syscall.O_WRONLY|syscall.O_NONBLOCK, 0)
-		if err == nil {
-			writer = os.NewFile(uintptr(fd), path)
-		} else if !errors.Is(err, syscall.ENXIO) || time.Now().After(deadline) {
-			t.Fatalf("could not synchronize with snapshot: %v", err)
-		} else {
-			time.Sleep(time.Millisecond)
-		}
-	}
-	defer writer.Close()
-
 	lock, err := os.Open(filepath.Join(CandidateSpoolDirs()[0].Dir, ".lock"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
-		t.Errorf("snapshot did not hold the shared spool lock: %v", err)
-	}
-	_ = writer.Close()
-	select {
-	case entries := <-done:
-		if len(entries) != 1 || entries[0].Mode != "spooled" {
-			t.Fatalf("unexpected snapshot: %+v", entries)
+	checked := false
+	_, spooled := readStatsSnapshot(func(path, provider string) []RawEntry {
+		if path == StatsPathFor("openai") {
+			checked = true
+			if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
+				t.Errorf("snapshot did not hold the shared spool lock: %v", err)
+			}
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("snapshot did not finish")
+		return LoadStatsFile(path, provider)
+	})
+	if !checked || len(spooled) != 1 || spooled[0].Mode != "spooled" {
+		t.Fatalf("unexpected snapshot: %+v", spooled)
 	}
 }
 

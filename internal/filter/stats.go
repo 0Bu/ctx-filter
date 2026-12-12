@@ -237,7 +237,7 @@ func AggregateEntries(entries []RawEntry) data.Aggregate {
 
 func appendPrimaryStats(provider string, entry RawEntry) bool {
 	p := StatsPathFor(provider)
-	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+	if !EnsurePrivateDir(filepath.Dir(p), false) {
 		return false
 	}
 	raw, err := json.Marshal(entry)
@@ -245,7 +245,7 @@ func appendPrimaryStats(provider string, entry RawEntry) bool {
 		return false
 	}
 	line := append(raw, '\n')
-	f, err := os.OpenFile(p, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o644)
+	f, err := openRegularFile(p, os.O_CREATE|os.O_RDWR|os.O_APPEND)
 	if err != nil {
 		return false
 	}
@@ -274,7 +274,7 @@ func appendSpoolStats(provider string, entry RawEntry) (bool, error) {
 			continue
 		}
 		lockPath := filepath.Join(cand.Dir, ".lock")
-		lockF, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+		lockF, err := openRegularFile(lockPath, os.O_CREATE|os.O_RDWR)
 		if err != nil {
 			lastErr = err
 			continue
@@ -288,7 +288,7 @@ func appendSpoolStats(provider string, entry RawEntry) (bool, error) {
 			defer func() { _ = syscall.Flock(int(lockF.Fd()), syscall.LOCK_UN) }()
 
 			spoolFile := filepath.Join(cand.Dir, provider+".jsonl")
-			sf, err := os.OpenFile(spoolFile, os.O_CREATE|os.O_RDWR|os.O_APPEND, 0o600)
+			sf, err := openRegularFile(spoolFile, os.O_CREATE|os.O_RDWR|os.O_APPEND)
 			if err != nil {
 				lastErr = err
 				return
@@ -330,10 +330,10 @@ func drainProviderInLockedDir(spoolDir, provider string) error {
 	}
 
 	primaryPath := StatsPathFor(provider)
-	if err := os.MkdirAll(filepath.Dir(primaryPath), 0o755); err != nil {
-		return err
+	if !EnsurePrivateDir(filepath.Dir(primaryPath), false) {
+		return fmt.Errorf("cannot secure stats directory: %s", filepath.Dir(primaryPath))
 	}
-	primF, err := os.OpenFile(primaryPath, os.O_CREATE|os.O_RDWR, 0o644)
+	primF, err := openRegularFile(primaryPath, os.O_CREATE|os.O_RDWR)
 	if err != nil {
 		return err
 	}
@@ -418,13 +418,22 @@ func drainProviderInLockedDir(spoolDir, provider string) error {
 	return batchErrors
 }
 
+func readStatsBytes(path string) ([]byte, error) {
+	f, err := openRegularFile(path, os.O_RDONLY)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
+}
+
 type spoolRecord struct {
 	line string
 	id   string
 }
 
 func readSpoolBatch(path string) ([]spoolRecord, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := readStatsBytes(path)
 	if err != nil {
 		return nil, err
 	}
@@ -496,7 +505,7 @@ func DrainSpool() error {
 			continue
 		}
 
-		lockF, err := os.OpenFile(filepath.Join(cand.Dir, ".lock"), os.O_CREATE|os.O_RDWR, 0o600)
+		lockF, err := openRegularFile(filepath.Join(cand.Dir, ".lock"), os.O_CREATE|os.O_RDWR)
 		if err != nil {
 			drainErrors = errors.Join(drainErrors, err)
 			continue
@@ -520,7 +529,7 @@ func DrainSpool() error {
 
 // LoadStatsFile parses one JSONL file into RawEntry slices.
 func LoadStatsFile(path, sourceProvider string) []RawEntry {
-	raw, err := os.ReadFile(path)
+	raw, err := readStatsBytes(path)
 	if err != nil {
 		return nil
 	}
@@ -543,12 +552,12 @@ func LoadStatsFile(path, sourceProvider string) []RawEntry {
 
 // readStatsSnapshot keeps existing spool locks held across both reads so a
 // drain cannot move entries between the spool and primary reads.
-func readStatsSnapshot() (primary, spooled []RawEntry) {
+func readStatsSnapshot(load func(string, string) []RawEntry) (primary, spooled []RawEntry) {
 	for _, cand := range CandidateSpoolDirs() {
 		if !isOwnedSafeDir(cand.Dir, cand.IsTmp) {
 			continue
 		}
-		if lock, err := os.Open(filepath.Join(cand.Dir, ".lock")); err == nil {
+		if lock, err := openRegularFile(filepath.Join(cand.Dir, ".lock"), os.O_RDONLY); err == nil {
 			if syscall.Flock(int(lock.Fd()), syscall.LOCK_SH) == nil {
 				defer lock.Close()
 			} else {
@@ -567,7 +576,7 @@ func readStatsSnapshot() (primary, spooled []RawEntry) {
 			for _, entry := range dirEntries {
 				name := entry.Name()
 				if name == active || strings.HasPrefix(name, drainPref) {
-					spooled = append(spooled, LoadStatsFile(filepath.Join(cand.Dir, name), prov)...)
+					spooled = append(spooled, load(filepath.Join(cand.Dir, name), prov)...)
 				}
 			}
 		}
@@ -576,7 +585,7 @@ func readStatsSnapshot() (primary, spooled []RawEntry) {
 	// Read primary last so entries from newly created spool directories are
 	// still visible if a drain has already moved them.
 	for _, prov := range AllReadableStatsProviders {
-		primary = append(primary, LoadStatsFile(StatsPathFor(prov), prov)...)
+		primary = append(primary, load(StatsPathFor(prov), prov)...)
 	}
 	return primary, spooled
 }
@@ -586,7 +595,7 @@ func LoadAllStatsWithMeta(drain bool) ([]RawEntry, data.SpoolInfo) {
 	if drain {
 		_ = DrainSpool()
 	}
-	primary, spooled := readStatsSnapshot()
+	primary, spooled := readStatsSnapshot(LoadStatsFile)
 	merged := make([]RawEntry, 0, len(primary)+len(spooled))
 	seenIDs := make(map[string]bool)
 
@@ -1064,8 +1073,12 @@ func ClearCooldownReport(target string) (data.ClearCooldownResult, int) {
 	if t == "all" {
 		targets = []string{"openai", "openrouter", "deepseek"}
 	}
+	var failures error
 	for _, prov := range targets {
-		ClearQuotaCooldown(prov)
+		failures = errors.Join(failures, ClearQuotaCooldown(prov))
+	}
+	if failures != nil {
+		return data.ClearCooldownResult{OK: false, Error: strPtr(failures.Error())}, 1
 	}
 	return data.ClearCooldownResult{
 		OK:      true,
@@ -1105,31 +1118,34 @@ func ResetStats(target string, stdout, stderr io.Writer) int {
 	removed := false
 	hadErr := false
 	for _, rt := range targets {
-		if _, err := os.Stat(rt.path); err == nil {
-			if err := os.Remove(rt.path); err != nil {
-				fmt.Fprintf(stderr, "[ctx] Konnte %s-Statistik nicht löschen (%s): %v\n", rt.label, rt.path, err)
-				hadErr = true
-			} else {
-				fmt.Fprintf(stdout, "%s-Statistik zurückgesetzt (%s gelöscht).\n", rt.label, rt.path)
+		remove := func(path, kind string, checkOwner bool) {
+			if err := removeStateFile(path, checkOwner); err == nil {
+				fmt.Fprintf(stdout, "%s-%s zurückgesetzt (%s gelöscht).\n", rt.label, kind, path)
 				removed = true
+			} else if !errors.Is(err, os.ErrNotExist) {
+				fmt.Fprintf(stderr, "[ctx] Cannot reset %s: %v\n", path, err)
+				hadErr = true
 			}
 		}
+		remove(rt.path, "Statistik", false)
 		for _, cand := range CandidateSpoolDirs() {
 			if !isOwnedSafeDir(cand.Dir, cand.IsTmp) {
+				if _, err := os.Lstat(cand.Dir); !errors.Is(err, os.ErrNotExist) {
+					fmt.Fprintf(stderr, "[ctx] Cannot access spool directory: %s\n", cand.Dir)
+					hadErr = true
+				}
 				continue
 			}
 			dirEntries, err := os.ReadDir(cand.Dir)
 			if err != nil {
+				fmt.Fprintf(stderr, "[ctx] %v\n", err)
+				hadErr = true
 				continue
 			}
 			for _, de := range dirEntries {
 				n := de.Name()
 				if n == rt.prov+".jsonl" || strings.HasPrefix(n, rt.prov+".draining.") {
-					sp := filepath.Join(cand.Dir, n)
-					if os.Remove(sp) == nil {
-						fmt.Fprintf(stdout, "%s-Spool zurückgesetzt (%s gelöscht).\n", rt.label, sp)
-						removed = true
-					}
+					remove(filepath.Join(cand.Dir, n), "Spool", cand.IsTmp)
 				}
 			}
 		}

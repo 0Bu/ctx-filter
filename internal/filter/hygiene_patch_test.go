@@ -202,3 +202,21 @@ func TestHygieneGitDiffOptionsAndPipedANSI(t *testing.T) {
 		}
 	})
 }
+
+func TestHygieneRequiresEveryFileToBeReviewable(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	t.Setenv("OPENAI_API_KEY", "mock-key")
+	prev := httpTransport
+	t.Cleanup(func() { httpTransport = prev })
+	httpTransport = roundTripFunc(func(*http.Request) (*http.Response, error) {
+		t.Error("incomplete diff reached backend")
+		return makeJSONResponse(200, `{"choices":[{"message":{"content":"CLEAN"}}]}`), nil
+	})
+	good := "diff --git a/test.go b/test.go\n@@ -0,0 +1 @@\n+package test\n"
+	for _, extra := range []string{"diff --git a/other.go b/other.go\n", "\x1b[1mdiff --git a/other.go b/other.go\x1b[m\n+other\n", "diff --git a/other.go b/other.go\nBinary files a/other.go and b/other.go differ\n"} {
+		var out, stderr bytes.Buffer
+		if code := RunCLI([]string{"ctx", "hygiene"}, strings.NewReader(good+extra), false, &out, false, &stderr, nil); code == 0 || strings.Contains(out.String(), "CLEAN") {
+			t.Errorf("accepted incomplete patch %q", extra)
+		}
+	}
+}

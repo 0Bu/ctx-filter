@@ -4,7 +4,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"fmt"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -155,11 +154,11 @@ func LookupResponseCache(key string, ttl time.Duration) (*CacheEntry, bool) {
 	}
 	now := time.Now()
 	for _, cand := range CandidateCacheDirs() {
-		if cand.IsTmp && !isOwnedSafeDir(cand.Dir, true) {
+		if !isOwnedSafeDir(cand.Dir, cand.IsTmp) {
 			continue
 		}
 		p := filepath.Join(cand.Dir, key+".json")
-		raw, err := os.ReadFile(p)
+		raw, err := readRegularFile(p, 8<<20)
 		if err != nil {
 			continue
 		}
@@ -177,6 +176,7 @@ func LookupResponseCache(key string, ttl time.Duration) (*CacheEntry, bool) {
 			_ = os.Remove(p)
 			continue
 		}
+		entry.Content = RedactSecrets(entry.Content)
 		return &entry, true
 	}
 	return nil, false
@@ -190,23 +190,17 @@ func StoreResponseCache(key string, entry CacheEntry) {
 	if entry.CreatedAtUnix <= 0 {
 		entry.CreatedAtUnix = time.Now().Unix()
 	}
+	entry.Content = RedactSecrets(entry.Content)
 	raw, err := json.Marshal(entry)
 	if err != nil {
 		return
 	}
-	pid := os.Getpid()
 	for _, cand := range CandidateCacheDirs() {
 		if !EnsurePrivateDir(cand.Dir, cand.IsTmp) {
 			continue
 		}
 		target := filepath.Join(cand.Dir, key+".json")
-		tmp := filepath.Join(cand.Dir, fmt.Sprintf("%s.tmp.%d.%s", key, pid, randomHex(3)))
-		if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-			_ = os.Remove(tmp)
-			continue
-		}
-		if err := os.Rename(tmp, target); err != nil {
-			_ = os.Remove(tmp)
+		if err := writePrivateFileAtomic(target, raw); err != nil {
 			continue
 		}
 		pruneCacheDir(cand.Dir, MaxCacheEntries)
@@ -236,7 +230,7 @@ func pruneCacheDir(dir string, maxEntries int) {
 			continue
 		}
 		info, err := ent.Info()
-		if err != nil {
+		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		files = append(files, cacheFile{

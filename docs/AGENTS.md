@@ -8,19 +8,19 @@ If `ctx` is not on your `PATH`, replace `ctx` with its installed path (for examp
 ## Context Pre-Filter (`ctx`) Rules
 
 Use `ctx` as the standard pre-filter to keep large logs, diffs, and file contents out of the agent context window.
-Default backend is OpenAI (`gpt-6-luna` standard tier via `OPENAI_API_KEY`) with automatic fallback to OpenRouter (`deepseek/deepseek-v4.1-flash-1017` via `OPENROUTER_API_KEY`, `--backend openrouter`/`or`). Identical `run`, `read`, `diff`, `hygiene`, `log`, and `commit` calls are cached locally for 20 minutes via SHA-256 (`CTX_FILTER_CACHE=0` bypasses the cache); OpenAI Standard and Flex share the same cache key, and `run`/`log` normalize timestamps, durations, and PIDs (with ephemeral temp paths also normalized on passing `run` `exit == 0` and `log`, while exact temp paths are preserved on failures).
+Default backend is OpenAI (`gpt-6-luna` standard tier via `OPENAI_API_KEY`) with automatic fallback to OpenRouter (`deepseek/deepseek-v4.1-flash-1017` via `OPENROUTER_API_KEY`, `--backend openrouter`/`or`). Identical `run`, `read`, `diff`, `hygiene`, `log`, and `commit` calls are cached locally for 20 minutes via SHA-256 (`CTX_FILTER_CACHE=0` bypasses the cache); OpenAI Standard and Flex share the same cache key, and `run`/`log` normalize timestamps, durations, and PIDs (with ephemeral temp paths also normalized on passing `run` `exit == 0` and `log`, while exact temp paths are preserved on failures). Volatile values in the question stay distinct in the cache.
 
 ### 1. Commands, Logs & Hooks (`run`, `log`, `tee`, `rewrite`, `hook`)
 - Wrap verbose build, test, linter, analysis, and CI-log commands with `ctx run <cmd...>`:
   - Examples: `go test`, `pytest`, `npm test`, `cargo test`, `cargo build`, `gh run view --log`, `idf-docker.sh`, `matter-docker.sh`, `check-local.sh`, `ci-build-all.sh`, `local-ci.sh`, `make check`, `nm`, `objdump`, and `git show`.
-  - Exemptions: metadata-only `git show` invocations with `-s`, `--no-patch`, `--stat`, `--name-only`, `--name-status`, `--oneline`, `--numstat`, or `--shortstat` (note: `git show --format=...`/`--pretty=...` **without `-s` or `--no-patch`** still outputs the full patch and must use `ctx run`, or be piped to a bounded local extractor such as `head`/`rg`/`sed -n` for targeted lookups), and structured `gh run view --json`/`--jq` without `--log`.
+  - Exemptions: metadata-only `git show` invocations with `-s`, `--no-patch`, `--stat`, `--name-only`, `--name-status`, `--numstat`, or `--shortstat` and structured `gh run view --json`/`--jq` without logs. `git show --oneline`, `--format=...`, and `--pretty=...` alone still show patches, as does `--stat -p`. Wrap these with `ctx run` or use a bounded local extractor such as `head`/`rg`/`sed -n` for targeted lookups.
   - Do not place shell redirects such as `2>&1` between `ctx` and its subcommand (`ctx run` already captures both `stdout` and `stderr`).
   - Local `prestrip` parses GitHub Actions `gh run view --log` streams (BOM/timestamps, boilerplate groups), strips ANSI escapes, ESP-IDF/esptool/CMake/Docker/APT/Kconfig noise, passing test lines and TAP/subtest metadata blocks, and collapses repetitive timestamp/`key=value` log templates before any API call; compact outputs (`<= 120` lines and `<= 6000` bytes) pass through directly with zero API tokens.
   - Preserves the wrapped command's exit code and enforces a process-group timeout (`CTX_FILTER_CMD_TIMEOUT_S=900`, exit `124`) with periodic `stderr` heartbeats (`CTX_FILTER_HEARTBEAT_S=20`).
-- **PreToolUse auto-rewrite (`ctx rewrite`, `ctx hook <pre-tool|antigravity|claude>`):** When the PreToolUse hook is enabled, single unchained heavy commands, simple `cd <dir> && <single-heavy-cmd>`, and safe trailing `2>&1` calls are wrapped into `ctx run ...` automatically; **all other chained, piped, or redirected commands (`|`, `;`, `>`, multi-`&&`) are intentionally never rewritten and MUST still be wrapped explicitly with `ctx run`**. Set `CTX_FILTER_NO_REWRITE=1` to opt out for a single command.
+- **PreToolUse auto-rewrite (`ctx rewrite`, `ctx hook <pre-tool|antigravity|claude>`):** When the `ctx-rewrite` PreToolUse hook is enabled, single unchained heavy commands, simple `cd <dir> && <single-heavy-cmd>`, and safe trailing `2>&1` calls are wrapped into `ctx run ...` automatically; **all other chained, piped, or redirected commands (`|`, `;`, `>`, multi-`&&`) are intentionally never rewritten and MUST still be wrapped explicitly with `ctx run`**. Set `CTX_FILTER_NO_REWRITE=1` to opt out for a single command.
 - **Raw-log `tee` rule (`[Roh-Log: <path>]`):** On stripped/filtered/truncated/timed-out/cancelled failed `run` calls (`exit != 0`, not verbatim `pass-direct`) or outputs `>= 16 KB`, `ctx` archives the sanitized, secret-redacted raw log, prints `[Roh-Log: <path>]`, and appends `[Roh-Log-Anker: L... | Suche: ctx tee search latest "<muster>"]` when real error signals are detected.
   - **STOPP before any re-run:** When `[Roh-Log: <path>]` appears, **do not re-run the same command** until you have inspected the archived tee file first using `ctx tee search [-C N] [-i] [-m MAX] latest "<pattern>"` (or targeted line-range reads / `rg`).
-  - Text captured before a cancelled run can also be found in the tee archive. Check stderr for the archive path.
+  - Text captured before a cancelled run can also be found in the tee archive. Check stderr for the archive path. Large piped logs are archived even if the filtering backend fails.
   - Use `ctx tee list` to inspect recently archived tee logs (`0` API tokens).
 - For existing log files or piped output, use `ctx log [-q "question"] [file...]` (or pipe via `stdin`; `ctx log` fails fast with exit `2` on a TTY `stdin` without a file argument).
 
@@ -33,7 +33,7 @@ Default backend is OpenAI (`gpt-6-luna` standard tier via `OPENAI_API_KEY`) with
 ### 3. Diffs, Hygiene, Commits & Audits (`diff`, `hygiene`, `commit`, `stats`)
 - Use `ctx diff [git-diff-args]` for change and risk summaries (auto-strips lockfiles, generated files, and caps per-file hunks; small diffs pass through locally with 0 API tokens).
 - Use `ctx hygiene [git-diff-args]` to screen changes for privacy leaks (private IPs, MACs, VINs, keys/tokens), language issues, and obvious bugs (standard tier interactively; `--backend flex` / `CTX_OPENAI_SERVICE_TIER=flex` optional for batch/unattended runs).
-- Use `ctx diff --` to select the working tree when the caller provides a stdin pipe. Pipe a Git patch to `ctx hygiene` when reviewing stdin. If hygiene reports an incomplete check because a file was withheld, review the withheld changes locally.
+- Use `ctx diff --` to select the working tree when the caller provides a stdin pipe. Use `git diff --patch --no-color | ctx hygiene` when reviewing stdin. Review binary changes separately. If hygiene reports an incomplete check because a file was withheld, review the withheld changes locally.
 - Use `ctx commit` to draft a concise Conventional Commit message from `git diff --staged` (or `git diff`).
 - Use `ctx stats --audit [--days 7] [--json]` (strictly read-only) to review 24h/multi-day trends, top cost drivers by `cmd_slug`, anomalies, `tee` logs, and 24h agent usage compliance.
 
@@ -45,7 +45,7 @@ Default backend is OpenAI (`gpt-6-luna` standard tier via `OPENAI_API_KEY`) with
 ### 5. Exceptions & Security Guardrails
 - Never wrap `ctx` inside itself.
 - Never wrap commands guarded by repository/signing hooks (such as `git push`, `gh pr create`, `gh pr merge`, or firmware signing tools like `espsecure` / `espsecure.py`); run those directly and unchained.
-- Never pass raw private keys, `.pem`/`.key`/`.env*` files, credential files, or NVS/memory dumps to `ctx`.
+- Never pass raw private keys, `.pem`/`.key`/`.env*` files, credential files (including `.netrc` and `.git-credentials`), login profiles, or NVS/memory dumps to `ctx`. Redaction is best effort. Use `-q` for explicit questions, especially when they resemble file names.
 - Prefer `rg`, `grep`, `jq`, or `tail` directly for simple exact pattern lookups.
 - Keep architecture decisions, security-critical code (cryptography, auth, signing), and final code edits on the primary model.
 

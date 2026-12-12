@@ -60,7 +60,7 @@ _GIT_GLOBAL_VALUE_FLAGS = {
 
 SECRET_PATH_RE = re.compile(
     r"(?:^|/)(?:"
-    r"\.env(?:\.[^/\s'\"`]+)?|"
+    r"\.env[^/\s'\"`]*|"
     r"[^/\s'\"`]+\.(?:pem|key|p12|pfx)|"
     r"\.dsh/\.credentials\.yaml|"
     r"\.zprofile|"
@@ -71,7 +71,7 @@ SECRET_PATH_RE = re.compile(
     re.IGNORECASE,
 )
 
-SECRET_ENV_VAR_RE = re.compile(r"\b(?:OPENAI_API_KEY|OPENROUTER_API_KEY)\b")
+SECRET_ENV_VAR_RE = re.compile(r"\b(?:OPENAI_API_KEY|OPENROUTER_API_KEY|OPENROUTER_MANAGEMENT_KEY)\b")
 PRINT_CMD_RE = re.compile(r"(?:^|[\s/])(?:echo|printf|printenv)\b")
 ENV_DUMP_PIPE_RE = re.compile(
     r"(?:^|[\s;|&(])(?:env|printenv)\b[^|\n]*\|[^|\n]*(?:grep|rg|awk|sed)\b[^\n]*(?:API_KEY|OPENAI|OPENROUTER)",
@@ -93,17 +93,23 @@ def is_secret_path(raw_path: str) -> bool:
     return bool(SECRET_PATH_RE.search(norm))
 
 
+def tool_args(name: str, raw: object) -> dict:
+    if name == "apply_patch" and isinstance(raw, str):
+        return {"patch": raw}
+    return raw if isinstance(raw, dict) else {}
+
+
 def extract_tool_info(payload: dict) -> tuple[str, dict, bool]:
     """Return (tool_name, args_dict, is_claude_schema)."""
     if "tool_name" in payload:
         name = str(payload.get("tool_name") or "")
         inp = payload.get("tool_input")
-        return name, inp if isinstance(inp, dict) else {}, True
+        return name, tool_args(name, inp), True
     tc = payload.get("toolCall")
     if isinstance(tc, dict):
         name = str(tc.get("name") or "")
         args = tc.get("args")
-        return name, args if isinstance(args, dict) else {}, False
+        return name, tool_args(name, args), False
     return "", {}, False
 
 
@@ -213,9 +219,23 @@ def handle_safety_guards(payload: dict) -> tuple[str, bool]:
     name, args, is_claude = extract_tool_info(payload)
     lname = name.strip().lower()
 
+    if not lname:
+        return ("deny:Missing tool name.", is_claude)
+
+    if lname == "apply_patch":
+        patch = args.get("patch") or args.get("input")
+        if not isinstance(patch, str):
+            return ("deny:Missing patch input.", is_claude)
+        targets = re.findall(r"^\*\*\* (?:(?:Add|Delete|Update) File|Move to):[ \t]*(.+)$", patch, re.M)
+        if not targets or any(is_secret_path(path) for path in targets):
+            return ("deny:Unsafe or missing patch target.", is_claude)
+        return ("allow", is_claude)
+
     if lname in FILE_TOOLS:
         target = extract_file_path(args)
-        if target and is_secret_path(target):
+        if not target:
+            return ("deny:Missing file path.", is_claude)
+        if is_secret_path(target):
             return (
                 f"deny:Blocked access to secret/credential file '{target}' by safety-guards.",
                 is_claude,
@@ -224,6 +244,8 @@ def handle_safety_guards(payload: dict) -> tuple[str, bool]:
 
     if lname in SHELL_TOOLS:
         cmd = extract_shell_command(args)
+        if not cmd.strip():
+            return ("deny:Missing shell command.", is_claude)
         if _shell_exposes_secret_env(cmd):
             return (
                 "deny:Blocked command that prints API key environment variables (use presence-only checks like `test -n`).",
@@ -311,10 +333,14 @@ def handle_pre_push(
 ) -> tuple[str, bool]:
     name, args, is_claude = extract_tool_info(payload)
     lname = name.strip().lower()
+    if not lname:
+        return ("deny:Missing tool name.", is_claude)
     if lname not in SHELL_TOOLS:
         return ("allow", is_claude)
 
     cmd = extract_shell_command(args)
+    if not cmd.strip():
+        return ("deny:Missing shell command.", is_claude)
     if not _contains_pr_gate_command(cmd):
         return ("allow", is_claude)
 
@@ -399,6 +425,23 @@ def run_self_test() -> int:
         {"toolCall": {"name": "run_command", "args": {"CommandLine": "go test -race ./..."}}}
     )[0] == "allow"
 
+    for tool in ("safety-guards", "pre-push"):
+        for raw in ("", "invalid", "[]", "{}"):
+            proc = subprocess.run(
+                [sys.executable, __file__, tool], input=raw, capture_output=True, text=True, check=True
+            )
+            assert json.loads(proc.stdout)["decision"] == "deny"
+    for patch in ("*** Update File: .envrc", "*** Add File: a.go\n*** Move to: .netrc", ""):
+        assert handle_safety_guards(
+            {"toolCall": {"name": "apply_patch", "args": {"input": patch}}}
+        )[0].startswith("deny:")
+    assert handle_safety_guards(
+        {"tool_name": "apply_patch", "tool_input": "*** Update File: foo.go\n+// hi"}
+    ) == ("allow", True)
+    assert handle_safety_guards(
+        {"tool_name": "Bash", "tool_input": {"command": "printenv OPENROUTER_MANAGEMENT_KEY"}}
+    )[0].startswith("deny:")
+
     # 2. pre-push tests (direct, chained, bypassed non-push, Claude schema)
     fail_runner = lambda _r: (1, "missing doc entry")
     ok_runner = lambda _r: (0, "")
@@ -439,7 +482,7 @@ def run_self_test() -> int:
             formatted = sample.read_text(encoding="utf-8")
             assert "func main() {\n\tprintln(1)\n}" in formatted, f"unexpected gofmt output: {formatted!r}"
 
-    print("agent-hook self-test: PASS (13/13)")
+    print("agent-hook self-test: PASS")
     return 0
 
 

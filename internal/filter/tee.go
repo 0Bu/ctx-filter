@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,15 +19,15 @@ var teeSeq atomic.Uint64
 
 // BuildTeeSlug builds a short, filesystem-safe slug from command arguments (up to first 2 tokens).
 func BuildTeeSlug(cmdArgs []string) string {
-	if len(cmdArgs) == 1 && strings.ContainsAny(cmdArgs[0], " \t") {
-		cmdArgs = strings.Fields(cmdArgs[0])
+	if len(cmdArgs) == 1 {
+		cmdArgs = strings.Fields(RedactSecrets(cmdArgs[0]))
 	}
 	var parts []string
 	for i, arg := range cmdArgs {
 		if i >= 2 {
 			break
 		}
-		tok := strings.TrimSpace(arg)
+		tok := strings.TrimSpace(RedactSecrets(arg))
 		if tok == "" {
 			continue
 		}
@@ -35,7 +36,7 @@ func BuildTeeSlug(cmdArgs []string) string {
 		}
 		parts = append(parts, tok)
 	}
-	raw := strings.ToLower(strings.Join(parts, "_"))
+	raw := strings.ToLower(RedactSecrets(strings.Join(parts, " ")))
 	var b strings.Builder
 	prevUnderscore := false
 	for _, r := range raw {
@@ -132,7 +133,8 @@ func SaveTeeRawLogWithAnchors(slug string, origRawBytes []byte) (string, []strin
 		slug = "run"
 	}
 
-	cleaned := RedactSecrets(StripANSI(TrimBytes(origRawBytes, DefaultTeeMaxFileBytes, true)))
+	cleaned := RedactSecrets(StripANSI(DecodeUTF8Replace(origRawBytes)))
+	cleaned = TrimBytes([]byte(cleaned), DefaultTeeMaxFileBytes, true)
 	if strings.TrimSpace(cleaned) == "" {
 		return "", nil
 	}
@@ -149,13 +151,7 @@ func SaveTeeRawLogWithAnchors(slug string, origRawBytes []byte) (string, []strin
 			continue
 		}
 		target := filepath.Join(cand.Dir, filename)
-		tmp := filepath.Join(cand.Dir, fmt.Sprintf("%s.tmp.%d", filename, os.Getpid()))
-		if err := os.WriteFile(tmp, payload, 0o600); err != nil {
-			_ = os.Remove(tmp)
-			continue
-		}
-		if err := os.Rename(tmp, target); err != nil {
-			_ = os.Remove(tmp)
+		if err := writePrivateFileAtomic(target, payload); err != nil {
 			continue
 		}
 		pruneTeeDir(cand.Dir, maxFiles)
@@ -182,10 +178,21 @@ type TeeFileInfo struct {
 
 // ListTeeFiles returns archived tee log files sorted newest-first across candidate tee directories.
 func ListTeeFiles(limit int) []TeeFileInfo {
+	files := teeFileMetadata(limit)
+	for i, file := range files {
+		// Older archives can include the trim banner in addition to the payload.
+		if raw, err := readRegularFile(file.Path, DefaultTeeMaxFileBytes+128); err == nil {
+			files[i].Lines = len(splitLinesLikePython(DecodeUTF8Replace(raw)))
+		}
+	}
+	return files
+}
+
+func teeFileMetadata(limit int) []TeeFileInfo {
 	seen := make(map[string]bool)
 	var files []TeeFileInfo
 	for _, cand := range CandidateTeeDirs() {
-		if cand.IsTmp && !isOwnedSafeDir(cand.Dir, true) {
+		if !isOwnedSafeDir(cand.Dir, cand.IsTmp) {
 			continue
 		}
 		entries, err := os.ReadDir(cand.Dir)
@@ -202,18 +209,13 @@ func ListTeeFiles(limit int) []TeeFileInfo {
 			}
 			seen[p] = true
 			info, err := ent.Info()
-			if err != nil {
+			if err != nil || !info.Mode().IsRegular() || IsSensitivePath(p) || info.Size() > DefaultTeeMaxFileBytes+128 {
 				continue
-			}
-			lineCount := 0
-			if raw, err := os.ReadFile(p); err == nil {
-				lineCount = len(splitLinesLikePython(DecodeUTF8Replace(raw)))
 			}
 			files = append(files, TeeFileInfo{
 				Path:    p,
 				Name:    ent.Name(),
 				Size:    info.Size(),
-				Lines:   lineCount,
 				ModTime: info.ModTime(),
 			})
 		}
@@ -233,7 +235,7 @@ func ListTeeFiles(limit int) []TeeFileInfo {
 func resolveTeeTargetFile(spec string) (string, error) {
 	spec = strings.TrimSpace(spec)
 	if spec == "" || spec == "latest" {
-		files := ListTeeFiles(1)
+		files := teeFileMetadata(1)
 		if len(files) == 0 {
 			return "", fmt.Errorf("Keine archivierten Tee-Logs gefunden.")
 		}
@@ -273,10 +275,76 @@ func resolveTeeTargetFile(spec string) (string, error) {
 	return target, nil
 }
 
+type teeSearchOptions struct {
+	file, pattern  string
+	context, limit int
+	ignoreCase     bool
+}
+
+func parseTeeSearch(args []string) (teeSearchOptions, bool) {
+	ctxLines := 3
+	maxMatches := 30
+	ignoreCase := false
+	var pos []string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		switch {
+		case a == "-i" || a == "--ignore-case":
+			ignoreCase = true
+		case (a == "-C" || a == "--context") && i+1 < len(args):
+			if v, err := strconv.Atoi(args[i+1]); err == nil {
+				if v < 0 {
+					v = 0
+				} else if v > 20 {
+					v = 20
+				}
+				ctxLines = v
+			}
+			i++
+		case strings.HasPrefix(a, "--context="):
+			if v, err := strconv.Atoi(strings.SplitN(a, "=", 2)[1]); err == nil {
+				if v < 0 {
+					v = 0
+				} else if v > 20 {
+					v = 20
+				}
+				ctxLines = v
+			}
+		case (a == "-m" || a == "--max-matches") && i+1 < len(args):
+			if v, err := strconv.Atoi(args[i+1]); err == nil {
+				if v < 1 {
+					v = 1
+				} else if v > 200 {
+					v = 200
+				}
+				maxMatches = v
+			}
+			i++
+		case a == "--":
+			pos = append(pos, args[i+1:]...)
+			i = len(args)
+		default:
+			pos = append(pos, a)
+		}
+	}
+	if len(pos) == 0 || len(pos) > 2 || pos[len(pos)-1] == "" {
+		return teeSearchOptions{}, false
+	}
+	file := "latest"
+	if len(pos) == 2 {
+		file = pos[0]
+	}
+	return teeSearchOptions{file, pos[len(pos)-1], ctxLines, maxMatches, ignoreCase}, true
+}
+
 // RunTeeCLI handles `ctx tee <list|search>` subcommands locally without any LLM API call.
 func RunTeeCLI(rest []string, stdout, stderr io.Writer) int {
 	usage := "Usage: ctx tee <list [--limit N] | search [-C N] [-i] [-m MAX] [<datei>|latest] <muster>>"
-	if len(rest) == 0 || hasFlag(rest, "-h") || hasFlag(rest, "--help") {
+	beforeSeparator := rest
+	if i := slices.Index(rest, "--"); i >= 0 {
+		beforeSeparator = rest[:i]
+	}
+	if len(rest) == 0 || hasFlag(beforeSeparator, "-h") || hasFlag(beforeSeparator, "--help") {
 		fmt.Fprintln(stdout, usage)
 		return 0
 	}
@@ -310,66 +378,12 @@ func RunTeeCLI(rest []string, stdout, stderr io.Writer) int {
 		return 0
 
 	case "search", "grep":
-		ctxLines := 3
-		maxMatches := 30
-		ignoreCase := false
-		var pos []string
-		for i := 0; i < len(args); i++ {
-			a := args[i]
-			switch {
-			case a == "-i" || a == "--ignore-case":
-				ignoreCase = true
-			case (a == "-C" || a == "--context") && i+1 < len(args):
-				if v, err := strconv.Atoi(args[i+1]); err == nil {
-					if v < 0 {
-						v = 0
-					} else if v > 20 {
-						v = 20
-					}
-					ctxLines = v
-				}
-				i++
-			case strings.HasPrefix(a, "--context="):
-				if v, err := strconv.Atoi(strings.SplitN(a, "=", 2)[1]); err == nil {
-					if v < 0 {
-						v = 0
-					} else if v > 20 {
-						v = 20
-					}
-					ctxLines = v
-				}
-			case (a == "-m" || a == "--max-matches") && i+1 < len(args):
-				if v, err := strconv.Atoi(args[i+1]); err == nil {
-					if v < 1 {
-						v = 1
-					} else if v > 200 {
-						v = 200
-					}
-					maxMatches = v
-				}
-				i++
-			case a == "--":
-				pos = append(pos, args[i+1:]...)
-				i = len(args)
-			default:
-				pos = append(pos, a)
-			}
-		}
-		if len(pos) == 0 || len(pos) > 2 {
+		opts, ok := parseTeeSearch(args)
+		if !ok {
 			fmt.Fprintln(stderr, usage)
 			return 1
 		}
-		fileSpec := "latest"
-		pattern := pos[0]
-		if len(pos) == 2 {
-			fileSpec = pos[0]
-			pattern = pos[1]
-		}
-		if pattern == "" {
-			fmt.Fprintln(stderr, "[ctx] Suchmuster darf nicht leer sein.")
-			return 1
-		}
-		targetPath, err := resolveTeeTargetFile(fileSpec)
+		targetPath, err := resolveTeeTargetFile(opts.file)
 		if err != nil {
 			fmt.Fprintf(stderr, "[ctx] %v\n", err)
 			return 1
@@ -379,14 +393,14 @@ func RunTeeCLI(rest []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "[ctx] Fehler beim Lesen von %s: %v\n", targetPath, err)
 			return 1
 		}
-		rePat := pattern
-		if ignoreCase {
-			rePat = "(?i)" + pattern
+		rePat := opts.pattern
+		if opts.ignoreCase {
+			rePat = "(?i)" + opts.pattern
 		}
 		re, reErr := regexp.Compile(rePat)
 		if reErr != nil {
-			lit := regexp.QuoteMeta(pattern)
-			if ignoreCase {
+			lit := regexp.QuoteMeta(opts.pattern)
+			if opts.ignoreCase {
 				lit = "(?i)" + lit
 			}
 			re = regexp.MustCompile(lit)
@@ -397,13 +411,13 @@ func RunTeeCLI(rest []string, stdout, stderr io.Writer) int {
 		for idx, ln := range lines {
 			if re.MatchString(ln) {
 				matched = append(matched, idx)
-				if len(matched) >= maxMatches {
+				if len(matched) >= opts.limit {
 					break
 				}
 			}
 		}
 		if len(matched) == 0 {
-			fmt.Fprintf(stdout, "[ctx tee: %s (%d Zeilen) | 0 Treffer für %q]\n", targetPath, len(lines), pattern)
+			fmt.Fprintf(stdout, "[ctx tee: %s (%d Zeilen) | 0 Treffer für %q]\n", targetPath, len(lines), opts.pattern)
 			return 1
 		}
 
@@ -415,8 +429,8 @@ func RunTeeCLI(rest []string, stdout, stderr io.Writer) int {
 		var hunks []hunk
 		for _, idx := range matched {
 			isMatchLine[idx] = true
-			s := maxInt(0, idx-ctxLines)
-			e := minInt(len(lines)-1, idx+ctxLines)
+			s := maxInt(0, idx-opts.context)
+			e := minInt(len(lines)-1, idx+opts.context)
 			if len(hunks) > 0 && s <= hunks[len(hunks)-1].end+1 {
 				if e > hunks[len(hunks)-1].end {
 					hunks[len(hunks)-1].end = e
@@ -470,7 +484,7 @@ func pruneTeeDir(dir string, maxFiles int) {
 			continue
 		}
 		info, err := ent.Info()
-		if err != nil {
+		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
 		files = append(files, teeFile{

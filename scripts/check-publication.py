@@ -36,7 +36,7 @@ RULES: dict[str, re.Pattern[bytes]] = {
 
 BLOCKED_DIRS = {".claude", ".codex", ".idea", ".vscode"}
 BLOCKED_SUFFIXES = {".pem", ".key", ".p12", ".pfx"}
-BLOCKED_NAMES = {".ds_store", ".git-credentials", ".netrc"}
+BLOCKED_NAMES = {".ds_store", ".git-credentials", ".netrc", ".zprofile", ".credentials.yaml"}
 
 GITHUB_COMMITTER = re.compile(
     rb"(?m)^committer [^\n]* <noreply@github\.com> [0-9]+ [+-][0-9]{4}$"
@@ -100,20 +100,21 @@ class Audit:
     def report(self, path: str, rule: str, line: int = 0) -> None:
         self.errors.add((path, rule, line))
 
-    def check_path(self, path: str) -> None:
+    def check_path(self, path: str) -> bool:
         parts = PurePosixPath(path.lower()).parts
         name = parts[-1] if parts else ""
         if (
-            set(parts[:-1]) & BLOCKED_DIRS
-            or set(parts) & BLOCKED_DIRS
+            set(parts) & BLOCKED_DIRS
             or PurePosixPath(name).suffix in BLOCKED_SUFFIXES
-            or (name == ".env" or (name.startswith(".env.") and name != ".env.example"))
+            or (name.startswith(".env") and name != ".env.example")
             or name.startswith(("id_rsa", "id_ed25519"))
             or name in BLOCKED_NAMES
         ):
             self.report(path, "blocked-artifact")
+            return False
         for rule, _ in findings(os.fsencode(path), path):
             self.report(path, rule)
+        return True
 
     def check(self, path: str, data: bytes) -> None:
         self.scanned.add(path)
@@ -129,42 +130,38 @@ class Audit:
             self.report(path, rule, line)
 
     def scan_index(self) -> None:
-        raw = git("ls-files", "-s")
-        for entry in raw.decode("utf-8", "replace").splitlines():
-            if not entry.strip():
+        for entry in git("ls-files", "-s", "-z").split(b"\0"):
+            if not entry:
                 continue
-            meta, path = entry.split("\t", 1)
-            mode, oid, _stage = meta.split(" ", 2)
-            self.check_path(path)
-            if mode == "160000":
-                continue
-            data = git("cat-file", "blob", oid)
-            self.check(path, data)
+            meta, raw_path = entry.split(b"\t", 1)
+            mode, oid, _stage = meta.decode("ascii").split()
+            path = os.fsdecode(raw_path)
+            if self.check_path(path) and mode != "160000":
+                self.check(path, git("cat-file", "blob", oid))
 
     def scan_history(self, revs: list[str], excludes: list[str]) -> None:
-        cmd = ["rev-list", "--objects", *revs]
+        cmd = ["rev-list", *revs]
         if excludes:
-            cmd.append("--not")
-            cmd.extend(excludes)
-        raw = git(*cmd)
-        for line in raw.decode("utf-8", "replace").splitlines():
-            if not line.strip():
-                continue
-            parts = line.split(" ", 1)
-            oid = parts[0]
-            path = parts[1] if len(parts) > 1 else ""
-            if not path:
-                obj_type = git("cat-file", "-t", oid).decode("ascii", "replace").strip()
-                if obj_type == "commit":
-                    raw_commit = git("cat-file", "commit", oid)
-                    cleaned = GITHUB_COMMITTER.sub(b"", raw_commit)
-                    self.check(f"commit:{oid[:12]}", cleaned)
-                continue
-            obj_type = git("cat-file", "-t", oid).decode("ascii", "replace").strip()
-            if obj_type != "blob":
-                continue
-            self.check_path(path)
-            self.check(path, git("cat-file", "blob", oid))
+            cmd.extend(["--not", *excludes])
+        # rev-list --objects lists a blob only once. Inspect each changed path
+        # so a rename or a second name for the same blob cannot evade policy.
+        seen: set[tuple[str, str]] = set()
+        for oid in git(*cmd).decode("ascii").splitlines():
+            raw_commit = git("cat-file", "commit", oid)
+            self.check(f"commit:{oid[:12]}", GITHUB_COMMITTER.sub(b"", raw_commit))
+            raw = git("diff-tree", "--root", "-m", "-r", "--raw", "--no-commit-id",
+                      "--no-renames", "--diff-filter=AMT", "-z", oid)
+            fields = iter(raw.split(b"\0"))
+            for meta in fields:
+                if not meta:
+                    continue
+                path = os.fsdecode(next(fields))
+                _, mode, _, blob, _ = meta.decode("ascii").split()
+                if (path, blob) in seen:
+                    continue
+                seen.add((path, blob))
+                if self.check_path(path) and mode != "160000":
+                    self.check(path, git("cat-file", "blob", blob))
 
     def emit(self) -> int:
         if not self.errors:
@@ -199,6 +196,10 @@ def run_self_test() -> int:
         ("creds.pem", "blocked-artifact", 0),
     }
     assert a.errors == expected_rules, f"unexpected self-test errors: {a.errors}"
+
+    for path in (".envrc", ".zprofile", ".dsh/.credentials.yaml", "src/ü/key.pem"):
+        assert not a.check_path(path)
+        assert (path, "blocked-artifact", 0) in a.errors
 
     # 2. Approved fixtures must pass cleanly
     b = Audit(show_paths=True)

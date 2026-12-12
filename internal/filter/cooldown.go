@@ -4,12 +4,12 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
 	"path/filepath"
 	"strconv"
-	"syscall"
 	"time"
 
 	"github.com/0Bu/ctx-filter/internal/data"
@@ -85,30 +85,22 @@ func RecordQuotaCooldown(provider, reason string) {
 			continue
 		}
 		target := filepath.Join(cand.Dir, "cooldown_"+provider+".json")
-		tmpFile := filepath.Join(cand.Dir, fmt.Sprintf(".cooldown_%s.%d.%s.tmp", provider, os.Getpid(), randomHex(3)))
-		f, err := os.OpenFile(tmpFile, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
-		if err != nil {
-			continue
+		if writePrivateFileAtomic(target, payload) == nil {
+			return
 		}
-		_, writeErr := f.Write(payload)
-		closeErr := f.Close()
-		if writeErr != nil || closeErr != nil {
-			_ = os.Remove(tmpFile)
-			continue
-		}
-		if err := os.Rename(tmpFile, target); err != nil {
-			_ = os.Remove(tmpFile)
-			continue
-		}
-		return
 	}
 }
 
 // ClearQuotaCooldown removes cooldown files for provider from all candidate state dirs.
-func ClearQuotaCooldown(provider string) {
+func ClearQuotaCooldown(provider string) error {
+	var failures error
 	for _, cand := range CandidateStateDirs() {
-		_ = os.Remove(filepath.Join(cand.Dir, "cooldown_"+provider+".json"))
+		path := filepath.Join(cand.Dir, "cooldown_"+provider+".json")
+		if err := removeStateFile(path, cand.IsTmp); err != nil && !errors.Is(err, os.ErrNotExist) {
+			failures = errors.Join(failures, err)
+		}
 	}
+	return failures
 }
 
 // GetQuotaCooldown returns the active cooldown with the latest expiry for provider, or nil.
@@ -119,11 +111,11 @@ func GetQuotaCooldown(provider string) *QuotaCooldown {
 	now := float64(time.Now().UnixNano()) / 1e9
 	var best *QuotaCooldown
 	for _, cand := range CandidateStateDirs() {
-		if cand.IsTmp && !isOwnedSafeDir(cand.Dir, true) {
+		if !isOwnedSafeDir(cand.Dir, cand.IsTmp) {
 			continue
 		}
 		p := filepath.Join(cand.Dir, "cooldown_"+provider+".json")
-		raw, err := os.ReadFile(p)
+		raw, err := readRegularFile(p, 1<<20)
 		if err != nil {
 			continue
 		}
@@ -132,7 +124,6 @@ func GetQuotaCooldown(provider string) *QuotaCooldown {
 			continue
 		}
 		if rec.Until <= now {
-			_ = os.Remove(p)
 			continue
 		}
 		remS := rec.Until - now
@@ -152,56 +143,15 @@ func GetQuotaCooldown(provider string) *QuotaCooldown {
 	return best
 }
 
-// ClearUnfixableRepairCache clears any cached "unfixable" result under RepairDir() mutex lock.
+// ClearUnfixableRepairCache clears the negative cache without disturbing a successful result.
 func ClearUnfixableRepairCache() {
-	repairDir := RepairDir()
-	if !isOwnedSafeDir(repairDir, true) {
+	// Successful backend calls should not create repair state.
+	dir := RepairDir()
+	if !isOwnedSafeDir(dir, true) {
 		return
 	}
-	resPath := filepath.Join(repairDir, "last_result.json")
-	stRes, err := os.Lstat(resPath)
-	if err != nil || !stRes.Mode().IsRegular() {
+	if info, err := os.Lstat(filepath.Join(dir, "last_result.json")); err != nil || !info.Mode().IsRegular() {
 		return
 	}
-	if sys, ok := stRes.Sys().(*syscall.Stat_t); ok && int(sys.Uid) != os.Getuid() {
-		return
-	}
-
-	mutexPath := filepath.Join(repairDir, "mutex.lock")
-	fd, err := syscall.Open(mutexPath, syscall.O_CREAT|syscall.O_RDWR|syscall.O_NOFOLLOW, 0o600)
-	if err != nil {
-		return
-	}
-	defer func() { _ = syscall.Close(fd) }()
-
-	var stM syscall.Stat_t
-	if err := syscall.Fstat(fd, &stM); err != nil {
-		return
-	}
-	if (stM.Mode&syscall.S_IFMT) != syscall.S_IFREG || int(stM.Uid) != os.Getuid() {
-		return
-	}
-	if err := syscall.Flock(fd, syscall.LOCK_EX); err != nil {
-		return
-	}
-	defer func() { _ = syscall.Flock(fd, syscall.LOCK_UN) }()
-
-	stRes2, err := os.Lstat(resPath)
-	if err != nil || !stRes2.Mode().IsRegular() {
-		return
-	}
-	if sys, ok := stRes2.Sys().(*syscall.Stat_t); ok && int(sys.Uid) != os.Getuid() {
-		return
-	}
-	raw, err := os.ReadFile(resPath)
-	if err != nil {
-		return
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		return
-	}
-	if status, _ := payload["status"].(string); status == "unfixable" {
-		_ = os.Remove(resPath)
-	}
+	_, _ = ClearRepairLockCacheReport()
 }

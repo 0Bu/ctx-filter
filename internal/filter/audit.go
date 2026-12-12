@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"math"
 	"os"
-	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -43,9 +42,9 @@ func checkPrimaryStatsReadable() (bool, []string) {
 	unreadable := make([]string, 0)
 	for _, prov := range AllReadableStatsProviders {
 		p := StatsPathFor(prov)
-		f, err := os.Open(p)
+		f, err := openRegularFile(p, os.O_RDONLY)
 		if err != nil {
-			if isPermissionError(err) {
+			if !os.IsNotExist(err) {
 				unreadable = append(unreadable, p)
 			}
 			continue
@@ -255,56 +254,12 @@ func listRecentTeeFiles(limit int) []AuditTeeFile {
 	if limit <= 0 {
 		limit = 10
 	}
-	type teeCandidate struct {
-		file    AuditTeeFile
-		modTime time.Time
-	}
-	seen := make(map[string]bool)
-	cands := make([]teeCandidate, 0)
-	for _, dirCand := range CandidateTeeDirs() {
-		if dirCand.IsTmp && !isOwnedSafeDir(dirCand.Dir, true) {
-			continue
-		}
-		dirEntries, err := os.ReadDir(dirCand.Dir)
-		if err != nil {
-			continue
-		}
-		for _, ent := range dirEntries {
-			if ent.IsDir() || !strings.HasSuffix(ent.Name(), ".log") {
-				continue
-			}
-			fullPath := filepath.Join(dirCand.Dir, ent.Name())
-			if seen[fullPath] {
-				continue
-			}
-			seen[fullPath] = true
-			info, err := ent.Info()
-			if err != nil {
-				continue
-			}
-			cands = append(cands, teeCandidate{
-				file: AuditTeeFile{
-					Path:      fullPath,
-					Name:      ent.Name(),
-					SizeBytes: info.Size(),
-					ModTime:   info.ModTime().Format(time.RFC3339),
-				},
-				modTime: info.ModTime(),
-			})
-		}
-	}
-	sort.Slice(cands, func(i, j int) bool {
-		if !cands[i].modTime.Equal(cands[j].modTime) {
-			return cands[i].modTime.After(cands[j].modTime)
-		}
-		return cands[i].file.Name > cands[j].file.Name
-	})
-	if len(cands) > limit {
-		cands = cands[:limit]
-	}
-	out := make([]AuditTeeFile, 0, len(cands))
-	for _, c := range cands {
-		out = append(out, c.file)
+	files := teeFileMetadata(limit)
+	out := make([]AuditTeeFile, 0, len(files))
+	for _, f := range files {
+		out = append(out, AuditTeeFile{
+			Path: f.Path, Name: f.Name, SizeBytes: f.Size, ModTime: f.ModTime.Format(time.RFC3339),
+		})
 	}
 	return out
 }

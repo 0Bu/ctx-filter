@@ -8,8 +8,10 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 )
 
 var (
@@ -134,12 +136,12 @@ func isSelfWorkspaceCWD(cwd string) bool {
 	if trimmed == "" {
 		return false
 	}
-	clean := filepath.Clean(trimmed)
-	base := strings.ToLower(filepath.Base(clean))
-	if base == "ctx-filter" || base == "ai-filter" {
-		return true
+	for _, part := range strings.Split(filepath.Clean(trimmed), string(filepath.Separator)) {
+		if strings.EqualFold(part, "ctx-filter") || strings.EqualFold(part, "ai-filter") {
+			return true
+		}
 	}
-	return strings.Contains(clean, "/Projects/ctx-filter") || strings.Contains(clean, "/Projects/ai-filter")
+	return false
 }
 
 // splitShellWords splits a single shell segment (without control operators) into tokens,
@@ -349,7 +351,8 @@ func RewriteCommand(cmdLine, cwd, ctxBin string) (string, bool) {
 	}
 
 	envPrefix, rest := splitLeadingEnvAssignments(candidate)
-	if rest == "" || strings.Contains(envPrefix, "CTX_FILTER_NO_REWRITE=1") {
+	_, assignments, ok := splitShellWords(envPrefix)
+	if !ok || rest == "" || slices.Contains(assignments, "CTX_FILTER_NO_REWRITE=1") {
 		return cmdLine, false
 	}
 	fields := strings.Fields(rest)
@@ -365,7 +368,17 @@ func RewriteCommand(cmdLine, cwd, ctxBin string) (string, bool) {
 	if bin == "" {
 		bin = "ctx"
 	}
-	return envPrefix + bin + " run " + rest, true
+	return envPrefix + shellQuoteWord(bin) + " run " + rest, true
+}
+
+// Quote a literal argv value for insertion into a POSIX shell command.
+func shellQuoteWord(word string) string {
+	if word != "" && strings.IndexFunc(word, func(r rune) bool {
+		return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("_@%+=:,./-", r))
+	}) < 0 {
+		return word
+	}
+	return "'" + strings.ReplaceAll(word, "'", `'\''`) + "'"
 }
 
 func resolveSelfCtxBin() string {
@@ -410,6 +423,11 @@ func RunRewriteCLI(rest []string, stdout, stderr io.Writer) int {
 		}
 	}
 
+	if len(cmdParts) > 1 {
+		for i, word := range cmdParts {
+			cmdParts[i] = shellQuoteWord(word)
+		}
+	}
 	rawCmd := strings.TrimSpace(strings.Join(cmdParts, " "))
 	if rawCmd == "" {
 		fmt.Fprintln(stderr, usage)
@@ -451,7 +469,7 @@ func extractCwdFromArgs(args map[string]any) string {
 	if args == nil {
 		return ""
 	}
-	for _, k := range []string{"Cwd", "cwd"} {
+	for _, k := range []string{"Cwd", "cwd", "workdir"} {
 		if raw, ok := args[k]; ok {
 			if s, ok := raw.(string); ok && strings.TrimSpace(s) != "" {
 				return strings.TrimSpace(s)
@@ -522,11 +540,15 @@ func isNonTextReadExt(path string) bool {
 }
 
 func countFileLinesBounded(path string, capLines int, capBytes int64) (lines int, exceeded bool, isBinary bool, ok bool) {
-	f, err := os.Open(path)
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
 		return 0, false, false, false
 	}
 	defer f.Close()
+	fi, err := f.Stat()
+	if err != nil || !fi.Mode().IsRegular() {
+		return 0, false, false, false
+	}
 
 	buf := make([]byte, 32*1024)
 	var bytesRead int64
@@ -597,7 +619,7 @@ func EvaluateReadFileGuard(args map[string]any, cwd, ctxBin string) string {
 	}
 
 	info, err := os.Stat(resolvedPath)
-	if err != nil || info.IsDir() {
+	if err != nil || !info.Mode().IsRegular() {
 		return ""
 	}
 
@@ -821,13 +843,12 @@ func RunHookCLI(rest []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	}
 
 	if format == "claude" {
+		args[argKey] = rewritten
 		resp := map[string]any{
 			"hookSpecificOutput": map[string]any{
 				"hookEventName":      "PreToolUse",
 				"permissionDecision": "allow",
-				"updatedInput": map[string]string{
-					"command": rewritten,
-				},
+				"updatedInput":       args,
 			},
 		}
 		b, _ := json.Marshal(resp)
