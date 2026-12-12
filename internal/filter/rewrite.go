@@ -1,20 +1,31 @@
 package filter
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 )
 
 var (
 	reEnvToken         = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
-	reGHViewStructured = regexp.MustCompile(`(?:^|\s)(?:--json(?:=|\s|$)|--jq(?:=|\s|$)|-q(?:\s|$))`)
-	reGHViewLogs       = regexp.MustCompile(`(?:^|\s)(?:--log|--log-failed)(?:\s|$)`)
 	reSensitiveKeyHint = regexp.MustCompile(`(?i)\b(?:OTA_SIGNING_KEY_FILE|SUPRAMATIC_OTA_KEY|DEV_SIGNING_KEY_FILE)\b|(?:^|[\s/])sign-ota\.sh\b|\.pem\b`)
+
+	nonTextReadExts = map[string]bool{
+		".png": true, ".jpg": true, ".jpeg": true, ".gif": true, ".webp": true,
+		".ico": true, ".bmp": true, ".tif": true, ".tiff": true, ".pdf": true,
+		".mp3": true, ".mp4": true, ".mov": true, ".avi": true, ".wav": true,
+		".flac": true, ".ogg": true, ".zip": true, ".tar": true, ".gz": true,
+		".tgz": true, ".bz2": true, ".xz": true, ".7z": true, ".bin": true,
+		".elf": true, ".o": true, ".obj": true, ".a": true, ".so": true,
+		".dylib": true, ".dll": true, ".exe": true, ".wasm": true, ".pyc": true,
+		".class": true, ".jar": true, ".sqlite": true, ".db": true,
+	}
 )
 
 // hasShellControlSyntax reports whether cmdLine contains unquoted chaining, pipes, redirections,
@@ -255,6 +266,46 @@ func splitSimpleLeadingCD(cmdLine string) (cdPrefix, cdTarget, rest string, ok b
 	return left, target, right, true
 }
 
+// stripTrailingMergeStderr removes an unquoted trailing `2>&1` (preceded by whitespace)
+// since `ctx run` captures both stdout and stderr natively.
+func stripTrailingMergeStderr(cmdLine string) (string, bool) {
+	s := strings.TrimSpace(cmdLine)
+	const suffix = "2>&1"
+	if len(s) <= len(suffix) || !strings.HasSuffix(s, suffix) {
+		return cmdLine, false
+	}
+	cut := len(s) - len(suffix)
+	if s[cut-1] != ' ' && s[cut-1] != '\t' {
+		return cmdLine, false
+	}
+	inSingle := false
+	inDouble := false
+	escaped := false
+	for i := 0; i < cut; i++ {
+		ch := s[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if ch == '\\' && !inSingle {
+			escaped = true
+			continue
+		}
+		if ch == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if ch == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+	}
+	if inSingle || inDouble || escaped {
+		return cmdLine, false
+	}
+	return strings.TrimSpace(s[:cut]), true
+}
+
 // RewriteCommand decides whether a single unchained shell command (or simple `cd <dir> && <cmd>`)
 // should be transparently wrapped in `<ctxBin> run ...`. It fails closed (unchanged) on other
 // chained/piped/redirected commands, already-wrapped invocations, hook-guarded commands,
@@ -274,8 +325,10 @@ func RewriteCommand(cmdLine, cwd, ctxBin string) (string, bool) {
 		return cmdLine, false
 	}
 
-	if hasShellControlSyntax(trimmed) {
-		cdPrefix, cdTarget, restCmd, ok := splitSimpleLeadingCD(trimmed)
+	candidate, _ := stripTrailingMergeStderr(trimmed)
+
+	if hasShellControlSyntax(candidate) {
+		cdPrefix, cdTarget, restCmd, ok := splitSimpleLeadingCD(candidate)
 		if !ok {
 			return cmdLine, false
 		}
@@ -295,7 +348,7 @@ func RewriteCommand(cmdLine, cwd, ctxBin string) (string, bool) {
 		return cdPrefix + " && " + rewrittenRight, true
 	}
 
-	envPrefix, rest := splitLeadingEnvAssignments(trimmed)
+	envPrefix, rest := splitLeadingEnvAssignments(candidate)
 	if rest == "" || strings.Contains(envPrefix, "CTX_FILTER_NO_REWRITE=1") {
 		return cmdLine, false
 	}
@@ -408,6 +461,228 @@ func extractCwdFromArgs(args map[string]any) string {
 	return ""
 }
 
+func isReadFileToolName(name string) bool {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "read_file", "view_file", "read":
+		return true
+	default:
+		return false
+	}
+}
+
+func extractReadPathFromArgs(args map[string]any) string {
+	if args == nil {
+		return ""
+	}
+	for _, k := range []string{"Path", "AbsolutePath", "file_path", "path", "TargetFile"} {
+		if raw, ok := args[k]; ok {
+			if s, ok := raw.(string); ok {
+				trimmed := strings.TrimSpace(strings.Trim(s, `"`))
+				if trimmed != "" {
+					return trimmed
+				}
+			}
+		}
+	}
+	return ""
+}
+
+func parseOptionalIntArg(args map[string]any, keys ...string) (int, bool) {
+	if args == nil {
+		return 0, false
+	}
+	for _, k := range keys {
+		raw, ok := args[k]
+		if !ok || raw == nil {
+			continue
+		}
+		switch v := raw.(type) {
+		case float64:
+			return int(v), true
+		case int:
+			return v, true
+		case int64:
+			return int(v), true
+		case string:
+			s := strings.TrimSpace(strings.Trim(v, `"`))
+			if s == "" {
+				continue
+			}
+			if n, err := strconv.Atoi(s); err == nil {
+				return n, true
+			}
+		}
+	}
+	return 0, false
+}
+
+func isNonTextReadExt(path string) bool {
+	ext := strings.ToLower(filepath.Ext(path))
+	return nonTextReadExts[ext]
+}
+
+func countFileLinesBounded(path string, capLines int, capBytes int64) (lines int, exceeded bool, isBinary bool, ok bool) {
+	f, err := os.Open(path)
+	if err != nil {
+		return 0, false, false, false
+	}
+	defer f.Close()
+
+	buf := make([]byte, 32*1024)
+	var bytesRead int64
+	firstChunk := true
+	lastByte := byte('\n')
+	for {
+		n, readErr := f.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			if firstChunk {
+				firstChunk = false
+				probe := minInt(512, n)
+				if bytes.IndexByte(chunk[:probe], 0) >= 0 {
+					return 0, false, true, true
+				}
+			}
+			bytesRead += int64(n)
+			lines += bytes.Count(chunk, []byte{'\n'})
+			lastByte = chunk[n-1]
+			if lines > capLines || bytesRead >= capBytes {
+				return lines, true, false, true
+			}
+		}
+		if readErr == io.EOF {
+			if bytesRead > 0 && lastByte != '\n' {
+				lines++
+			}
+			return lines, false, false, true
+		}
+		if readErr != nil {
+			return 0, false, false, false
+		}
+	}
+}
+
+// EvaluateReadFileGuard checks whether a PreToolUse read_file/view_file/Read call exceeds
+// size/line limits and should be steered toward `ctx map`, `ctx read`, `ctx log`, or `ctx tee search`.
+// Always fails open ("") on errors, missing/binary/sensitive/excluded files, or bounded slices.
+func EvaluateReadFileGuard(args map[string]any, cwd, ctxBin string) string {
+	if strings.TrimSpace(os.Getenv("CTX_FILTER_NO_READ_GUARD")) == "1" {
+		return ""
+	}
+	if isSelfWorkspaceCWD(cwd) {
+		return ""
+	}
+	rawPath := extractReadPathFromArgs(args)
+	if rawPath == "" {
+		return ""
+	}
+	targetPath := rawPath
+	if strings.HasPrefix(targetPath, "~/") || targetPath == "~" {
+		targetPath = ExpandHome(targetPath)
+	} else if !filepath.IsAbs(targetPath) && strings.TrimSpace(cwd) != "" {
+		targetPath = filepath.Join(cwd, targetPath)
+	}
+	resolvedPath := filepath.Clean(targetPath)
+
+	if IsSensitivePath(resolvedPath) || isNonTextReadExt(resolvedPath) {
+		return ""
+	}
+	excluded, _, isLogOrDiff := classifyReadFileCategory(resolvedPath)
+	if excluded {
+		return ""
+	}
+	slashPath := filepath.ToSlash(resolvedPath)
+	if strings.Contains(slashPath, "/.gemini/antigravity/brain/") && strings.HasSuffix(strings.ToLower(resolvedPath), ".md") {
+		return ""
+	}
+
+	info, err := os.Stat(resolvedPath)
+	if err != nil || info.IsDir() {
+		return ""
+	}
+
+	limit := 300
+	if isLogOrDiff {
+		limit = 200
+	}
+
+	start := 1
+	end := 0
+	if s, ok := parseOptionalIntArg(args, "StartLine", "start_line"); ok && s > 0 {
+		start = s
+	}
+	if e, ok := parseOptionalIntArg(args, "EndLine", "end_line"); ok && e > 0 {
+		end = e
+	} else if off, ok := parseOptionalIntArg(args, "offset"); ok {
+		if off > 0 {
+			start = off
+		}
+		if lim, okLim := parseOptionalIntArg(args, "limit"); okLim && lim > 0 {
+			end = start + lim - 1
+		}
+	} else if lim, okLim := parseOptionalIntArg(args, "limit"); okLim && lim > 0 {
+		end = start + lim - 1
+	}
+
+	if end > 0 && end >= start && (end-start+1) <= limit {
+		return ""
+	}
+
+	capLines := start + limit + 1
+	if capLines < 2000 {
+		capLines = 2000
+	}
+	lines, exceeded, isBinary, ok := countFileLinesBounded(resolvedPath, capLines, 4*1024*1024)
+	if !ok || isBinary {
+		return ""
+	}
+	if !exceeded && start > lines {
+		return ""
+	}
+
+	var effectiveSpan int
+	if end > 0 {
+		effEnd := end
+		if !exceeded && effEnd > lines {
+			effEnd = lines
+		}
+		if effEnd < start {
+			return ""
+		}
+		effectiveSpan = effEnd - start + 1
+	} else {
+		effectiveSpan = lines - start + 1
+	}
+	if effectiveSpan <= limit {
+		return ""
+	}
+
+	bin := strings.TrimSpace(ctxBin)
+	if bin == "" {
+		bin = "ctx"
+	}
+	base := filepath.Base(resolvedPath)
+	if strings.Contains(slashPath, "/tee/") && strings.HasSuffix(strings.ToLower(resolvedPath), ".log") {
+		return fmt.Sprintf(
+			"[ctx] Tee-Log %s nicht großflächig per read_file laden (%d Zeilen angefordert, Limit %d). "+
+				"Nutze `%s tee search latest \"<muster>\"` oder begrenze StartLine/EndLine (<= 150 Zeilen). Opt-out: CTX_FILTER_NO_READ_GUARD=1",
+			base, effectiveSpan, limit, bin,
+		)
+	}
+	if isLogOrDiff {
+		return fmt.Sprintf(
+			"[ctx] Große Log-/Diff-/Output-Datei %s nicht direkt per read_file laden (%d Zeilen angefordert, Limit %d). "+
+				"Nutze `%s read -q \"<frage>\" %s` oder `%s log %s` (oder StartLine/EndLine <= 150). Opt-out: CTX_FILTER_NO_READ_GUARD=1",
+			base, effectiveSpan, limit, bin, base, bin, base,
+		)
+	}
+	return fmt.Sprintf(
+		"[ctx] Große Datei %s nicht unbegrenzt per read_file laden (%d Zeilen angefordert, Limit %d). "+
+			"Nutze zuerst `%s map %s` oder `%s read -q \"<frage>\" %s`, oder begrenze StartLine/EndLine auf <= 150 Zeilen. Opt-out: CTX_FILTER_NO_READ_GUARD=1",
+		base, effectiveSpan, limit, bin, base, bin, base,
+	)
+}
+
 // RunHookCLI implements `ctx hook <pre-tool|antigravity|claude>` reading PreToolUse JSON on stdin.
 // Always fails open (`{"decision":"allow"}` / `{}`) so invalid or non-shell payloads never block a tool call.
 func RunHookCLI(rest []string, stdin io.Reader, stdout, stderr io.Writer) int {
@@ -447,6 +722,28 @@ func RunHookCLI(rest []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return 0
 	}
 
+	writeDeny := func(reason string) int {
+		if format == "claude" {
+			resp := map[string]any{
+				"hookSpecificOutput": map[string]any{
+					"hookEventName":            "PreToolUse",
+					"permissionDecision":       "deny",
+					"permissionDecisionReason": reason,
+				},
+			}
+			b, _ := json.Marshal(resp)
+			fmt.Fprintln(stdout, string(b))
+		} else {
+			resp := map[string]any{
+				"decision": "deny",
+				"reason":   reason,
+			}
+			b, _ := json.Marshal(resp)
+			fmt.Fprintln(stdout, string(b))
+		}
+		return 0
+	}
+
 	raw, err := io.ReadAll(io.LimitReader(stdin, 256*1024))
 	if err != nil || len(strings.TrimSpace(string(raw))) == 0 {
 		return writeAllow()
@@ -472,6 +769,38 @@ func RunHookCLI(rest []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		toolName = payload.ToolName
 		args = payload.ToolInput
 	}
+
+	resolveHookCWD := func() (string, bool) {
+		argCwd := extractCwdFromArgs(args)
+		cwd := argCwd
+		if cwd == "" {
+			cwd = strings.TrimSpace(payload.CWD)
+			if cwd == "" && len(payload.WorkspacePaths) > 0 {
+				cwd = strings.TrimSpace(payload.WorkspacePaths[0])
+			}
+			if cwd == "" {
+				cwd = SafeGetcwd()
+			}
+			for _, ws := range payload.WorkspacePaths {
+				if isSelfWorkspaceCWD(ws) {
+					return cwd, true
+				}
+			}
+		}
+		return cwd, false
+	}
+
+	if isReadFileToolName(toolName) {
+		cwd, skipSelf := resolveHookCWD()
+		if skipSelf {
+			return writeAllow()
+		}
+		if reason := EvaluateReadFileGuard(args, cwd, ctxBin); reason != "" {
+			return writeDeny(reason)
+		}
+		return writeAllow()
+	}
+
 	if !isShellToolName(toolName) {
 		return writeAllow()
 	}
@@ -481,21 +810,9 @@ func RunHookCLI(rest []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return writeAllow()
 	}
 
-	argCwd := extractCwdFromArgs(args)
-	cwd := argCwd
-	if cwd == "" {
-		cwd = strings.TrimSpace(payload.CWD)
-		if cwd == "" && len(payload.WorkspacePaths) > 0 {
-			cwd = strings.TrimSpace(payload.WorkspacePaths[0])
-		}
-		if cwd == "" {
-			cwd = SafeGetcwd()
-		}
-		for _, ws := range payload.WorkspacePaths {
-			if isSelfWorkspaceCWD(ws) {
-				return writeAllow()
-			}
-		}
+	cwd, skipSelf := resolveHookCWD()
+	if skipSelf {
+		return writeAllow()
 	}
 
 	rewritten, changed := RewriteCommand(cmdLine, cwd, ctxBin)

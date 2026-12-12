@@ -42,6 +42,13 @@ var (
 			`|--\s+(?:Installing|Up-to-date|Set non-toolchain|Subproject|Project|Building ESP-IDF|Target|Git revision|Configuring done|Generating done)\b` +
 			`|--\s+->\s+Preprocessing \.in script:\s+` +
 			`|NOTE:\s+\S*Kconfig\S*:\d+:\s+(?:Deprecation notice:|Choice symbol\s+\S+.*is defined with a warning, which has no effect\b)` +
+			`|warning:\s+(?:default on the choice symbol|the choice symbol)\s+\S+.*(?:will have no effect|is defined with a prompt outside the choice)` +
+			`|info:\s+INFO:\s+Symbol\s+\S+\s+defined in multiple locations\b` +
+			`|--\s+Component directory\s+\S+\s+does not contain a CMakeLists\.txt file\.` +
+			`|--\s+git rev-parse returned 'fatal: detected dubious ownership in repository at '/opt/` +
+			`|fatal: detected dubious ownership in repository at '/opt/` +
+			`|To add an exception for this directory, call:$` +
+			`|git config --global --add safe\.directory\s+/opt/` +
 			`|\*\s+\[new tag\]\s+)` +
 			`|^Start\s+\d+:\s+\S+$` +
 			`|^\d+/\d+\s+Test\s+#\d+:.*\s+Passed\s+\d+(?:\.\d+)?\s+sec$` +
@@ -112,6 +119,8 @@ var (
 	reRustSym            = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl|mod)\s+`)
 	reGoSym              = regexp.MustCompile(`^(?:func\s+|type\s+[A-Za-z_]\w*\s+(?:struct|interface)\b)`)
 	reLeadingTrimBanner  = regexp.MustCompile(`(?s)^\[\.\.\. ([0-9,]+) Bytes am Anfang gekürzt \.\.\.\]\n`)
+	reKconfigInfoHeader  = regexp.MustCompile(`^info:\s+INFO:\s+Symbol\s+\S+\s+defined in multiple locations\b`)
+	reKconfigPathLine    = regexp.MustCompile(`^\s+\S*Kconfig\S*:\d+\b`)
 
 	generatedDiffNames = map[string]bool{
 		"sdkconfig":         true,
@@ -756,6 +765,15 @@ func PrestripBuildLog(rawBytes []byte) []byte {
 
 	n := len(lines)
 	skipBlock := markPassingTestBlocks(lines)
+	for idx := 0; idx < n; idx++ {
+		if reKconfigInfoHeader.MatchString(strings.TrimSpace(lines[idx])) {
+			skipBlock[idx] = true
+			for idx+1 < n && reKconfigPathLine.MatchString(lines[idx+1]) {
+				idx++
+				skipBlock[idx] = true
+			}
+		}
+	}
 	keep := make([]bool, n)
 	tailStart := maxInt(0, n-20)
 	for idx := tailStart; idx < n; idx++ {

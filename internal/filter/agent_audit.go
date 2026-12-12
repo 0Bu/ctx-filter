@@ -25,38 +25,11 @@ var (
 	reShowingLines        = regexp.MustCompile(`Showing lines (\d+)-(\d+) of (\d+)`)
 	reRohLogHint          = regexp.MustCompile(`\[Roh-Log:\s*([^\]\r\n]+)\]`)
 	reEnvAssign           = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
-	reGitShowMetadataFlag = regexp.MustCompile(`(?:^|\s)(?:-s|--no-patch|--name-only|--name-status|--oneline|--numstat|--shortstat)(?:\s|$)|(?:^|\s)--stat(?:=|\s|$)`)
-
-	heavyCommandRules = []struct {
-		label string
-		re    *regexp.Regexp
-	}{
-		{"idf-docker.sh", regexp.MustCompile(`(?:\b|/)idf-docker\.sh\b`)},
-		{"matter-docker.sh", regexp.MustCompile(`(?:\b|/)matter-docker\.sh\b`)},
-		{"matter-ninja.sh", regexp.MustCompile(`(?:\b|/)matter-ninja\.sh\b`)},
-		{"check-local.sh", regexp.MustCompile(`(?:\b|/)check-local\.sh\b`)},
-		{"run-mock-tests.sh", regexp.MustCompile(`(?:\b|/)run-mock-tests\.sh\b`)},
-		{"test-build-contracts.sh", regexp.MustCompile(`(?:\b|/)test-build-contracts\.sh\b`)},
-		{"repo-lint.sh", regexp.MustCompile(`(?:\b|/)repo-lint\.sh\b`)},
-		{"ci-build-all.sh", regexp.MustCompile(`(?:\b|/)ci-build-all\.sh\b`)},
-		{"local-ci.sh", regexp.MustCompile(`(?:\b|/)local-ci\.sh\b`)},
-		{"push_checks.py", regexp.MustCompile(`(?:\b|/)push_checks\.py\b`)},
-		{"run-local-checks.py", regexp.MustCompile(`(?:\b|/)run-local-checks\.py\b`)},
-		{"run-local-release-checks.sh", regexp.MustCompile(`(?:\b|/)run-local-release-checks\.sh\b`)},
-		{"run-runtime-integration-tests.sh", regexp.MustCompile(`(?:\b|/)run-runtime-integration-tests\.sh\b`)},
-		{"run-sanitizer-tests", regexp.MustCompile(`(?:\b|/)run-sanitizer(?:-fuzz)?-tests\.sh\b`)},
-		{"run-browser-tests", regexp.MustCompile(`(?:\b|/)run-browser(?:-render)?-tests\S*`)},
-		{"make check", regexp.MustCompile(`\bmake\s+(?:check|test)\b`)},
-		{"gh run view", regexp.MustCompile(`\bgh\s+run\s+view\b`)},
-		{"pytest", regexp.MustCompile(`(?:\b|/)pytest\b`)},
-		{"go test", regexp.MustCompile(`\bgo\s+test\b`)},
-		{"npm test", regexp.MustCompile(`\bnpm\s+test\b`)},
-		{"cargo test", regexp.MustCompile(`\bcargo\s+test\b`)},
-		{"cargo build", regexp.MustCompile(`\bcargo\s+build\b`)},
-		{"git show", regexp.MustCompile(`\bgit\s+(?:-C\s+\S+\s+)?show\b`)},
-		{"nm", regexp.MustCompile(`\bnm\s+`)},
-		{"objdump", regexp.MustCompile(`\bobjdump\s+`)},
-	}
+	reHeredocDelim        = regexp.MustCompile(`<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?`)
+	reSanitizerScript     = regexp.MustCompile(`^run-sanitizer(?:-fuzz)?-tests\.sh$`)
+	reBrowserScript       = regexp.MustCompile(`^run-browser(?:-render)?-tests\S*$`)
+	reNiceNumFlag         = regexp.MustCompile(`^-\d+$`)
+	reGitShowMetadataFlag = regexp.MustCompile(`^(?:-s|--no-patch|--name-only|--name-status|--oneline|--numstat|--shortstat|--stat(?:=.*)?)$`)
 )
 
 type transcriptLine struct {
@@ -180,8 +153,44 @@ func splitShellBy(s string, splitLists, splitPipes bool) []string {
 	return segs
 }
 
+func stripHeredocBodies(cmdLine string) string {
+	if !strings.Contains(cmdLine, "\n") || !strings.Contains(cmdLine, "<<") {
+		return cmdLine
+	}
+	lines := strings.Split(strings.ReplaceAll(cmdLine, "\r\n", "\n"), "\n")
+	var out []string
+	var activeDelims []struct {
+		delim       string
+		allowIndent bool
+	}
+	for _, ln := range lines {
+		if len(activeDelims) > 0 {
+			cur := activeDelims[0]
+			check := ln
+			if cur.allowIndent {
+				check = strings.TrimLeft(ln, "\t")
+			}
+			if check == cur.delim {
+				activeDelims = activeDelims[1:]
+			}
+			continue
+		}
+		out = append(out, ln)
+		for _, m := range reHeredocDelim.FindAllStringSubmatch(ln, -1) {
+			if len(m) == 2 && m[1] != "" {
+				allowIndent := strings.Contains(m[0], "<<-")
+				activeDelims = append(activeDelims, struct {
+					delim       string
+					allowIndent bool
+				}{delim: m[1], allowIndent: allowIndent})
+			}
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
 func splitCommandLists(cmdLine string) []string {
-	return splitShellBy(cmdLine, true, false)
+	return splitShellBy(stripHeredocBodies(cmdLine), true, false)
 }
 
 func splitPipelineStages(listElem string) []string {
@@ -311,6 +320,375 @@ func isSelfCtxFilterCommand(cmd string) bool {
 	return false
 }
 
+func matchHeavyScriptBase(base string) string {
+	switch base {
+	case "idf-docker.sh",
+		"matter-docker.sh",
+		"matter-ninja.sh",
+		"check-local.sh",
+		"run-mock-tests.sh",
+		"test-build-contracts.sh",
+		"repo-lint.sh",
+		"ci-build-all.sh",
+		"local-ci.sh",
+		"push_checks.py",
+		"run-local-checks.py",
+		"run-local-release-checks.sh",
+		"run-runtime-integration-tests.sh":
+		return base
+	}
+	if reSanitizerScript.MatchString(base) {
+		return "run-sanitizer-tests"
+	}
+	if reBrowserScript.MatchString(base) {
+		return "run-browser-tests"
+	}
+	return ""
+}
+
+func unwrapLaunchers(toks []string) ([]string, bool) {
+	i := 0
+	for i < len(toks) {
+		for i < len(toks) && reEnvAssign.MatchString(toks[i]) {
+			i++
+		}
+		if i >= len(toks) {
+			return nil, true
+		}
+		base := filepath.Base(toks[i])
+		switch base {
+		case "env":
+			i++
+			for i < len(toks) {
+				tok := toks[i]
+				if tok == "--" {
+					i++
+					break
+				}
+				if tok == "-u" || tok == "-S" || tok == "-C" || tok == "--unset" || tok == "--chdir" || tok == "--split-string" {
+					i += 2
+					continue
+				}
+				if strings.HasPrefix(tok, "-") || reEnvAssign.MatchString(tok) {
+					i++
+					continue
+				}
+				break
+			}
+		case "command":
+			i++
+			for i < len(toks) {
+				tok := toks[i]
+				if tok == "-v" || tok == "-V" {
+					return nil, false
+				}
+				if tok == "--" {
+					i++
+					break
+				}
+				if strings.HasPrefix(tok, "-") {
+					i++
+					continue
+				}
+				break
+			}
+		case "time":
+			i++
+			for i < len(toks) && strings.HasPrefix(toks[i], "-") {
+				if toks[i] == "--" {
+					i++
+					break
+				}
+				i++
+			}
+		case "nohup":
+			i++
+		case "nice":
+			i++
+			for i < len(toks) {
+				tok := toks[i]
+				if tok == "-n" || tok == "--adjustment" {
+					i += 2
+					continue
+				}
+				if strings.HasPrefix(tok, "--adjustment=") || reNiceNumFlag.MatchString(tok) {
+					i++
+					continue
+				}
+				break
+			}
+		case "timeout":
+			i++
+			for i < len(toks) {
+				tok := toks[i]
+				if tok == "--" {
+					i++
+					break
+				}
+				if tok == "-k" || tok == "-s" || tok == "--kill-after" || tok == "--signal" {
+					i += 2
+					continue
+				}
+				if strings.HasPrefix(tok, "-") {
+					i++
+					continue
+				}
+				break
+			}
+			if i < len(toks) {
+				// Skip duration positional argument.
+				i++
+			}
+		default:
+			return toks[i:], true
+		}
+	}
+	return nil, true
+}
+
+func matchHeavyTokens(toks []string) string {
+	rem, ok := unwrapLaunchers(toks)
+	if !ok || len(rem) == 0 {
+		return ""
+	}
+	cmdTok := rem[0]
+	if isCtxOrLegacyBinary(cmdTok) {
+		return ""
+	}
+	base := filepath.Base(cmdTok)
+	if s := matchHeavyScriptBase(base); s != "" {
+		return s
+	}
+
+	switch {
+	case base == "sh" || base == "bash" || base == "zsh" || base == "dash":
+		for i := 1; i < len(rem); i++ {
+			tok := rem[i]
+			if tok == "--" {
+				if i+1 < len(rem) {
+					return matchHeavyScriptBase(filepath.Base(rem[i+1]))
+				}
+				return ""
+			}
+			if tok == "-o" || tok == "+o" {
+				i++
+				continue
+			}
+			if strings.HasPrefix(tok, "-") || strings.HasPrefix(tok, "+") {
+				if !strings.HasPrefix(tok, "--") && strings.Contains(tok, "c") {
+					return ""
+				}
+				continue
+			}
+			return matchHeavyScriptBase(filepath.Base(tok))
+		}
+		return ""
+
+	case base == "python" || strings.HasPrefix(base, "python3"):
+		for i := 1; i < len(rem); i++ {
+			tok := rem[i]
+			if tok == "--" {
+				if i+1 < len(rem) {
+					return matchHeavyScriptBase(filepath.Base(rem[i+1]))
+				}
+				return ""
+			}
+			if tok == "-c" || strings.HasPrefix(tok, "-c") {
+				return ""
+			}
+			if tok == "-m" {
+				if i+1 < len(rem) && rem[i+1] == "pytest" {
+					return "pytest"
+				}
+				return ""
+			}
+			if tok == "-W" || tok == "-X" {
+				i++
+				continue
+			}
+			if strings.HasPrefix(tok, "-") {
+				continue
+			}
+			return matchHeavyScriptBase(filepath.Base(tok))
+		}
+		return ""
+
+	case base == "uv":
+		i := 1
+		for i < len(rem) && strings.HasPrefix(rem[i], "-") {
+			if rem[i] == "--directory" || rem[i] == "--project" || rem[i] == "--python" {
+				i += 2
+				continue
+			}
+			i++
+		}
+		if i < len(rem) && rem[i] == "run" {
+			i++
+			for i < len(rem) {
+				tok := rem[i]
+				if tok == "--" {
+					i++
+					break
+				}
+				if tok == "--with" || tok == "--python" || tok == "--directory" || tok == "-p" || tok == "-w" {
+					i += 2
+					continue
+				}
+				if strings.HasPrefix(tok, "-") {
+					i++
+					continue
+				}
+				break
+			}
+			if i < len(rem) {
+				return matchHeavyTokens(rem[i:])
+			}
+		}
+		return ""
+
+	case base == "make" || base == "gmake":
+		for i := 1; i < len(rem); i++ {
+			tok := rem[i]
+			if tok == "-C" || tok == "-f" || tok == "-j" || tok == "-I" || tok == "-o" || tok == "-W" || tok == "-l" {
+				i++
+				continue
+			}
+			if strings.HasPrefix(tok, "-") || reEnvAssign.MatchString(tok) {
+				continue
+			}
+			if tok == "check" || tok == "test" {
+				return "make check"
+			}
+		}
+		return ""
+
+	case base == "gh":
+		var subs []string
+		subEnd := len(rem)
+		for i := 1; i < len(rem); i++ {
+			tok := rem[i]
+			if tok == "-R" || tok == "--repo" || tok == "--hostname" {
+				i++
+				continue
+			}
+			if strings.HasPrefix(tok, "-") {
+				continue
+			}
+			subs = append(subs, tok)
+			if len(subs) == 2 {
+				subEnd = i + 1
+				break
+			}
+		}
+		if len(subs) == 2 && subs[0] == "run" && subs[1] == "view" {
+			hasLog := false
+			hasStructured := false
+			for _, arg := range rem[subEnd:] {
+				if arg == "--log" || arg == "--log-failed" {
+					hasLog = true
+				} else if arg == "--json" || strings.HasPrefix(arg, "--json=") || arg == "--jq" || strings.HasPrefix(arg, "--jq=") || arg == "-q" {
+					hasStructured = true
+				}
+			}
+			if hasStructured && !hasLog {
+				return ""
+			}
+			return "gh run view"
+		}
+		return ""
+
+	case base == "pytest" || base == "py.test":
+		return "pytest"
+
+	case base == "go":
+		for i := 1; i < len(rem); i++ {
+			tok := rem[i]
+			if strings.HasPrefix(tok, "-") {
+				continue
+			}
+			if tok == "test" {
+				return "go test"
+			}
+			return ""
+		}
+		return ""
+
+	case base == "npm":
+		for i := 1; i < len(rem); i++ {
+			tok := rem[i]
+			if tok == "--prefix" || tok == "-C" || tok == "--workspace" || tok == "-w" {
+				i++
+				continue
+			}
+			if strings.HasPrefix(tok, "-") {
+				continue
+			}
+			if tok == "test" || tok == "t" {
+				return "npm test"
+			}
+			return ""
+		}
+		return ""
+
+	case base == "cargo":
+		for i := 1; i < len(rem); i++ {
+			tok := rem[i]
+			if strings.HasPrefix(tok, "+") {
+				continue
+			}
+			if tok == "--manifest-path" || tok == "-C" || tok == "--package" || tok == "-p" {
+				i++
+				continue
+			}
+			if strings.HasPrefix(tok, "-") {
+				continue
+			}
+			if tok == "test" {
+				return "cargo test"
+			}
+			if tok == "build" {
+				return "cargo build"
+			}
+			return ""
+		}
+		return ""
+
+	case base == "git":
+		subIdx := -1
+		for i := 1; i < len(rem); i++ {
+			tok := rem[i]
+			if tok == "-C" || tok == "-c" || tok == "--git-dir" || tok == "--work-tree" || tok == "--namespace" || tok == "--super-prefix" || tok == "--config-env" {
+				i++
+				continue
+			}
+			if strings.HasPrefix(tok, "-") {
+				continue
+			}
+			subIdx = i
+			break
+		}
+		if subIdx >= 0 && rem[subIdx] == "show" {
+			for _, arg := range rem[subIdx+1:] {
+				if arg == "--" {
+					break
+				}
+				if reGitShowMetadataFlag.MatchString(arg) {
+					return ""
+				}
+			}
+			return "git show"
+		}
+		return ""
+
+	case (base == "nm" || strings.HasSuffix(base, "-nm")) && len(rem) >= 2:
+		return "nm"
+
+	case (base == "objdump" || strings.HasSuffix(base, "-objdump")) && len(rem) >= 2:
+		return "objdump"
+	}
+	return ""
+}
+
 func detectUnwrappedHeavyPattern(seg string) string {
 	if seg == "" || isSelfCtxFilterCommand(seg) {
 		return ""
@@ -318,19 +696,11 @@ func detectUnwrappedHeavyPattern(seg string) string {
 	if reHookGuarded.MatchString(seg) {
 		return ""
 	}
-	for _, rule := range heavyCommandRules {
-		if !rule.re.MatchString(seg) {
-			continue
-		}
-		if rule.label == "git show" && reGitShowMetadataFlag.MatchString(seg) {
-			continue
-		}
-		if rule.label == "gh run view" && reGHViewStructured.MatchString(seg) && !reGHViewLogs.MatchString(seg) {
-			continue
-		}
-		return rule.label
+	_, unquoted, ok := splitShellWords(seg)
+	if !ok || len(unquoted) == 0 {
+		return ""
 	}
-	return ""
+	return matchHeavyTokens(unquoted)
 }
 
 func classifyReadFileCategory(path string) (excluded bool, category string, isLogOrDiff bool) {
@@ -340,7 +710,7 @@ func classifyReadFileCategory(path string) (excluded bool, category string, isLo
 		return true, "", false
 	}
 	low := strings.ToLower(path)
-	if strings.HasSuffix(low, ".log") || base == "output.txt" || strings.Contains(base, "review_bundle") {
+	if strings.HasSuffix(low, ".log") || base == "output.txt" || base == "budgets.json" || strings.Contains(base, "review_bundle") {
 		return false, "log_or_output", true
 	}
 	if strings.HasSuffix(low, ".patch") || strings.HasSuffix(low, ".diff") || strings.HasSuffix(low, ".map") {
@@ -394,13 +764,87 @@ func buildCoachingSignals(a AgentUsageAudit) []string {
 }
 
 type teeEvent struct {
-	path        string
-	baseName    string
-	slug        string
-	runIdx      int
-	opened      bool
-	editedAfter bool
-	rerunLogged bool
+	path          string
+	baseName      string
+	slug          string
+	cmdSig        string
+	bypassSandbox bool
+	runIdx        int
+	opened        bool
+	editedAfter   bool
+	rerunLogged   bool
+}
+
+type pendingRunCmd struct {
+	heavyLabels   []string
+	cmdSig        string
+	bypassSandbox bool
+}
+
+func parseTranscriptBool(args map[string]any, key string) bool {
+	if args == nil {
+		return false
+	}
+	raw, ok := args[key]
+	if !ok || raw == nil {
+		return false
+	}
+	switch v := raw.(type) {
+	case bool:
+		return v
+	case string:
+		return strings.EqualFold(strings.TrimSpace(strings.Trim(v, `"`)), "true")
+	default:
+		return false
+	}
+}
+
+func normalizeCommandSig(toks []string) string {
+	if len(toks) == 0 {
+		return ""
+	}
+	norm := make([]string, 0, len(toks))
+	for i, tok := range toks {
+		if i == 0 {
+			norm = append(norm, filepath.Base(tok))
+		} else {
+			norm = append(norm, tok)
+		}
+	}
+	return strings.Join(norm, " ")
+}
+
+func isOtherRepoFilePath(p string) bool {
+	if p == "" {
+		return false
+	}
+	sl := filepath.ToSlash(filepath.Clean(p))
+	if isSelfWorkspaceCWD(sl) {
+		return false
+	}
+	if strings.HasPrefix(sl, "/tmp/") || strings.HasPrefix(sl, "/var/folders/") ||
+		strings.Contains(sl, "/.gemini/") || strings.Contains(sl, "/.local/state/") ||
+		strings.Contains(sl, "/tee/") {
+		return false
+	}
+	return strings.HasPrefix(sl, "/")
+}
+
+func respHasCtxExecutionMarker(content string) bool {
+	if strings.Contains(content, "[ctx:") ||
+		strings.Contains(content, "[ctx]") ||
+		strings.Contains(content, "Gespart:") ||
+		strings.Contains(content, "Tokens gespart") ||
+		strings.Contains(content, "Task Description: ctx ") ||
+		strings.Contains(content, "/ctx run ") {
+		return true
+	}
+	for _, m := range reRohLogHint.FindAllStringSubmatch(content, -1) {
+		if len(m) == 2 && isRealTeeHintPath(m[1]) {
+			return true
+		}
+	}
+	return false
 }
 
 // BuildAgentUsageAudit scans Antigravity transcripts from the last N hours for filter usage & AGENTS.md compliance.
@@ -466,10 +910,9 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 
 		out.SessionsScanned++
 		sessionUsedFilter := false
-		var pendingReads []string
-		var sessionTees []*teeEvent
-		lastRunSlug := ""
-		runCmdIdx := 0
+		var recs []transcriptLine
+		selfFilePaths := 0
+		otherFilePaths := 0
 
 		scanner := bufio.NewScanner(f)
 		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
@@ -482,9 +925,50 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 			if json.Unmarshal([]byte(rawLine), &rec) != nil {
 				continue
 			}
+			recs = append(recs, rec)
+			for _, tc := range rec.ToolCalls {
+				switch tc.Name {
+				case "read_file", "view_file", "edit_file", "write_file", "replace_file_content", "multi_replace_file_content":
+					p := unquoteTranscriptArg(tc.Args, "Path")
+					if p == "" {
+						p = unquoteTranscriptArg(tc.Args, "TargetFile")
+					}
+					if p == "" {
+						p = unquoteTranscriptArg(tc.Args, "AbsolutePath")
+					}
+					if isSelfWorkspaceCWD(p) {
+						selfFilePaths++
+					} else if isOtherRepoFilePath(p) {
+						otherFilePaths++
+					}
+				}
+			}
+		}
+		_ = f.Close()
+		sessionInSelfRepo := selfFilePaths > 0 && otherFilePaths == 0
 
+		var pendingReads []string
+		var pendingRuns []pendingRunCmd
+		var sessionTees []*teeEvent
+		lastRunSlug := ""
+		lastRunSig := ""
+		lastRunBypass := false
+		runCmdIdx := 0
+
+		flushPendingRuns := func() {
+			for _, pr := range pendingRuns {
+				for _, label := range pr.heavyLabels {
+					out.UnwrappedHeavyCommands++
+					heavyCounts[label]++
+				}
+			}
+			pendingRuns = pendingRuns[:0]
+		}
+
+		for _, rec := range recs {
 			if rec.Type == "PLANNER_RESPONSE" {
 				pendingReads = pendingReads[:0]
+				flushPendingRuns()
 			}
 
 			for _, tc := range rec.ToolCalls {
@@ -500,7 +984,8 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 					if cmdCwd == "" {
 						cmdCwd = unquoteTranscriptArg(tc.Args, "cwd")
 					}
-					isSelfCWD := isSelfWorkspaceCWD(cmdCwd)
+					isSelfCWD := isSelfWorkspaceCWD(cmdCwd) || (cmdCwd == "" && sessionInSelfRepo)
+					currBypass := parseTranscriptBool(tc.Args, "BypassSandbox")
 					for i := range sessionTees {
 						if !sessionTees[i].opened && (strings.Contains(cmdLine, sessionTees[i].path) || (sessionTees[i].baseName != "" && strings.Contains(cmdLine, sessionTees[i].baseName))) {
 							sessionTees[i].opened = true
@@ -508,6 +993,8 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 						}
 					}
 
+					var cmdHeavyLabels []string
+					cmdSig := ""
 					for _, listElem := range splitCommandLists(cmdLine) {
 						segs := splitPipelineStages(listElem)
 						hasFilterPipe := false
@@ -558,12 +1045,18 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 										out.HookGuardViolations++
 									}
 									slug := BuildTeeSlug(wrappedArgs)
+									sig := normalizeCommandSig(wrappedArgs)
 									lastRunSlug = slug
+									lastRunSig = sig
+									lastRunBypass = currBypass
+									cmdSig = sig
 									for i := range sessionTees {
 										te := sessionTees[i]
-										if !te.opened && !te.editedAfter && !te.rerunLogged && te.slug == slug && runCmdIdx-te.runIdx <= 5 {
+										if !te.opened && !te.editedAfter && !te.rerunLogged && te.slug == slug && te.cmdSig != "" && te.cmdSig == sig && runCmdIdx-te.runIdx <= 5 {
 											te.rerunLogged = true
-											out.TeeIgnoredReruns++
+											if !(!te.bypassSandbox && currBypass) {
+												out.TeeIgnoredReruns++
+											}
 										}
 									}
 								}
@@ -588,6 +1081,9 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 										out.HookGuardViolations++
 									}
 									lastRunSlug = BuildTeeSlug(wrappedArgs)
+									lastRunSig = normalizeCommandSig(wrappedArgs)
+									lastRunBypass = currBypass
+									cmdSig = lastRunSig
 								}
 							case "agy-filter-repair-lock":
 								wrappedSegment = true
@@ -595,20 +1091,29 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 								legacyCounts[bin]++
 								out.RepairLockCalls++
 							default:
+								if !wrappedSegment && cmdSig == "" {
+									sig := normalizeCommandSig(toks)
+									cmdSig = sig
+									lastRunSlug = BuildTeeSlug(toks)
+									lastRunSig = sig
+									lastRunBypass = currBypass
+								}
 								if !hasFilterPipe && !isSelfCWD {
 									if label := detectUnwrappedHeavyPattern(seg); label != "" {
 										if label == "git show" && hasLocalExtractorPipe {
 											continue
 										}
-										out.UnwrappedHeavyCommands++
-										heavyCounts[label]++
+										cmdHeavyLabels = append(cmdHeavyLabels, label)
 										if !wrappedSegment {
 											slug := BuildTeeSlug(toks)
+											sig := normalizeCommandSig(toks)
 											for i := range sessionTees {
 												te := sessionTees[i]
-												if !te.opened && !te.editedAfter && !te.rerunLogged && te.slug == slug && runCmdIdx-te.runIdx <= 5 {
+												if !te.opened && !te.editedAfter && !te.rerunLogged && te.slug == slug && te.cmdSig != "" && te.cmdSig == sig && runCmdIdx-te.runIdx <= 5 {
 													te.rerunLogged = true
-													out.TeeIgnoredReruns++
+													if !(!te.bypassSandbox && currBypass) {
+														out.TeeIgnoredReruns++
+													}
 												}
 											}
 										}
@@ -617,6 +1122,11 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 							}
 						}
 					}
+					pendingRuns = append(pendingRuns, pendingRunCmd{
+						heavyLabels:   cmdHeavyLabels,
+						cmdSig:        cmdSig,
+						bypassSandbox: currBypass,
+					})
 
 				case "edit_file", "write_file", "replace_file_content", "multi_replace_file_content", "apply_patch":
 					for i := range sessionTees {
@@ -654,9 +1164,34 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 			}
 
 			if rec.Content != "" && rec.Type == "GENERIC" {
-				isReadFileResp := strings.HasPrefix(rec.Content, "Showing lines ")
+				isReadFileResp := reShowingLines.MatchString(rec.Content)
 				isAuditResp := strings.Contains(rec.Content, "\"agent_usage\":") || strings.Contains(rec.Content, "\"coaching_signals\":")
 				isGoTestOutput := strings.Contains(rec.Content, "=== RUN ") || strings.Contains(rec.Content, "--- PASS:")
+				isCtxMarker := !isReadFileResp && !isAuditResp && !isGoTestOutput && respHasCtxExecutionMarker(rec.Content)
+				isRunResp := strings.Contains(rec.Content, "Command exited with code ") ||
+					strings.Contains(rec.Content, "Tool is running as a background task") ||
+					isCtxMarker
+
+				if isRunResp && len(pendingRuns) > 0 {
+					pr := pendingRuns[0]
+					pendingRuns = pendingRuns[1:]
+					if len(pr.heavyLabels) > 0 {
+						if isCtxMarker {
+							sessionUsedFilter = true
+							out.FilterInvocations++
+							out.FilterByMode["run"]++
+						} else {
+							for _, label := range pr.heavyLabels {
+								out.UnwrappedHeavyCommands++
+								heavyCounts[label]++
+							}
+						}
+					}
+					if pr.cmdSig != "" {
+						lastRunSig = pr.cmdSig
+						lastRunBypass = pr.bypassSandbox
+					}
+				}
 
 				if m := reShowingLines.FindStringSubmatch(rec.Content); len(m) == 4 {
 					startLn, err1 := strconv.Atoi(m[1])
@@ -691,10 +1226,12 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 							}
 							out.TeeEmitted++
 							sessionTees = append(sessionTees, &teeEvent{
-								path:     p,
-								baseName: filepath.Base(p),
-								slug:     lastRunSlug,
-								runIdx:   runCmdIdx,
+								path:          p,
+								baseName:      filepath.Base(p),
+								slug:          lastRunSlug,
+								cmdSig:        lastRunSig,
+								bypassSandbox: lastRunBypass,
+								runIdx:        runCmdIdx,
 							})
 						}
 					}
@@ -711,7 +1248,7 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 				}
 			}
 		}
-		_ = f.Close()
+		flushPendingRuns()
 
 		if sessionUsedFilter {
 			out.SessionsUsingFilter++

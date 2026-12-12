@@ -41,7 +41,7 @@ ctx commit                       # draft Conventional Commit message
 ctx stats --audit                # inspect savings, anomalies & agent usage
 ```
 
-Use `git diff --patch | ctx hygiene` to review piped changes. Use `ctx diff --` to select the working-tree diff when stdin is connected to a pipe. Command and log capture is bounded. Oversized binary command output fails with a diagnostic.
+Use `git diff --patch | ctx hygiene` to review piped changes. Use `ctx diff --` to select the working-tree diff when stdin is connected to a pipe. Command and log capture is bounded. Oversized binary command output fails with a diagnostic. When enabled via `ctx hook pre-tool`, single heavy commands (including trailing `2>&1`) are auto-wrapped and oversized direct `read_file` calls are guarded (`CTX_FILTER_NO_READ_GUARD=1` opts out).
 
 ## Documentation
 

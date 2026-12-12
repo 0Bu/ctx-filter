@@ -1,0 +1,476 @@
+package filter
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestDetectUnwrappedHeavyPatternCommandPosition(t *testing.T) {
+	// False positives: heavy names appearing only as arguments, grep patterns, flags, or inline python -c.
+	nonHeavy := []string{
+		"git log -- scripts/check-local.sh",
+		"git diff -- scripts/ci-build-all.sh",
+		`grep -rn "git show" internal/`,
+		`rg -n "pytest" .`,
+		`python3 -c 'print("nm foo")'`,
+		`gh pr comment --body "run local-ci.sh"`,
+		"command -v pytest",
+		"git show -s --format=%s HEAD",
+		"git show --no-patch --pretty=%H HEAD",
+		"gh run view 12345 --json status,conclusion",
+		"echo hello",
+	}
+	for _, cmd := range nonHeavy {
+		if got := detectUnwrappedHeavyPattern(cmd); got != "" {
+			t.Fatalf("expected %q NOT to match heavy pattern, got %q", cmd, got)
+		}
+	}
+
+	// Heredoc body mentioning heavy commands MUST NOT produce fake command segments.
+	heredocCmd := "python3 - <<'PY'\nnm build/app.elf\ngit show HEAD\npytest -q\nPY"
+	for _, seg := range splitCommandLists(heredocCmd) {
+		if got := detectUnwrappedHeavyPattern(seg); got != "" {
+			t.Fatalf("expected heredoc segment %q NOT to match heavy pattern, got %q", seg, got)
+		}
+	}
+
+	// True positives at command position (direct, launcher-wrapped, interpreter, cross-tool).
+	heavy := []struct {
+		cmd  string
+		want string
+	}{
+		{"./scripts/check-local.sh", "check-local.sh"},
+		{"bash scripts/matter-docker.sh", "matter-docker.sh"},
+		{"python3 -m pytest -q", "pytest"},
+		{"nm build/app.elf", "nm"},
+		{"xtensa-esp32s3-elf-nm build/app.elf", "nm"},
+		{"xtensa-esp32s3-elf-objdump -d build/app.elf", "objdump"},
+		{"git -C /repo show HEAD", "git show"},
+		{"git show --format=%s HEAD", "git show"},
+		{"make -C /repo check", "make check"},
+		{"env FOO=1 go test ./...", "go test"},
+		{"timeout 30 uv run pytest -q", "pytest"},
+	}
+	for _, tc := range heavy {
+		if got := detectUnwrappedHeavyPattern(tc.cmd); got != tc.want {
+			t.Fatalf("detectUnwrappedHeavyPattern(%q) = %q, want %q", tc.cmd, got, tc.want)
+		}
+	}
+}
+
+func TestRewriteCommandTrailingMergeStderr(t *testing.T) {
+	cases := []struct {
+		name     string
+		cmd      string
+		want     string
+		wantChgd bool
+	}{
+		{"direct 2>&1", "./scripts/check-local.sh 2>&1", "ctx run ./scripts/check-local.sh", true},
+		{"cd and 2>&1", "cd /repo && pytest -q 2>&1", "cd /repo && ctx run pytest -q", true},
+		{"non-heavy 2>&1 unchanged", "echo hi 2>&1", "echo hi 2>&1", false},
+		{"quoted 2>&1 unchanged", `echo "check-local.sh 2>&1"`, `echo "check-local.sh 2>&1"`, false},
+		{"redirect unchanged", "./scripts/check-local.sh > out.log", "./scripts/check-local.sh > out.log", false},
+		{"pipe after 2>&1 unchanged", "./scripts/check-local.sh 2>&1 | tail -n 20", "./scripts/check-local.sh 2>&1 | tail -n 20", false},
+		{"git show metadata 2>&1 unchanged", "git show -s --format=%s HEAD 2>&1", "git show -s --format=%s HEAD 2>&1", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, chgd := RewriteCommand(tc.cmd, "/tmp/proj", "ctx")
+			if chgd != tc.wantChgd || got != tc.want {
+				t.Fatalf("RewriteCommand(%q) = (%q, %v), want (%q, %v)", tc.cmd, got, chgd, tc.want, tc.wantChgd)
+			}
+		})
+	}
+}
+
+func TestRunHookCLIReadFileGuard(t *testing.T) {
+	tmpDir := t.TempDir()
+	projDir := filepath.Join(tmpDir, "proj")
+	if err := os.MkdirAll(projDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	makeLines := func(n int) string {
+		var b strings.Builder
+		for i := 1; i <= n; i++ {
+			fmt.Fprintf(&b, "line %d\n", i)
+		}
+		return b.String()
+	}
+
+	bigGo := filepath.Join(projDir, "big.go")
+	smallGo := filepath.Join(projDir, "small.go")
+	bigLog := filepath.Join(projDir, "build.log")
+	budgetsFile := filepath.Join(projDir, "budgets.json")
+	teeDir := filepath.Join(tmpDir, "tee")
+	if err := os.MkdirAll(teeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	teeLog := filepath.Join(teeDir, "20261212-0001-check-local_sh.log")
+	skillFile := filepath.Join(projDir, "SKILL.md")
+	envFile := filepath.Join(projDir, ".env")
+	binFile := filepath.Join(projDir, "blob.dat")
+	brainDir := filepath.Join(tmpDir, ".gemini", "antigravity", "brain", "conv-1")
+	if err := os.MkdirAll(brainDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	brainMD := filepath.Join(brainDir, "walkthrough.md")
+
+	if err := os.WriteFile(bigGo, []byte(makeLines(350)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(smallGo, []byte(makeLines(120)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(bigLog, []byte(makeLines(250)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(budgetsFile, []byte(makeLines(240)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(teeLog, []byte(makeLines(250)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(skillFile, []byte(makeLines(450)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(envFile, []byte(makeLines(350)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(binFile, append([]byte{0x7f, 'E', 'L', 'F', 0x00}, []byte(makeLines(400))...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(brainMD, []byte(makeLines(450)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	callHook := func(format string, payload map[string]any) map[string]any {
+		raw, _ := json.Marshal(payload)
+		var out, errBuf bytes.Buffer
+		rc := RunHookCLI([]string{format, "--bin", "ctx"}, bytes.NewReader(raw), &out, &errBuf)
+		if rc != 0 {
+			t.Fatalf("RunHookCLI(%s) rc=%d stderr=%q", format, rc, errBuf.String())
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal(out.Bytes(), &parsed); err != nil {
+			t.Fatalf("invalid JSON %q: %v", out.String(), err)
+		}
+		return parsed
+	}
+
+	// 1. Unbounded large .go -> deny mentioning ctx map / ctx read (Antigravity)
+	resp := callHook("pre-tool", map[string]any{
+		"cwd": projDir,
+		"toolCall": map[string]any{
+			"name": "read_file",
+			"args": map[string]any{"Path": bigGo},
+		},
+	})
+	if resp["decision"] != "deny" || !strings.Contains(fmt.Sprint(resp["reason"]), "ctx map") {
+		t.Fatalf("expected deny with ctx map hint for big.go, got %+v", resp)
+	}
+
+	// 2. Bounded .go (StartLine: 1, EndLine: 150) -> allow
+	resp = callHook("pre-tool", map[string]any{
+		"cwd": projDir,
+		"toolCall": map[string]any{
+			"name": "read_file",
+			"args": map[string]any{"Path": bigGo, "StartLine": 1, "EndLine": 150},
+		},
+	})
+	if resp["decision"] != "allow" {
+		t.Fatalf("expected allow for bounded big.go, got %+v", resp)
+	}
+
+	// 3. Small .go unbounded -> allow
+	resp = callHook("pre-tool", map[string]any{
+		"cwd": projDir,
+		"toolCall": map[string]any{
+			"name": "read_file",
+			"args": map[string]any{"Path": smallGo},
+		},
+	})
+	if resp["decision"] != "allow" {
+		t.Fatalf("expected allow for small.go, got %+v", resp)
+	}
+
+	// 4. Claude format: unbounded .log (>200) -> deny; budgets.json (>200) -> deny
+	cResp := callHook("claude", map[string]any{
+		"cwd":        projDir,
+		"tool_name":  "Read",
+		"tool_input": map[string]any{"file_path": bigLog},
+	})
+	hso, _ := cResp["hookSpecificOutput"].(map[string]any)
+	if hso == nil || hso["permissionDecision"] != "deny" || !strings.Contains(fmt.Sprint(hso["permissionDecisionReason"]), "ctx read") {
+		t.Fatalf("expected Claude deny for build.log, got %+v", cResp)
+	}
+
+	resp = callHook("pre-tool", map[string]any{
+		"cwd": projDir,
+		"toolCall": map[string]any{
+			"name": "read_file",
+			"args": map[string]any{"Path": budgetsFile},
+		},
+	})
+	if resp["decision"] != "deny" {
+		t.Fatalf("expected deny for unbounded budgets.json (>200), got %+v", resp)
+	}
+
+	// 5. Tee log unbounded -> deny with tee search hint; bounded -> allow
+	resp = callHook("pre-tool", map[string]any{
+		"cwd": projDir,
+		"toolCall": map[string]any{
+			"name": "read_file",
+			"args": map[string]any{"Path": teeLog},
+		},
+	})
+	if resp["decision"] != "deny" || !strings.Contains(fmt.Sprint(resp["reason"]), "tee search") {
+		t.Fatalf("expected deny with tee search hint for teeLog, got %+v", resp)
+	}
+	resp = callHook("pre-tool", map[string]any{
+		"cwd": projDir,
+		"toolCall": map[string]any{
+			"name": "read_file",
+			"args": map[string]any{"Path": teeLog, "StartLine": 1, "EndLine": 120},
+		},
+	})
+	if resp["decision"] != "allow" {
+		t.Fatalf("expected allow for bounded teeLog, got %+v", resp)
+	}
+
+	// 6. Excluded files / binary / self-repo / opt-out -> allow
+	for _, allowPath := range []string{skillFile, envFile, binFile, brainMD} {
+		resp = callHook("pre-tool", map[string]any{
+			"cwd": projDir,
+			"toolCall": map[string]any{
+				"name": "read_file",
+				"args": map[string]any{"Path": allowPath},
+			},
+		})
+		if resp["decision"] != "allow" {
+			t.Fatalf("expected allow for excluded/sensitive/binary %s, got %+v", allowPath, resp)
+		}
+	}
+	resp = callHook("pre-tool", map[string]any{
+		"cwd": "/tmp/Projects/ctx-filter",
+		"toolCall": map[string]any{
+			"name": "read_file",
+			"args": map[string]any{"Path": bigGo},
+		},
+	})
+	if resp["decision"] != "allow" {
+		t.Fatalf("expected allow inside self-repo ctx-filter, got %+v", resp)
+	}
+
+	t.Setenv("CTX_FILTER_NO_READ_GUARD", "1")
+	resp = callHook("pre-tool", map[string]any{
+		"cwd": projDir,
+		"toolCall": map[string]any{
+			"name": "read_file",
+			"args": map[string]any{"Path": bigGo},
+		},
+	})
+	if resp["decision"] != "allow" {
+		t.Fatalf("expected allow with CTX_FILTER_NO_READ_GUARD=1, got %+v", resp)
+	}
+}
+
+func TestAgentUsageAuditPrecisionFixes(t *testing.T) {
+	tmpRoot := t.TempDir()
+	tRoot := filepath.Join(tmpRoot, "brain")
+	t.Setenv("CTX_FILTER_TRANSCRIPTS_DIR", tRoot)
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+
+	quoteArg := func(s string) string {
+		b, _ := json.Marshal(s)
+		return string(b)
+	}
+	makeLine := func(v any) string {
+		b, _ := json.Marshal(v)
+		return string(b)
+	}
+
+	// Session 1: sandbox retry, diff-args same-slug rerun, identical rerun, hook-rewritten command, heredoc, budgets.json
+	conv1 := filepath.Join(tRoot, "conv-precision-1", ".system_generated", "logs")
+	if err := os.MkdirAll(conv1, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lines1 := []string{
+		// Hook-rewritten heavy command (CommandLine has no `ctx`, GENERIC output has [ctx: ...])
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("./scripts/check-local.sh")}},
+			},
+		}),
+		makeLine(map[string]any{
+			"type":    "GENERIC",
+			"content": "Command exited with code 0.\n[ctx: openai/gpt-6-luna (std/none) | 2.1s | Roh: 10,000 -> Filter: 100 Tok | Gespart: 9,900 Tok (99.0%) | Cost: $0.0010]",
+		}),
+		// Sandbox escalation retry on same command -> MUST NOT count as TeeIgnoredReruns
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"BypassSandbox": false, "CommandLine": quoteArg("ctx run gh api /repos/o/r/pulls")}},
+			},
+		}),
+		makeLine(map[string]any{
+			"type":    "GENERIC",
+			"content": "Command exited with code 1.\n[Roh-Log: /home/user/.local/state/ctx-filter/tee/10-gh_api.log]",
+		}),
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"BypassSandbox": true, "CommandLine": quoteArg("ctx run gh api /repos/o/r/pulls")}},
+			},
+		}),
+		// Different args with same 2-token slug (`gh api`) -> MUST NOT count as TeeIgnoredReruns
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx run gh api /repos/o/r/issues/1")}},
+			},
+		}),
+		makeLine(map[string]any{
+			"type":    "GENERIC",
+			"content": "Command exited with code 1.\n[Roh-Log: /home/user/.local/state/ctx-filter/tee/11-gh_api.log]",
+		}),
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx run gh api /repos/o/r/issues/2")}},
+			},
+		}),
+		// Identical command rerun without opening tee or editing -> MUST count 1 TeeIgnoredReruns
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx run pytest -q tests/a.py")}},
+			},
+		}),
+		makeLine(map[string]any{
+			"type":    "GENERIC",
+			"content": "Command exited with code 1.\n[Roh-Log: /home/user/.local/state/ctx-filter/tee/12-pytest_-q.log]",
+		}),
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx run pytest -q tests/a.py")}},
+			},
+		}),
+		// Multiline heredoc mentioning `nm` & `git show` -> 0 UnwrappedHeavyCommands
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("python3 - <<'PY'\nnm build/app.elf\ngit show HEAD\nPY")}},
+			},
+		}),
+		// budgets.json > 200 lines -> counted in LargeReadFileCalls
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "read_file", "args": map[string]any{"Path": quoteArg("/repo/budgets.json")}},
+			},
+		}),
+		makeLine(map[string]any{
+			"type":    "GENERIC",
+			"content": "Created At: 2026-12-12T10:00:00Z\nCompleted At: 2026-12-12T10:00:01Z\nShowing lines 1-220 of 220",
+		}),
+	}
+	if err := os.WriteFile(filepath.Join(conv1, "transcript.jsonl"), []byte(strings.Join(lines1, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Session 2: Self-repo session (only touches /Projects/ctx-filter files, run_command has no Cwd) -> 0 UnwrappedHeavyCommands
+	conv2 := filepath.Join(tRoot, "conv-self-repo", ".system_generated", "logs")
+	if err := os.MkdirAll(conv2, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lines2 := []string{
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "read_file", "args": map[string]any{"Path": quoteArg("/home/user/Projects/ctx-filter/internal/filter/cli.go")}},
+			},
+		}),
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("./scripts/check-local.sh")}},
+			},
+		}),
+	}
+	if err := os.WriteFile(filepath.Join(conv2, "transcript.jsonl"), []byte(strings.Join(lines2, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	au := BuildAgentUsageAudit(24)
+	if au.UnwrappedHeavyCommands != 0 {
+		t.Fatalf("expected 0 UnwrappedHeavyCommands (hook-rewritten + heredoc + self-repo excluded), got %d (%+v)", au.UnwrappedHeavyCommands, au.UnwrappedHeavyPatterns)
+	}
+	if au.FilterByMode["run"] != 7 {
+		t.Fatalf("expected 7 ctx run counts (6 explicit + 1 hook-rewritten), got %+v", au.FilterByMode)
+	}
+	if au.TeeEmitted != 3 || au.TeeIgnoredReruns != 1 {
+		t.Fatalf("expected TeeEmitted=3 and TeeIgnoredReruns=1 (only identical non-sandbox rerun), got emitted=%d ignored=%d", au.TeeEmitted, au.TeeIgnoredReruns)
+	}
+	if au.LargeReadFileCalls != 1 {
+		t.Fatalf("expected LargeReadFileCalls=1 for budgets.json (>200 lines), got %d (%+v)", au.LargeReadFileCalls, au.LargeReadCategories)
+	}
+}
+
+func TestPrestripKconfigAndContainerNoise(t *testing.T) {
+	lines := []string{
+		`-- Component directory /opt/espressif/esp-idf/components/esp_blockdev does not contain a CMakeLists.txt file. No component will be added`,
+		`-- git rev-parse returned 'fatal: detected dubious ownership in repository at '/opt/espressif/esp-idf'`,
+		`To add an exception for this directory, call:`,
+		``,
+		`	git config --global --add safe.directory /opt/espressif/esp-idf'`,
+		`fatal: detected dubious ownership in repository at '/opt/espressif/esp-idf'`,
+		`To add an exception for this directory, call:`,
+		``,
+		`	git config --global --add safe.directory /opt/espressif/esp-idf`,
+		`warning: default on the choice symbol SEC_CERT_DAC_PROVIDER (defined at /opt/espressif/esp-matter/Kconfig:903) will have no effect`,
+		`warning: the choice symbol SEC_CERT_DAC_PROVIDER (defined at /opt/espressif/esp-matter/Kconfig:903) is defined with a prompt outside the choice`,
+		`info: INFO: Symbol SEC_CERT_DAC_PROVIDER defined in multiple locations (see below). Please check if this is a correct behavior or a random name match:`,
+		`    /opt/espressif/esp-matter/connectedhomeip/Kconfig:903`,
+		`    /opt/espressif/esp-matter/components/esp_matter/Kconfig:48`,
+		`[1/100] Building C object foo.c.obj`,
+		`[2/100] Building C object bar.c.obj`,
+		`[3/100] Building C object baz.c.obj`,
+		`[4/100] Building C object qux.c.obj`,
+		`[5/100] Building C object quux.c.obj`,
+		`main/app_main.cpp:42:10: error: undefined reference to 'foo'`,
+		`fatal: real user repo failure in /workspace/repo`,
+		`[6/100] Linking CXX executable app.elf`,
+		`[7/100] Building C object a.c.obj`,
+		`[8/100] Building C object b.c.obj`,
+		`[9/100] Building C object c.c.obj`,
+		`[10/100] Building C object d.c.obj`,
+	}
+	out := string(PrestripBuildLog([]byte(strings.Join(lines, "\n"))))
+	for _, unwanted := range []string{
+		"SEC_CERT_DAC_PROVIDER",
+		"does not contain a CMakeLists.txt",
+		"dubious ownership in repository at '/opt/",
+		"safe.directory /opt/",
+		"/opt/espressif/esp-matter/connectedhomeip/Kconfig:903",
+	} {
+		if strings.Contains(out, unwanted) {
+			t.Fatalf("expected noise %q stripped, got:\n%s", unwanted, out)
+		}
+	}
+	for _, wanted := range []string{
+		"main/app_main.cpp:42:10: error: undefined reference to 'foo'",
+		"fatal: real user repo failure in /workspace/repo",
+	} {
+		if !strings.Contains(out, wanted) {
+			t.Fatalf("expected real signal %q preserved, got:\n%s", wanted, out)
+		}
+	}
+}

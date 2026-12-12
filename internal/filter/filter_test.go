@@ -1505,17 +1505,17 @@ func TestTeeRawLogArchivingRedactionAndRingbuffer(t *testing.T) {
 		t.Fatalf("expected [Roh-Log: ...] after LLM run, got:\n%s", out.String())
 	}
 
-	// 3. A short failed run archives the log and preserves stdout.
+	// 3. A short verbatim pass-direct failed run preserves stdout and does NOT pollute tee.
 	beforeFiles, _ := os.ReadDir(filepath.Join(stateDir, "tee"))
 	out.Reset()
 	errBuf.Reset()
 	code = RunCLI([]string{"ctx", "run", "sh", "-c", "echo short fail; exit 4"}, strings.NewReader(""), false, &out, false, &errBuf, nil)
-	if code != 4 || out.String() != "short fail\n" || extractTeePath(errBuf.String()) == "" {
-		t.Fatalf("expected short failed run to archive on stderr, code=%d out=%q stderr=%q", code, out.String(), errBuf.String())
+	if code != 4 || out.String() != "short fail\n" || extractTeePath(out.String()) != "" || extractTeePath(errBuf.String()) != "" {
+		t.Fatalf("expected short verbatim failed run NOT to emit tee, code=%d out=%q stderr=%q", code, out.String(), errBuf.String())
 	}
 	afterFiles, _ := os.ReadDir(filepath.Join(stateDir, "tee"))
-	if len(afterFiles) != len(beforeFiles)+1 {
-		t.Fatalf("expected one tee file created on failure, before=%d after=%d", len(beforeFiles), len(afterFiles))
+	if len(afterFiles) != len(beforeFiles) {
+		t.Fatalf("expected no tee file created on verbatim pass-direct failure, before=%d after=%d", len(beforeFiles), len(afterFiles))
 	}
 
 	// 4. Large piped `log` (>= 16 KB) creates log_stdin tee file; file-based `log <file>` does NOT
@@ -3064,6 +3064,7 @@ func TestAgentDocsParityContract(t *testing.T) {
 		"tee search",
 		"[Roh-Log-Anker:",
 		"CTX_FILTER_NO_REWRITE",
+		"CTX_FILTER_NO_READ_GUARD",
 	}
 	for _, tok := range requiredTokens {
 		if !strings.Contains(agentsDoc, tok) {

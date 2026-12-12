@@ -63,7 +63,8 @@ if [[ "$CI_MODE" -eq 0 ]]; then
       "Roh-Log-Anker" \
       "ctx rewrite" \
       "ctx-rewrite" \
-      "CTX_FILTER_NO_REWRITE"
+      "CTX_FILTER_NO_REWRITE" \
+      "CTX_FILTER_NO_READ_GUARD"
     do
       if ! grep -Fq -- "$req" "$GLOBAL_AGENTS"; then
         add_err "Global $GLOBAL_AGENTS is missing documented feature/rule: $req"
@@ -86,12 +87,22 @@ if not isinstance(pre, list) or not pre:
     sys.stderr.write("ctx-rewrite missing PreToolUse list\n")
     sys.exit(1)
 cmds = []
+has_read_matcher = False
 for entry in pre:
+    matcher = str(entry.get("matcher") or "")
+    entry_cmds = []
     for hk in entry.get("hooks", []):
         if isinstance(hk, dict) and hk.get("command"):
-            cmds.append(str(hk["command"]))
+            c = str(hk["command"])
+            cmds.append(c)
+            entry_cmds.append(c)
+    if any("ctx hook pre-tool" in c for c in entry_cmds) and "read_file" in matcher:
+        has_read_matcher = True
 if not any("ctx hook pre-tool" in c for c in cmds):
     sys.stderr.write("ctx-rewrite does not invoke 'ctx hook pre-tool'\n")
+    sys.exit(1)
+if not has_read_matcher:
+    sys.stderr.write("ctx-rewrite PreToolUse matcher missing 'read_file'\n")
     sys.exit(1)
 for c in cmds:
     if "ctx hook pre-tool" in c:

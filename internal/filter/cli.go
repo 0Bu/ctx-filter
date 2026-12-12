@@ -916,9 +916,6 @@ func RunCLI(
 		if FitsPassthrough(rawBytes) {
 			RecordLocalStatsWithSlug("run", len(rawBytes), len(rawBytes), time.Since(tRun).Seconds(), "pass-direct", inferredCWD, runSlug, stderr)
 			_, _ = stdout.Write(rawBytes)
-			if exitCode != 0 {
-				writeTeeHint(stderr, runSlug, rawBytes, false, rawBytes)
-			}
 			return exitCode
 		}
 
