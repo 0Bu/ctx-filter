@@ -391,6 +391,9 @@ func (m Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		return m, tea.Batch(cmds...)
 
 	case tickBalanceMsg:
+		if m.cfg.NoBalance {
+			return m, nil
+		}
 		cmds = append(cmds, tickBalanceCmd(5*time.Minute))
 		if !m.paused && !m.balanceInFlight {
 			m.balanceInFlight = true

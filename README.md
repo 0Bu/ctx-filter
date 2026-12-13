@@ -1,6 +1,6 @@
 # ctx-filter (`ctx`)
 
-Single-binary Go pre-filter CLI and Bubble Tea TUI for AI coding agents. Compresses verbose build logs, test output, diffs, and large files before they enter the context window, using OpenAI (`gpt-6-luna`) by default with automatic fallback to OpenRouter (`deepseek/deepseek-v4.1-flash-1017`) and an optional `--backend flex` tier.
+A Go CLI and Bubble Tea TUI for coding agents. Reduce build logs, test output and CI noise locally. Use an approved model for summaries, questions, patch reviews and commit drafts. OpenAI is the default model provider. Cross-provider fallback is opt-in as of 3.5.0.
 
 ## Install
 
@@ -12,24 +12,17 @@ go build -o ~/.local/bin/ctx ./cmd/ctx
 go install github.com/0Bu/ctx-filter/v3/cmd/ctx@latest
 ```
 
-## Setup with an AI Agent
+## Set up a project
 
-Paste this prompt into any coding agent (Claude Code, Codex CLI, Antigravity, OpenCode, Pi, Cursor, etc.):
-
-```text
-Install and set up ctx-filter globally on this machine:
-1. Check Go 1.24.2+, run `go install github.com/0Bu/ctx-filter/v3/cmd/ctx@latest`, and ensure `ctx` is on `PATH` (or use its full path in the rules).
-2. Fetch `https://raw.githubusercontent.com/0Bu/ctx-filter/main/docs/AGENTS.md` and merge or update the rules below its divider in my global agent instructions file (e.g. `AGENTS.md`, `CLAUDE.md`, `GEMINI.md`) without overwriting unrelated rules.
-3. Check whether `OPENAI_API_KEY` or `OPENROUTER_API_KEY` is configured (only check presence — never print or log secret values) and tell me if a key is missing.
-4. Verify with `ctx --version` and `ctx run echo ok`, then summarize what you changed.
-```
+Start with `ctx --local-only run go test -v ./...`. Review the [agent instructions](docs/AGENTS.md) before enabling hooks for a project. No key is required for local excerpts. For model calls, configure the selected provider and ensure the data is approved for that route. See [storage and network settings](docs/REFERENCE.md).
 
 ## Quickstart
 
 ```bash
 ctx                              # launch interactive TUI
-ctx run go test -v ./...         # filter command output (preserves exit code)
-ctx --backend flex run pytest -q # optional 50% cheaper Flex tier for batch/background runs
+ctx --local-only run go test -v ./...  # local filtering, preserves child exit code
+ctx --local-only log --report-json build.log  # diagnostics and line references
+ctx --backend flex run pytest -q # optional Flex tier for batch runs
 ctx map ./internal               # zero-token symbol map
 ctx read -q "Why did this fail?" build.log
 ctx tee list                     # list archived raw-log tee files
@@ -38,14 +31,20 @@ ctx rewrite "go test ./..."      # check/rewrite single heavy shell command
 ctx diff                         # summarize working-tree diff
 ctx hygiene --staged             # screen staged changes for secrets/bugs
 ctx commit                       # draft Conventional Commit message
-ctx stats --audit                # inspect savings, anomalies & agent usage
+ctx stats --audit                # estimates, anomalies and agent usage
 ```
 
 Run `ctx stats --audit` separately from `--reset`, `--clear-cooldown`, and `--drain-spool` (combining them exits with code 2). Use `git show -s --oneline HEAD` for metadata only; omitting `-s` includes the patch.
 
-Use `git diff --patch --no-color | ctx hygiene` to review piped changes. Review binary files separately. Use `ctx diff --` to select the working-tree diff when stdin is connected to a pipe. Command and log capture is bounded. Oversized binary command output fails with a diagnostic.
+## Changes in 3.5.0
 
-When enabled via `ctx hook pre-tool`, the rewriter wraps single heavy commands (including trailing `2>&1`) and a simple leading `cd <dir> &&`, wraps `git show --oneline` because Git still prints the patch, and guards oversized direct `read_file` calls (`CTX_FILTER_NO_READ_GUARD=1` opts out). CLI and TUI messages follow the system locale automatically (German on German locales, English otherwise; override with `CTX_FILTER_LANG=de|en|auto`). Cached replies and archived logs use best-effort secret masking. Keep credentials out of commands, prompts, and input files. See the [reference](docs/REFERENCE.md) for file limits, cache keys, and stats maintenance.
+- `--local-only` or `CTX_FILTER_LOCAL_ONLY=1` disables model and balance calls from ctx. Child commands and the calling agent keep their own network permissions. Provider failover now requires `CTX_FILTER_FALLBACK=1`.
+- Text output is masked on local and model paths. The cache uses exact sanitized model input. Keep secrets out of commands, prompts and files. Disable new records with `CTX_FILTER_STATS=0 CTX_FILTER_TEE=0 CTX_FILTER_CACHE=0`.
+- Logs retain the beginning and end if they exceed 2 MiB. `CTX_FILTER_CAPTURE_BYTES` can raise this to 8 MiB. Keep complete original logs for verification. Native JSON commands should run directly.
+- `diff`, `commit` and `hygiene` keep generated changes and lockfiles and reject oversized patches. Use `git diff --patch --no-color | ctx hygiene` for piped input. Exit 3 means findings or a non-clean answer, 1 means incomplete review. Review binary changes separately. Use `ctx diff --` for the working tree when stdin is piped.
+- For token counts and a paired evaluation protocol see the [offline benchmark](scripts/benchmark.md). The TUI and CLI show estimates. Set `CTX_FILTER_TARGET_INPUT_PER_M` to your effective main-model price in USD per million input tokens.
+
+CLI and TUI language follows the system locale. Override with `CTX_FILTER_LANG=de|en|auto`.
 
 ## Documentation
 

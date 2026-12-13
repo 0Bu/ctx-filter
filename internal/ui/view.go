@@ -155,11 +155,11 @@ func (m Model) renderHeader() string {
 		m.styles.Bold.Render(FormatInt(int64(todayAll.Calls))),
 		todayOa.Calls, todayOr.Calls, todayLoc.Calls,
 	)
-	fullSuffix := fmt.Sprintf(" %s (%s)  %s  Net×5 %s",
+	fullSuffix := fmt.Sprintf(" %s (%s)  %s  ≈Net %s",
 		pctStyled,
 		m.styles.Success.Render(FormatSignedCompactTokens(todayAll.SavedDirect)),
 		m.styles.Bold.Render(FormatUSDAdaptive(todayAll.CostSum)),
-		m.renderSignedUSDStyled(todayAll.Net5x),
+		m.renderSignedUSDStyled(todayAll.NetDirect),
 	)
 	availFullBar := w - lipgloss.Width(fullPrefix) - lipgloss.Width(fullSuffix)
 
@@ -173,11 +173,11 @@ func (m Model) renderHeader() string {
 			m.styles.Bold.Render(FormatInt(int64(todayAll.Calls))),
 			todayOa.Calls, todayOr.Calls, todayLoc.Calls,
 		)
-		compactSuffix := fmt.Sprintf(" %s(%s) %s N×5:%s",
+		compactSuffix := fmt.Sprintf(" %s(%s) %s ≈N:%s",
 			pctStyled,
 			m.styles.Success.Render(FormatSignedCompactTokens(todayAll.SavedDirect)),
 			m.styles.Bold.Render(FormatUSDAdaptive(todayAll.CostSum)),
-			m.renderSignedUSDStyled(todayAll.Net5x),
+			m.renderSignedUSDStyled(todayAll.NetDirect),
 		)
 		availCompactBar := w - lipgloss.Width(compactPrefix) - lipgloss.Width(compactSuffix)
 		if availCompactBar >= 4 {
@@ -677,7 +677,7 @@ func (m Model) buildHelpLines(innerW int) []string {
 		{data.Tr("Tab 2 Aufrufe", "Tab 2 Calls"), data.Tr("Filter/Suche inkl. cmd_slug, Sort [s/S], Inspector [i].", "Filter/search incl. cmd_slug, sort [s/S], inspector [i].")},
 		{"Tab 3 Audit (7d)", data.Tr("Verlauf, Kostentreiber (Enter→Calls), Anomalien & Tee.", "History, cost drivers (Enter→Calls), anomalies & tee.")},
 		{"Tab 4 Workspaces", data.Tr("Repo-Filter [f] (alle/heute/≥5) & scrollbarer Health [h/l].", "Repo filter [f] (all/today/≥5) & scrollable health [h/l].")},
-		{data.Tr("Netto ×5", "Net ×5"), data.Tr("Netto-Ersparnis am Hauptmodell (Gespart×5×$3/1M − Filter-$).", "Net savings on main model (Saved×5×$3/1M − filter $).")},
+		{data.Tr("≈ Netto", "≈ Net"), fmt.Sprintf(data.Tr("Schätzung für 1 Aufruf zu $%g/1M Eingabe-Tokens minus Filterkosten.", "Estimate for 1 turn at $%g/1M input tokens minus filter cost."), m.snap.FrontierPricePerM)},
 	})
 
 	addSec(data.Tr("Lokal / Prestrip & Token-Felder", "Local / Prestrip & Token Fields"), [][2]string{
@@ -755,11 +755,8 @@ func (m Model) renderHelpModal(innerW, bodyCap int) string {
 	return strings.Join(out, "\n")
 }
 
-func callNet5xUSD(c data.CallEntry, frontierPricePerM float64) float64 {
-	if frontierPricePerM <= 0 {
-		frontierPricePerM = 3.0
-	}
-	return (float64(c.SavedTokens)*5.0/1_000_000.0)*frontierPricePerM - c.CostUSD
+func callNetDirectUSD(c data.CallEntry, frontierPricePerM float64) float64 {
+	return float64(c.SavedTokens)*frontierPricePerM/1_000_000.0 - c.CostUSD
 }
 
 func (m Model) renderDetailModal(innerW int) string {
@@ -779,7 +776,7 @@ func (m Model) renderDetailModal(innerW int) string {
 	wsStr := Truncate(c.Workspace, maxInt(10, innerW-26-lipgloss.Width(spoolStr)))
 	barW := minInt(34, maxInt(10, innerW-22))
 	bar := RenderPipelineBar(c.RawTokens, c.PrestripSavedTokens, c.FilteredTokens, barW, m.styles)
-	net5x := callNet5xUSD(c, m.snap.FrontierPricePerM)
+	netDirect := callNetDirectUSD(c, m.snap.FrontierPricePerM)
 
 	lines := []string{
 		m.styles.Title.Render(data.Tr("Aufruf-Details", "Call Details")) + "  " + m.styleProvider(c.Provider, c.Provider, true) + m.styles.Muted.Render(" ("+c.Backend+")"),
@@ -801,10 +798,10 @@ func (m Model) renderDetailModal(innerW int) string {
 			FormatCompactTokens(c.CompletionTokens),
 			FormatCompactTokens(c.ReasoningTokens),
 			FormatCompactTokens(c.CacheHitTokens)),
-		fmt.Sprintf(data.Tr("  Dauer/Kosten: %s · %s · Net×5 %s", "  Dur./Cost   : %s · %s · Net×5 %s"),
+		fmt.Sprintf(data.Tr("  Dauer/Kosten: %s · %s · ≈Net %s", "  Dur./Cost   : %s · %s · ≈Net %s"),
 			m.styleLatency(c.ElapsedS, FormatDuration(c.ElapsedS)),
 			FormatUSD(c.CostUSD),
-			m.renderSignedUSDStyled(net5x)),
+			m.renderSignedUSDStyled(netDirect)),
 	)
 	if m.height > 18 {
 		lines = append(lines, "")

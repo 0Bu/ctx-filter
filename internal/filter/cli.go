@@ -16,7 +16,6 @@ import (
 	"sync"
 	"syscall"
 	"time"
-	"unicode/utf8"
 
 	"github.com/0Bu/ctx-filter/v3/internal/data"
 )
@@ -24,6 +23,7 @@ import (
 type lockedCountBuffer struct {
 	mu           sync.Mutex
 	buf          []byte
+	limit        int
 	start        int
 	bytesWritten int64
 	linesWritten int64
@@ -36,18 +36,20 @@ func (b *lockedCountBuffer) Write(p []byte) (int, error) {
 	b.bytesWritten += int64(len(p))
 	b.linesWritten += int64(bytes.Count(p, []byte{'\n'}))
 	b.binary = b.binary || bytes.IndexByte(p, 0) >= 0
-	tail := p
-	if len(tail) > MaxCaptureBytes {
-		tail = tail[len(tail)-MaxCaptureBytes:]
+	if b.limit == 0 {
+		b.limit = ResolveCaptureBytes()
 	}
-	if len(b.buf) < MaxCaptureBytes {
-		n := minInt(len(tail), MaxCaptureBytes-len(b.buf))
-		b.buf = append(b.buf, tail[:n]...)
-		tail = tail[n:]
+	n := min(len(p), b.limit-len(b.buf))
+	b.buf = append(b.buf, p[:n]...)
+	if n == len(p) {
+		return n, nil
 	}
-	n := copy(b.buf[b.start:], tail)
-	copy(b.buf, tail[n:])
-	b.start = (b.start + len(tail)) % MaxCaptureBytes
+	// Pin the start of the command. Only the remaining bytes form a ring.
+	ring := b.buf[b.limit/4:]
+	tail := p[max(n, len(p)-len(ring)):]
+	n = copy(ring[b.start:], tail)
+	copy(ring, tail[n:])
+	b.start = (b.start + len(tail)) % len(ring)
 	return len(p), nil
 }
 
@@ -66,21 +68,12 @@ func (b *lockedCountBuffer) IsBinary() bool {
 func (b *lockedCountBuffer) Bytes() []byte {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	var out []byte
-	if omitted := b.bytesWritten - int64(len(b.buf)); omitted > 0 {
-		out = fmt.Appendf(out, data.Tr("[... %d Bytes am Anfang gekürzt ...]\n", "[... %d bytes trimmed from start ...]\n"), omitted)
+	if b.bytesWritten <= int64(len(b.buf)) {
+		return bytes.Clone(b.buf)
 	}
-	prefixLen := len(out)
-	out = append(out, b.buf[b.start:]...)
-	out = append(out, b.buf[:b.start]...)
-	if prefixLen > 0 {
-		start := prefixLen
-		for start < len(out) && !utf8.RuneStart(out[start]) {
-			start++
-		}
-		out = append(out[:prefixLen], out[start:]...)
-	}
-	return out
+	head, ring := b.buf[:b.limit/4], b.buf[b.limit/4:]
+	tail := slices.Concat(ring[b.start:], ring[:b.start])
+	return joinTextSample(head, tail, b.bytesWritten)
 }
 
 func formatShortBytes(n int64) string {
@@ -129,6 +122,7 @@ type TUIConfig struct {
 	Limit          int
 	ShowPassDirect bool
 	NoBalance      bool
+	LocalOnly      bool
 }
 
 func isValidBackend(b string) bool {
@@ -155,7 +149,8 @@ func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
 		defaultBackend = normalizeBackendName(envBackend)
 	}
 
-	allowFallback := getEnvTrim("CTX_FILTER_FALLBACK") != "0"
+	allowFallback := getEnvTrim("CTX_FILTER_FALLBACK") == "1"
+	localOnly := getEnvTrim("CTX_FILTER_LOCAL_ONLY") == "1"
 
 	var args []string
 	if len(argv) > 1 {
@@ -174,6 +169,11 @@ func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
 		}
 		if strings.HasPrefix(arg, "--backend=") {
 			defaultBackend = strings.TrimSpace(strings.ToLower(strings.SplitN(arg, "=", 2)[1]))
+			i++
+			continue
+		}
+		if arg == "--local-only" {
+			localOnly = true
 			i++
 			continue
 		}
@@ -206,6 +206,11 @@ func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
 					j++
 					continue
 				}
+				if tok == "--local-only" {
+					localOnly = true
+					j++
+					continue
+				}
 				if tok == "--no-fallback" {
 					allowFallback = false
 					j++
@@ -224,13 +229,16 @@ func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
 	if !isValidBackend(defaultBackend) {
 		return "", false, nil, fmt.Errorf(data.Tr("Ungültiges Backend '%s' (erlaubt: openai, flex, luna, openrouter)", "Invalid backend '%s' (allowed: openai, flex, luna, openrouter)"), defaultBackend)
 	}
+	if localOnly {
+		return "local", false, rest, nil
+	}
 	return normalizeBackendName(defaultBackend), allowFallback, rest, nil
 }
 
 func runGitDiff(ctx context.Context, args []string, stderr io.Writer) ([]byte, error) {
 	gitArgs := append([]string{"-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "diff"}, args...)
 	cmd := exec.CommandContext(ctx, "git", gitArgs...)
-	var output lockedCountBuffer
+	output := lockedCountBuffer{limit: MaxCaptureBytes}
 	cmd.Stdout = &output
 	cmd.Stderr = stderr
 	err := cmd.Run()
@@ -501,7 +509,7 @@ func parseTUIConfig(rest []string) (TUIConfig, *bool, error) {
 	return cfg, forceColor, nil
 }
 
-func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, stdoutIsTTY bool) int {
+func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, stdoutIsTTY, localOnly bool) int {
 	if hasFlag(rest, "-h") || hasFlag(rest, "--help") {
 		fmt.Fprintln(stdout, UsageTextForLang())
 		return 0
@@ -512,7 +520,7 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 		return 2
 	}
 	hasJSON := hasFlag(rest, "--json")
-	withBalance := !hasFlag(rest, "--no-balance")
+	withBalance := !localOnly && !hasFlag(rest, "--no-balance")
 	includePassDirect := hasFlag(rest, "--all") || hasFlag(rest, "--include-pass-direct")
 	var forceColor *bool
 	if hasFlag(rest, "--color") {
@@ -572,6 +580,10 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 	}
 
 	if hasFlag(rest, "--balance-only") {
+		if localOnly {
+			fmt.Fprintln(stderr, data.Tr("[ctx] --balance-only benötigt Netzwerkzugriff.", "[ctx] --balance-only requires network access."))
+			return 2
+		}
 		if !withBalance {
 			fmt.Fprintln(stderr, data.Tr("[ctx] --balance-only und --no-balance sind nicht kombinierbar.", "[ctx] --balance-only and --no-balance cannot be combined."))
 			return 2
@@ -588,7 +600,7 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 	}
 
 	if hasJSON {
-		snap := BuildStatsSnapshot(ctx, withBalance, includePassDirect, opts.limit)
+		snap := buildStatsSnapshot(ctx, withBalance, includePassDirect, opts.limit, localOnly)
 		b, _ := json.Marshal(snap)
 		fmt.Fprintln(stdout, string(b))
 		return 0
@@ -598,7 +610,7 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 	if withBalance {
 		bal = FetchOpenRouterBalance(ctx, 4*time.Second)
 	}
-	fmt.Fprintln(stdout, RenderStats(ResolveColor(forceColor, stdoutIsTTY), bal, includePassDirect))
+	fmt.Fprintln(stdout, renderStats(ResolveColor(forceColor, stdoutIsTTY), bal, includePassDirect, localOnly))
 	return 0
 }
 
@@ -647,6 +659,7 @@ func RunCLI(
 		}
 	}
 
+	localOnly := backend == "local"
 	if mode == "tui" || mode == "watch" {
 		if hasFlag(rest, "-h") || hasFlag(rest, "--help") {
 			fmt.Fprintln(stdout, UsageTextForLang())
@@ -661,6 +674,8 @@ func RunCLI(
 			fmt.Fprintf(stderr, "[ctx] %v\n", err)
 			return 1
 		}
+		cfg.LocalOnly = localOnly
+		cfg.NoBalance = cfg.NoBalance || localOnly
 		if stdoutIsTTY && launchTUI != nil {
 			stop()
 			return launchTUI(cfg)
@@ -669,12 +684,12 @@ func RunCLI(
 		if !cfg.NoBalance {
 			bal = FetchOpenRouterBalance(ctx, 4*time.Second)
 		}
-		fmt.Fprintln(stdout, RenderStats(ResolveColor(forceColor, stdoutIsTTY), bal, cfg.ShowPassDirect))
+		fmt.Fprintln(stdout, renderStats(ResolveColor(forceColor, stdoutIsTTY), bal, cfg.ShowPassDirect, localOnly))
 		return 0
 	}
 
 	if mode == "stats" {
-		return runStatsCLI(ctx, rest, stdout, stderr, stdoutIsTTY)
+		return runStatsCLI(ctx, rest, stdout, stderr, stdoutIsTTY, localOnly)
 	}
 
 	if mode == "repair-lock" {
@@ -690,11 +705,11 @@ func RunCLI(
 	}
 
 	if mode == "rewrite" {
-		return RunRewriteCLI(rest, stdout, stderr)
+		return runRewriteCLI(rest, stdout, stderr, localOnly)
 	}
 
 	if mode == "hook" {
-		return RunHookCLI(rest, stdin, stdout, stderr)
+		return runHookCLI(rest, stdin, stdout, stderr, localOnly)
 	}
 
 	switch mode {
@@ -704,11 +719,29 @@ func RunCLI(
 		return 1
 	}
 
-	fromTail := mode == "log" || mode == "run"
+	isLog := mode == "log" || mode == "run"
+	reportJSON := isLog && len(rest) > 0 && rest[0] == "--report-json"
+	if reportJSON {
+		rest = rest[1:]
+	}
+	modelRequired := func() int {
+		fmt.Fprintln(stderr, data.Tr("[ctx] Diese Aufgabe benötigt ein Modell. --local-only erlaubt nur lokale Auszüge.", "[ctx] This task requires a model. --local-only supports local excerpts only."))
+		return 2
+	}
+	if localOnly && (mode == "commit" || mode == "hygiene" || mode == "ask") {
+		return modelRequired()
+	}
+	var report *logReport
+	if reportJSON {
+		report = &logReport{Mode: mode}
+	}
+
 	taskPrompt := ""
 	var rawBytes []byte
 	var teeRawBytes []byte
 	var teeSlug string
+	started := time.Now()
+	var logFromStdin, explicitQuery bool
 	var runCmdSlug string
 	teeEligible := false
 	prestripSavedTokens := 0
@@ -718,6 +751,10 @@ func RunCLI(
 
 	writeTeeHint := func(w io.Writer, slug string, origRaw []byte, ensureLeadingNewline bool, prevOutput []byte) {
 		teePath, anchors := SaveTeeRawLogWithAnchors(slug, origRaw)
+		if report != nil {
+			report.RawLogPath = teePath
+			return
+		}
 		if teePath == "" || w == nil {
 			return
 		}
@@ -855,9 +892,19 @@ func RunCLI(
 					fmt.Fprintf(stderr, data.Tr("[ctx] TIMEOUT nach %ds (CTX_FILTER_CMD_TIMEOUT_S) — Prozessgruppe %d beendet.\n", "[ctx] TIMEOUT after %ds (CTX_FILTER_CMD_TIMEOUT_S) — process group %d terminated.\n"), timeoutS, pid)
 				}
 				tailBytes := outBuf.Bytes()
-				tailLines := splitLinesLikePython(DecodeUTF8Replace(tailBytes))
+				tailLines := splitLinesLikePython(safeText(tailBytes))
 				if len(tailLines) > 80 {
+					if report != nil {
+						report.Truncated = true
+					}
 					tailLines = tailLines[len(tailLines)-80:]
+				}
+				if report != nil {
+					if !outBuf.IsBinary() {
+						report.capture(tailBytes)
+						writeTeeHint(stderr, BuildTeeSlug(rest), tailBytes, false, nil)
+					}
+					return report.write(stdout, "timeout", strings.Join(tailLines, "\n"), 124)
 				}
 				if len(tailLines) > 0 && strings.TrimSpace(strings.Join(tailLines, "")) != "" {
 					fmt.Fprintln(stdout, strings.Join(tailLines, "\n"))
@@ -904,50 +951,15 @@ func RunCLI(
 				}
 				return exitCode
 			}
+			if report != nil {
+				fmt.Fprintln(stderr, data.Tr("[ctx] JSON-Berichte benötigen Text.", "[ctx] JSON reports require text input."))
+				return 1
+			}
 			_, _ = stdout.Write(outBuf.Bytes())
 			return exitCode
 		}
 		rawBytes = outBuf.Bytes()
-
-		if len(bytes.TrimSpace(rawBytes)) == 0 {
-			if len(rawBytes) > 0 {
-				_, _ = stdout.Write(rawBytes)
-			}
-			return exitCode
-		}
-		runSlug := BuildTeeSlug(rest)
-		runCmdSlug = runSlug
-		if FitsPassthrough(rawBytes) {
-			RecordLocalStatsWithSlug("run", len(rawBytes), len(rawBytes), time.Since(tRun).Seconds(), "pass-direct", inferredCWD, runSlug, stderr)
-			_, _ = stdout.Write(rawBytes)
-			return exitCode
-		}
-
-		origRawBytes := rawBytes
-		origLen := len(rawBytes)
-		rawBytes = PrestripBuildLog(rawBytes)
-		if origLen > len(rawBytes) {
-			prestripSavedTokens = (origLen - len(rawBytes)) / 4
-		}
-		if FitsPassthrough(rawBytes) {
-			tierName := "pass-direct"
-			inLen := len(rawBytes)
-			if prestripSavedTokens > 0 {
-				tierName = "pass-strip"
-				inLen = origLen
-			}
-			RecordLocalStatsWithSlug("run", inLen, len(rawBytes), time.Since(tRun).Seconds(), tierName, inferredCWD, runSlug, stderr)
-			_, _ = stdout.Write(rawBytes)
-			if exitCode != 0 || (tierName == "pass-strip" && origLen >= TeeMinArchiveBytes) {
-				writeTeeHint(stdout, runSlug, origRawBytes, true, rawBytes)
-			}
-			return exitCode
-		}
-		if exitCode != 0 || origLen >= TeeMinArchiveBytes {
-			teeRawBytes = origRawBytes
-			teeSlug = runSlug
-			teeEligible = true
-		}
+		runCmdSlug = BuildTeeSlug(rest)
 		if exitCode == 0 {
 			taskPrompt = data.Tr(
 				"Fasse das Build-/Test-Ergebnis und etwaige Warnungen kompakt zusammen.",
@@ -976,8 +988,11 @@ func RunCLI(
 		}
 		if passthroughOK {
 			RecordLocalStats("read", len(rawBytes), len(rawBytes), time.Since(tRead).Seconds(), "pass-direct", inferredCWD, stderr)
-			_, _ = stdout.Write(rawBytes)
+			io.WriteString(stdout, safeText(rawBytes))
 			return 0
+		}
+		if localOnly && hasReadQuery(rest) {
+			return modelRequired()
 		}
 
 	case "hygiene":
@@ -993,7 +1008,6 @@ func RunCLI(
 				"3) obvious bugs (buffer overflows, resource/FD leaks, uninitialized fields, null derefs). "+
 				"Report exact file:line per finding or 'CLEAN' if none.",
 		)
-		tHyg := time.Now()
 		if useGitDiff(rest, stdin, stdinIsTTY) {
 			rawBytes, err = runHygieneGitDiff(ctx, rest, stderr)
 			if err == nil && len(bytes.TrimSpace(rawBytes)) == 0 && len(rest) == 0 {
@@ -1008,6 +1022,9 @@ func RunCLI(
 		}
 		if len(bytes.TrimSpace(rawBytes)) == 0 {
 			fmt.Fprintln(stdout, data.Tr("Kein Diff für Hygiene-Prüfung gefunden.", "No diff found for hygiene check."))
+			if !useGitDiff(rest, stdin, stdinIsTTY) {
+				return 1
+			}
 			return 0
 		}
 		if !containsGitPatch(rawBytes) {
@@ -1018,8 +1035,8 @@ func RunCLI(
 			return 1
 		}
 		origLen := len(rawBytes)
-		var withheld, onlyGenerated bool
-		rawBytes, withheld, onlyGenerated = prestripDiff(rawBytes, true, false)
+		var withheld bool
+		rawBytes, withheld = PrestripDiff(rawBytes)
 		if withheld {
 			fmt.Fprintln(stderr, data.Tr(
 				"[ctx] Hygiene-Prüfung unvollständig: sensible oder nicht eindeutig zuordenbare Dateien im Diff. Bitte getrennt lokal prüfen.",
@@ -1029,17 +1046,6 @@ func RunCLI(
 		}
 		if origLen > len(rawBytes) {
 			prestripSavedTokens = (origLen - len(rawBytes)) / 4
-		}
-		if onlyGenerated {
-			msg := data.Tr(
-				"CLEAN (nur generierte/Lockfile-Dateien im Diff; lokal übersprungen)",
-				"CLEAN (generated/lockfile files only in diff; skipped locally)",
-			)
-			fmt.Fprintln(stdout, msg)
-			if prestripSavedTokens > 0 {
-				RecordLocalStats("hygiene", origLen, len(msg), time.Since(tHyg).Seconds(), "pass-strip", inferredCWD, stderr)
-			}
-			return 0
 		}
 		rawBytes = []byte(DecodeUTF8Replace(rawBytes))
 		if len(rawBytes) > MaxInputBytes {
@@ -1065,6 +1071,9 @@ func RunCLI(
 			inferredCWD = logCWD
 		}
 		if customQuery != "" {
+			if localOnly {
+				return modelRequired()
+			}
 			taskPrompt = customQuery
 		} else {
 			taskPrompt = data.Tr(
@@ -1072,47 +1081,8 @@ func RunCLI(
 				"Extract all compiler, test, or runtime errors with file:line, root cause, and relevant log excerpt.",
 			)
 		}
-		tLog := time.Now()
-		if len(bytes.TrimSpace(rawBytes)) == 0 {
-			fmt.Fprintln(stdout, data.Tr("Keine Log-Eingabe vorhanden.", "No log input provided."))
-			return 0
-		}
-		probeLen := minInt(4096, len(rawBytes))
-		if bytes.IndexByte(rawBytes[:probeLen], 0) >= 0 {
-			fmt.Fprintln(stderr, data.Tr("[ctx] Binärdaten im log-Modus nicht unterstützt.", "[ctx] Binary data not supported in log mode."))
-			return 1
-		}
-		if customQuery == "" && FitsPassthrough(rawBytes) {
-			RecordLocalStats("log", len(rawBytes), len(rawBytes), time.Since(tLog).Seconds(), "pass-direct", inferredCWD, stderr)
-			_, _ = stdout.Write(rawBytes)
-			return 0
-		}
-		origRawBytes := rawBytes
-		origLen := len(rawBytes)
-		logFromStdin := logCWD == ""
-		rawBytes = PrestripBuildLog(rawBytes)
-		if origLen > len(rawBytes) {
-			prestripSavedTokens = (origLen - len(rawBytes)) / 4
-		}
-		if customQuery == "" && FitsPassthrough(rawBytes) {
-			tierName := "pass-direct"
-			inLen := len(rawBytes)
-			if prestripSavedTokens > 0 {
-				tierName = "pass-strip"
-				inLen = origLen
-			}
-			RecordLocalStats("log", inLen, len(rawBytes), time.Since(tLog).Seconds(), tierName, inferredCWD, stderr)
-			_, _ = stdout.Write(rawBytes)
-			if tierName == "pass-strip" && logFromStdin && origLen >= TeeMinArchiveBytes {
-				writeTeeHint(stdout, "log_stdin", origRawBytes, true, rawBytes)
-			}
-			return 0
-		}
-		if logFromStdin && origLen >= TeeMinArchiveBytes {
-			teeRawBytes = origRawBytes
-			teeSlug = "log_stdin"
-			teeEligible = true
-		}
+		logFromStdin = logCWD == ""
+		explicitQuery = customQuery != ""
 
 	case "diff":
 		tDiff := time.Now()
@@ -1133,13 +1103,9 @@ func RunCLI(
 			fmt.Fprintln(stdout, data.Tr("Kein Diff vorhanden.", "No diff found."))
 			return 0
 		}
-		if FitsPassthrough(rawBytes) {
-			RecordLocalStats("diff", len(rawBytes), len(rawBytes), time.Since(tDiff).Seconds(), "pass-direct", inferredCWD, stderr)
-			_, _ = stdout.Write(rawBytes)
-			return 0
-		}
 		origLen := len(rawBytes)
-		rawBytes, _ = PrestripDiff(rawBytes, false)
+		rawBytes, _ = PrestripDiff(rawBytes)
+		rawBytes = []byte(safeText(rawBytes))
 		if origLen > len(rawBytes) {
 			prestripSavedTokens = (origLen - len(rawBytes)) / 4
 		}
@@ -1173,7 +1139,7 @@ func RunCLI(
 			return 0
 		}
 		origLen := len(rawBytes)
-		rawBytes, _ = PrestripDiff(rawBytes, false)
+		rawBytes, _ = PrestripDiff(rawBytes)
 		if origLen > len(rawBytes) {
 			prestripSavedTokens = (origLen - len(rawBytes)) / 4
 		}
@@ -1197,43 +1163,137 @@ func RunCLI(
 		}
 	}
 
+	if isLog {
+		if mode == "log" && bytes.IndexByte(rawBytes, 0) >= 0 {
+			fmt.Fprintln(stderr, data.Tr("[ctx] Binärdaten im log-Modus nicht unterstützt.", "[ctx] Binary data not supported in log mode."))
+			return 1
+		}
+		report.capture(rawBytes)
+		if report == nil && logCaptureTruncated(rawBytes) {
+			fmt.Fprintln(stderr, data.Tr("[ctx] Log-Erfassung unvollständig. Teile der Mitte fehlen.", "[ctx] Log capture truncated. Part of the middle is missing."))
+		}
+		if len(bytes.TrimSpace(rawBytes)) == 0 {
+			if mode == "log" && report == nil {
+				fmt.Fprintln(stdout, data.Tr("Keine Log-Eingabe vorhanden.", "No log input provided."))
+				return 0
+			}
+			return report.write(stdout, "pass-direct", string(rawBytes), exitCode)
+		}
+		orig := rawBytes
+		cleaned := safeText(orig)
+		if !explicitQuery && (FitsPassthrough(orig) || isJSONStream(orig)) {
+			RecordLocalStatsWithSlug(mode, len(orig), len(cleaned), time.Since(started).Seconds(), "pass-direct", inferredCWD, runCmdSlug, stderr)
+			return report.write(stdout, "pass-direct", cleaned, exitCode)
+		}
+		rawBytes = []byte(cleaned)
+		// A question may be about a line that generic prestrip would remove.
+		if !explicitQuery {
+			rawBytes = PrestripBuildLog(rawBytes)
+		}
+		prestripSavedTokens = max(0, len(orig)-len(rawBytes)) / 4
+		if mode == "run" || logFromStdin {
+			teeRawBytes, teeSlug = orig, runCmdSlug
+			if logFromStdin {
+				teeSlug = "log_stdin"
+			}
+			teeEligible = exitCode != 0 || len(orig) >= TeeMinArchiveBytes
+		}
+		if !explicitQuery && FitsPassthrough(rawBytes) {
+			RecordLocalStatsWithSlug(mode, len(orig), len(rawBytes), time.Since(started).Seconds(), "pass-strip", inferredCWD, runCmdSlug, stderr)
+			if report == nil {
+				_, _ = stdout.Write(rawBytes)
+			}
+			if teeEligible {
+				writeTeeHint(stdout, teeSlug, orig, true, rawBytes)
+			}
+			if report != nil {
+				return report.write(stdout, "pass-strip", string(rawBytes), exitCode)
+			}
+			return exitCode
+		}
+	}
+
 	sysPrompt := ActiveSystemPrompt()
-	var userContent, snippet, suffix string
+	var userContent, snippet string
 	var overhead int
 	if !hasRawInput {
-		userContent = taskPrompt
+		userContent = RedactSecrets(taskPrompt)
 		overhead = len(sysPrompt) / 4
 	} else {
 		// Mask complete credentials before a final size cut can split them.
-		sanitized := RedactSecrets(DecodeUTF8Replace(rawBytes))
-		if mode == "hygiene" && len(sanitized) > MaxInputBytes {
-			fmt.Fprintln(stderr, "[ctx] Redacted patch exceeds the review limit. Split it by file.")
+		sanitized := string(rawBytes)
+		if mode == "hygiene" {
+			// Compare credential masking alone. CRLF is valid patch content.
+			sanitized = RedactSecrets(sanitized)
+		} else if !isLog {
+			sanitized = safeText(rawBytes)
+		}
+		if mode == "hygiene" && sanitized != string(rawBytes) {
+			fmt.Fprintln(stderr, data.Tr("[ctx] Mögliche Zugangsdaten im Patch erkannt. Bitte lokal prüfen. Kein Upload.", "[ctx] Possible credentials detected in the patch. Review locally. No upload."))
+			return 3
+		}
+		if (mode == "hygiene" || mode == "diff" || mode == "commit") && len(sanitized) > MaxInputBytes {
+			fmt.Fprintln(stderr, data.Tr("[ctx] Patch überschreitet das Prüflimit. Bitte nach Dateien aufteilen.", "[ctx] Patch exceeds the review limit. Split it by file."))
 			return 1
 		}
-		snippet = TrimBytes([]byte(sanitized), MaxInputBytes, fromTail)
-		suffix = fmt.Sprintf(data.Tr("\n\n---\nAufgabe: %s\n", "\n\n---\nTask: %s\n"), RedactSecrets(taskPrompt))
-		userContent = snippet + suffix
-		overhead = (len(sysPrompt) + len(suffix)) / 4
+		snippet = TrimBytes([]byte(sanitized), MaxInputBytes, isLog)
+		if len(sanitized) > MaxInputBytes {
+			if report != nil {
+				report.Truncated = true
+			} else {
+				fmt.Fprintln(stderr, data.Tr("[ctx] Eingabe gekürzt. Die Ausgabe bezieht sich auf einen Ausschnitt.", "[ctx] Input truncated. The result covers a sample."))
+			}
+		}
+		if localOnly {
+			RecordLocalStatsWithSlug(mode, len(rawBytes)+4*prestripSavedTokens, len(snippet), time.Since(started).Seconds(), "pass-strip", inferredCWD, runCmdSlug, stderr)
+			if report == nil {
+				io.WriteString(stdout, snippet)
+			}
+			if teeEligible {
+				writeTeeHint(stdout, teeSlug, teeRawBytes, true, []byte(snippet))
+			}
+			if report != nil {
+				return report.write(stdout, "local", snippet, exitCode)
+			}
+			return exitCode
+		}
+		// A quoted source cannot terminate its own field or replace the task.
+		request, _ := json.Marshal(map[string]string{"source": snippet, "task": RedactSecrets(taskPrompt)})
+		userContent = string(request)
+		overhead = (len(sysPrompt) + len(userContent) - len(snippet)) / 4
 	}
 
+	emitAnswer := func(res CallResult) int {
+		if mode == "hygiene" && strings.TrimSpace(res.Content) != "CLEAN" {
+			exitCode = 3
+		}
+		if report != nil {
+			emitTeeHint()
+			return report.write(stdout, res.Tier, res.Content, exitCode)
+		}
+		fmt.Fprintln(stdout, res.Content)
+		fmt.Fprintln(stdout)
+		if mode == "run" {
+			fmt.Fprintf(stdout, data.Tr("[Exit-Code: %d]\n", "[Exit code: %d]\n"), exitCode)
+		}
+		emitTeeHint()
+		fmt.Fprintln(stdout, FormatFooter(res, prestripSavedTokens))
+		return exitCode
+	}
 	var cacheKey string
 	if ResolveCacheEnabled() && IsCacheableMode(mode) {
 		if cacheTTL := ResolveCacheTTL(); cacheTTL > 0 {
-			// Normalize volatile log data, never the user's question.
-			cacheInput := snippet
-			if mode == "run" || mode == "log" {
-				cacheInput = NormalizeCacheKeyVolatile(cacheInput, mode == "log" || exitCode == 0)
-			}
-			cacheKey = responseCacheKeyForRoute(mode, backend, allowFallback, cacheInput+suffix)
+			// Key the exact sanitized model input, including timing, paths and query.
+			cacheKey = responseCacheKeyForRoute(mode, backend, allowFallback, userContent)
 			tCache := time.Now()
 			if hit, ok := LookupResponseCache(cacheKey, cacheTTL); ok {
 				filtTok := hit.FilteredTokens
 				if filtTok <= 0 {
 					filtTok = maxInt(1, len(hit.Content)/4)
 				}
-				rawTok := maxInt(1, (len(sysPrompt)+len(userContent))/4-overhead)
-				if len(rawBytes) > 0 {
-					rawTok = maxInt(1, len(rawBytes)/4)
+				rawTok := hit.RawTokens
+				if rawTok <= 0 {
+					rawTok = maxInt(1, (len(sysPrompt)+len(userContent))/4-overhead)
 				}
 				cachedRes := CallResult{
 					Provider:       "local",
@@ -1243,49 +1303,40 @@ func RunCLI(
 					ElapsedS:       time.Since(tCache).Seconds(),
 					RawTokens:      rawTok,
 					FilteredTokens: filtTok,
-					PromptTokens:   rawTok + overhead,
-					CostUSD:        0.0,
-					Content:        hit.Content,
+
+					CostUSD: 0.0,
+					Content: hit.Content,
 				}
 				RecordStats(mode, cachedRes, prestripSavedTokens, inferredCWD, stderr)
-				fmt.Fprintln(stdout, cachedRes.Content)
-				fmt.Fprintln(stdout)
-				if mode == "run" {
-					fmt.Fprintf(stdout, data.Tr("[Exit-Code: %d]\n", "[Exit code: %d]\n"), exitCode)
-				}
-				emitTeeHint()
-				fmt.Fprintln(stdout, FormatFooter(cachedRes, prestripSavedTokens))
-				return exitCode
+				return emitAnswer(cachedRes)
 			}
 		}
 	}
 
+	invoked := time.Now()
 	result, failureReason := InvokeWithFallback(ctx, backend, allowFallback, userContent, overhead, mode, stderr)
 	if result == nil {
-		if mode == "run" {
-			lines := splitLinesLikePython(DecodeUTF8Replace(rawBytes))
-			if len(lines) > 80 {
-				lines = lines[len(lines)-80:]
+		if isLog && !explicitQuery {
+			if mode == "log" {
+				exitCode = 1
 			}
-			if len(lines) > 0 {
-				fmt.Fprintln(stdout, strings.Join(lines, "\n"))
+			// Keep the child status, explicitly distinguish the filter failure.
+			excerpt := TrimBytes([]byte(snippet), RunPassthroughMaxBytes, true)
+			RecordLocalStatsWithSlug(mode, len(rawBytes), len(excerpt), time.Since(invoked).Seconds(), "filter-failed", inferredCWD, runCmdSlug, stderr)
+			if report != nil {
+				report.Truncated = report.Truncated || len(snippet) > RunPassthroughMaxBytes
+				emitTeeHint()
+				return report.write(stdout, "FILTER_FAILED", excerpt, exitCode)
 			}
+			fmt.Fprintln(stdout, excerpt)
 			emitTeeHint()
-			fmt.Fprintf(
-				stdout,
-				data.Tr(
-					"\n[ctx: FILTER_FAILED — %s | "+
-						"Repair-Lock prüfen (ctx repair-lock), per Repair-Subagent untersuchen/beheben; "+
-						"falls nicht behebbar, Arbeit anhalten und Nutzer berichten.]\n",
-					"\n[ctx: FILTER_FAILED — %s | "+
-						"check repair-lock (ctx repair-lock) and investigate/fix via repair subagent; "+
-						"if unfixable, stop work and report to the user.]\n",
-				),
-				failureReason,
-			)
+			fmt.Fprintf(stdout, "\n[ctx: FILTER_FAILED — %s]\n", RedactSecrets(failureReason))
 			return exitCode
 		}
 		emitTeeHint()
+		if report != nil {
+			return report.write(stdout, "FILTER_FAILED", "", 1)
+		}
 		return 1
 	}
 
@@ -1296,18 +1347,13 @@ func RunCLI(
 			Provider:       result.Provider,
 			Backend:        result.Backend,
 			Content:        result.Content,
+			RawTokens:      result.RawTokens,
 			FilteredTokens: result.FilteredTokens,
 		})
 	}
 
+	result.ElapsedS = time.Since(invoked).Seconds()
 	result.CmdSlug = runCmdSlug
 	RecordStats(mode, *result, prestripSavedTokens, inferredCWD, stderr)
-	fmt.Fprintln(stdout, result.Content)
-	fmt.Fprintln(stdout)
-	if mode == "run" {
-		fmt.Fprintf(stdout, data.Tr("[Exit-Code: %d]\n", "[Exit code: %d]\n"), exitCode)
-	}
-	emitTeeHint()
-	fmt.Fprintln(stdout, FormatFooter(*result, prestripSavedTokens))
-	return exitCode
+	return emitAnswer(*result)
 }

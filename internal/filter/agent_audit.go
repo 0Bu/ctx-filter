@@ -31,13 +31,15 @@ var (
 	reNiceNumFlag     = regexp.MustCompile(`^-\d+$`)
 )
 
+type transcriptToolCall struct {
+	Name string         `json:"name"`
+	Args map[string]any `json:"args"`
+}
+
 type transcriptLine struct {
-	Type      string `json:"type"`
-	Content   string `json:"content"`
-	ToolCalls []struct {
-		Name string         `json:"name"`
-		Args map[string]any `json:"args"`
-	} `json:"tool_calls"`
+	Type      string               `json:"type"`
+	Content   string               `json:"content"`
+	ToolCalls []transcriptToolCall `json:"tool_calls"`
 }
 
 func unquoteTranscriptArg(args map[string]any, key string) string {
@@ -281,7 +283,7 @@ func detectFilterModeFromTokens(toks []string) (mode string, hasFlex bool, hasRe
 				hasRedundantOpenAI = true
 			}
 			i++
-		case tok == "--no-fallback" || tok == "--version" || tok == "-v":
+		case tok == "--local-only" || tok == "--no-fallback" || tok == "--version" || tok == "-v":
 			i++
 		case strings.ContainsAny(tok, "<>"):
 			i++
@@ -291,6 +293,13 @@ func detectFilterModeFromTokens(toks []string) (mode string, hasFlex bool, hasRe
 				wrappedRunArgs = toks[i+1:]
 			} else if mode == "tui" || mode == "watch" || strings.HasPrefix(mode, "-") {
 				mode = "tui"
+			}
+			// Audit reports contain category names only, never arbitrary argv.
+			switch mode {
+			case "run", "log", "read", "map", "diff", "hygiene", "commit", "ask", "tee",
+				"rewrite", "hook", "repair-lock", "stats", "tui", "version", "help":
+			default:
+				mode = "unknown"
 			}
 			return mode, hasFlex, hasRedundantOpenAI, wrappedRunArgs
 		}
@@ -470,6 +479,23 @@ func matchHeavyTokens(toks []string) string {
 		return ""
 	}
 	base := filepath.Base(cmdTok)
+	// Keep machine-readable streams out of automatic wrapping and usage warnings.
+	for i, arg := range rem[1:] {
+		flag, value, _ := strings.Cut(arg, "=")
+		switch flag {
+		case "-json", "--json", "--jsonl", "--ndjson":
+			if value != "false" {
+				return ""
+			}
+		case "--message-format", "--format", "-f", "--output", "-o", "--reporter":
+			if value == "" && i+2 < len(rem) {
+				value = rem[i+2]
+			}
+			if strings.HasPrefix(value, "json") || value == "ndjson" {
+				return ""
+			}
+		}
+	}
 	if s := matchHeavyScriptBase(base); s != "" {
 		return s
 	}
@@ -917,7 +943,8 @@ func respHasCtxExecutionMarker(content string) bool {
 	return false
 }
 
-// BuildAgentUsageAudit scans Antigravity transcripts from the last N hours for filter usage & AGENTS.md compliance.
+// BuildAgentUsageAudit scans recent Antigravity transcripts. An explicit
+// transcript directory also enables Codex and Claude Code shell events.
 func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 	if windowHours <= 0 {
 		windowHours = 24
@@ -948,6 +975,7 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 	heavyCounts := make(map[string]int)
 	largeReadCounts := make(map[string]int)
 
+	var sources []auditTranscript
 	for _, ent := range dirEntries {
 		if !ent.IsDir() {
 			continue
@@ -956,7 +984,13 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 		if selfConvID != "" && convID == selfConvID {
 			continue
 		}
-		tPath := filepath.Join(rootDir, convID, ".system_generated", "logs", "transcript.jsonl")
+		sources = append(sources, auditTranscript{path: filepath.Join(rootDir, convID, ".system_generated", "logs", "transcript.jsonl")})
+	}
+	if getEnvTrim("CTX_FILTER_TRANSCRIPTS_DIR") != "" {
+		sources = append(sources, shellTranscripts(rootDir, &out)...)
+	}
+	for _, source := range sources {
+		tPath := source.path
 		info, statErr := os.Stat(tPath)
 		if statErr != nil {
 			if isPermissionError(statErr) && out.Readable {
@@ -978,7 +1012,6 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 			continue
 		}
 
-		out.SessionsScanned++
 		sessionUsedFilter := false
 		var recs []transcriptLine
 		selfFilePaths := 0
@@ -987,12 +1020,13 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 		scanner := bufio.NewScanner(f)
 		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
 		for scanner.Scan() {
-			rawLine := strings.TrimSpace(scanner.Text())
-			if rawLine == "" {
-				continue
-			}
 			var rec transcriptLine
-			if json.Unmarshal([]byte(rawLine), &rec) != nil {
+			if source.shellOnly {
+				rec = decodeShellEvent(scanner.Bytes(), cutoff)
+				if len(rec.ToolCalls) == 0 {
+					continue
+				}
+			} else if json.Unmarshal(scanner.Bytes(), &rec) != nil {
 				continue
 			}
 			recs = append(recs, rec)
@@ -1019,6 +1053,10 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 			out.UnreadablePath = tPath
 		}
 		_ = f.Close()
+		if source.shellOnly && len(recs) == 0 {
+			continue
+		}
+		out.SessionsScanned++
 		sessionInSelfRepo := selfFilePaths > 0 && otherFilePaths == 0
 
 		var pendingReads []string

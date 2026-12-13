@@ -1,6 +1,7 @@
 package filter
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -19,8 +20,9 @@ import (
 
 var teeSeq atomic.Uint64
 
-// TrimBytes may prepend a byte-count banner outside the retained payload.
-const maxTeeArchiveBytes = DefaultTeeMaxFileBytes + 128
+// Include space for the capture gap notice. Reading never depends on the
+// current capture setting, so a larger archive remains searchable later.
+const maxTeeArchiveBytes = maxLogCaptureBytes + 128
 
 // BuildTeeSlug builds a short, filesystem-safe slug from command arguments (up to first 2 tokens).
 func BuildTeeSlug(cmdArgs []string) string {
@@ -80,18 +82,17 @@ func ExtractTeeSignalAnchors(cleaned string, maxAnchors int) []string {
 	if maxAnchors <= 0 {
 		maxAnchors = 5
 	}
-	lines := splitLinesLikePython(cleaned)
 	type span struct {
 		start int
 		end   int
 	}
 	var spans []span
-	for idx, ln := range lines {
-		trimmed := strings.TrimSpace(ln)
-		if !isRealLogSignal(trimmed) {
+	lineNo := 0
+	for ln := range strings.Lines(cleaned) {
+		lineNo++
+		if !isRealLogSignal(strings.TrimSpace(ln)) {
 			continue
 		}
-		lineNo := idx + 1
 		if len(spans) > 0 && lineNo-spans[len(spans)-1].end <= 15 {
 			spans[len(spans)-1].end = lineNo
 		} else {
@@ -124,7 +125,7 @@ func ExtractTeeSignalAnchors(cleaned string, maxAnchors int) []string {
 	return out
 }
 
-// SaveTeeRawLogWithAnchors archives a tail-trimmed, ANSI-stripped, secret-redacted copy of origRawBytes
+// SaveTeeRawLogWithAnchors archives a bounded, ANSI-stripped, secret-redacted copy of origRawBytes
 // into the bounded tee ringbuffer directory and returns (path, signalAnchors).
 func SaveTeeRawLogWithAnchors(slug string, origRawBytes []byte) (string, []string) {
 	if !ResolveTeeEnabled() || len(origRawBytes) == 0 {
@@ -138,8 +139,10 @@ func SaveTeeRawLogWithAnchors(slug string, origRawBytes []byte) (string, []strin
 		slug = "run"
 	}
 
-	cleaned := RedactSecrets(StripANSI(DecodeUTF8Replace(origRawBytes)))
-	cleaned = TrimBytes([]byte(cleaned), DefaultTeeMaxFileBytes, true)
+	cleaned := safeText(origRawBytes)
+	if limit := ResolveCaptureBytes(); len(cleaned) > limit && (len(cleaned) > limit+128 || !captureGap.MatchString(cleaned)) {
+		cleaned = TrimBytes([]byte(cleaned), limit, true)
+	}
 	if strings.TrimSpace(cleaned) == "" {
 		return "", nil
 	}
@@ -165,7 +168,7 @@ func SaveTeeRawLogWithAnchors(slug string, origRawBytes []byte) (string, []strin
 	return "", nil
 }
 
-// SaveTeeRawLog archives a tail-trimmed, ANSI-stripped, secret-redacted copy of origRawBytes
+// SaveTeeRawLog archives a bounded, ANSI-stripped, secret-redacted copy of origRawBytes
 // into the bounded tee ringbuffer directory and returns its path (or "" if disabled/unwritable).
 func SaveTeeRawLog(slug string, origRawBytes []byte) string {
 	path, _ := SaveTeeRawLogWithAnchors(slug, origRawBytes)
@@ -187,7 +190,10 @@ func ListTeeFiles(limit int) []TeeFileInfo {
 	for i, file := range files {
 		// Older archives can include the trim banner in addition to the payload.
 		if raw, err := readRegularFile(file.Path, maxTeeArchiveBytes); err == nil {
-			files[i].Lines = len(splitLinesLikePython(DecodeUTF8Replace(raw)))
+			files[i].Lines = bytes.Count(raw, []byte{'\n'})
+			if len(raw) > 0 && raw[len(raw)-1] != '\n' {
+				files[i].Lines++
+			}
 		}
 	}
 	return files
@@ -216,15 +222,6 @@ func teeFileMetadata(limit int) []TeeFileInfo {
 			info, err := ent.Info()
 			if err != nil || !info.Mode().IsRegular() || IsSensitivePath(p) || info.Size() > maxTeeArchiveBytes {
 				continue
-			}
-			if info.Size() > DefaultTeeMaxFileBytes {
-				raw, err := readRegularFile(p, maxTeeArchiveBytes)
-				if err != nil {
-					continue
-				}
-				if _, body, _ := parseLeadingTrimBanner(raw); len(body) > DefaultTeeMaxFileBytes {
-					continue
-				}
 			}
 			files = append(files, TeeFileInfo{
 				Path:    p,
@@ -423,7 +420,7 @@ func RunTeeCLI(rest []string, stdout, stderr io.Writer) int {
 			re = regexp.MustCompile(lit)
 		}
 
-		lines := splitLinesLikePython(RedactSecrets(StripANSI(DecodeUTF8Replace(raw))))
+		lines := splitLinesLikePython(safeText(raw))
 		var matched []int
 		for idx, ln := range lines {
 			if re.MatchString(ln) {

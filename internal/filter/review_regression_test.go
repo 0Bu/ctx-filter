@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"fmt"
 	"net/http"
 	"os"
 	"os/exec"
@@ -36,7 +35,7 @@ func TestDiffInputErrorsAndMetadata(t *testing.T) {
 	rename := "diff --git a/old.go b/new.go\nsimilarity index 100%\nrename from old.go\nrename to new.go\n"
 	var out, stderr bytes.Buffer
 	code := RunCLI([]string{"ctx", "hygiene"}, strings.NewReader(rename), false, &out, false, &stderr, nil)
-	if code != 0 || !uploaded || !strings.Contains(out.String(), "Reviewed rename") {
+	if code != 3 || !uploaded || !strings.Contains(out.String(), "Reviewed rename") {
 		t.Fatalf("metadata diff: code=%d uploaded=%v stdout=%q stderr=%q", code, uploaded, &out, &stderr)
 	}
 
@@ -44,7 +43,7 @@ func TestDiffInputErrorsAndMetadata(t *testing.T) {
 	out.Reset()
 	uploaded = false
 	code = RunCLI([]string{"ctx", "hygiene"}, strings.NewReader(generated), false, &out, false, &stderr, nil)
-	if code != 0 || uploaded || !strings.Contains(out.String(), "CLEAN") {
+	if code != 3 || !uploaded || strings.Contains(out.String(), "CLEAN") {
 		t.Fatalf("generated-only diff: code=%d uploaded=%v stdout=%q stderr=%q", code, uploaded, &out, &stderr)
 	}
 }
@@ -63,9 +62,11 @@ func TestRunForwardsStdinAndReportsChildSignal(t *testing.T) {
 	}
 }
 
-func TestBoundedCaptureRetainsTailAcrossWrites(t *testing.T) {
-	var buffer lockedCountBuffer
-	first := bytes.Repeat([]byte("abcd\n"), MaxCaptureBytes/5+20)
+func TestBoundedCaptureRetainsHeadAndTailAcrossWrites(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	const limit = 4096
+	buffer := lockedCountBuffer{limit: limit}
+	first := append([]byte("first error\n"), bytes.Repeat([]byte("abcd\n"), limit/5+20)...)
 	second := []byte("last line\n")
 	for _, part := range [][]byte{first[:128], first[128:], second} {
 		if n, err := buffer.Write(part); n != len(part) || err != nil {
@@ -74,9 +75,9 @@ func TestBoundedCaptureRetainsTailAcrossWrites(t *testing.T) {
 	}
 	total := append(first, second...)
 	sample := buffer.Bytes()
-	_, tail, ok := bytes.Cut(sample, []byte("\n"))
-	if !ok || !bytes.Equal(tail, total[len(total)-MaxCaptureBytes:]) {
-		t.Fatalf("incorrect wraparound tail: sample %d bytes, tail %d bytes", len(sample), len(tail))
+	if len(sample) > limit+128 || !logCaptureTruncated(sample) ||
+		!bytes.HasPrefix(sample, total[:limit/4-5]) || !bytes.HasSuffix(sample, total[len(total)-3*limit/4+5:]) {
+		t.Fatalf("incorrect wraparound capture: %d bytes", len(sample))
 	}
 	n, lines := buffer.Stats()
 	if n != int64(len(total)) || lines != int64(bytes.Count(total, []byte("\n"))) {
@@ -222,59 +223,27 @@ func TestReadFilterFileReturnsBoundedSample(t *testing.T) {
 	}
 }
 
-func TestTrimBytesFoldsPriorBannerForTeeAndLLM(t *testing.T) {
-	_, stateDir, _ := setupIsolatedFilterEnv(t)
-	var buffer lockedCountBuffer
-	extra := 50_000
-	total := make([]byte, MaxCaptureBytes+extra)
-	for i := range total {
-		total[i] = byte('a' + (i % 26))
-	}
-	if _, err := buffer.Write(total); err != nil {
+func TestCapturePreservesEarlyCauseForFilePipeAndTee(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	const first = "src/order.go:73:4: error: missing return\n"
+	const last = "make: *** [all] Error 2\n"
+	total := []byte(first + strings.Repeat("x", MaxCaptureBytes) + "\n" + last)
+	path := filepath.Join(t.TempDir(), "build.log")
+	if err := os.WriteFile(path, total, 0600); err != nil {
 		t.Fatal(err)
 	}
-	raw := buffer.Bytes()
-
-	teeTrimmed := TrimBytes(raw, DefaultTeeMaxFileBytes, true)
-	if !strings.HasPrefix(teeTrimmed, "[... 50,000 bytes trimmed from start ...]\n") {
-		t.Fatalf("expected folded 50,000 banner for tee, got prefix %q", teeTrimmed[:min(100, len(teeTrimmed))])
-	}
-	if !strings.HasSuffix(teeTrimmed, string(total[len(total)-128:])) {
-		t.Fatalf("expected tee tail preserved")
-	}
-
-	llmTrimmed := TrimBytes(raw, MaxInputBytes, true)
-	expectedLLMDropped := formatCommaInt64(int64(extra + MaxCaptureBytes - MaxInputBytes))
-	if !strings.HasPrefix(llmTrimmed, fmt.Sprintf("[... %s bytes trimmed from start ...]\n", expectedLLMDropped)) {
-		t.Fatalf("expected folded %s banner for LLM, got prefix %q", expectedLLMDropped, llmTrimmed[:min(100, len(llmTrimmed))])
-	}
-
-	teePath, _ := SaveTeeRawLogWithAnchors("overflow", raw)
-	if teePath == "" || !strings.HasPrefix(teePath, filepath.Join(stateDir, "tee")) {
-		t.Fatalf("expected tee file written, got %q", teePath)
-	}
-	teeContent, err := os.ReadFile(teePath)
+	file, _, _, _, err := BuildLogPayload([]string{path}, true, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.HasPrefix(teeContent, []byte("[... 50,000 bytes trimmed from start ...]\n")) {
-		t.Fatalf("expected saved tee file to keep 50,000 banner, got %q", teeContent[:min(100, len(teeContent))])
+	raw, err := readLogStream(bytes.NewReader(total))
+	if err != nil || !bytes.Equal(file, raw) || !bytes.HasPrefix(raw, []byte(first)) ||
+		!bytes.HasSuffix(raw, []byte(last)) || !logCaptureTruncated(raw) {
+		t.Fatalf("inconsistent sample: file=%d pipe=%d err=%v", len(file), len(raw), err)
 	}
-
-	logPath := filepath.Join(t.TempDir(), "tail.log")
-	if err := os.WriteFile(logPath, bytes.Repeat([]byte("line\n"), 410), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	sample, size, err := readFilterFile(logPath, 256, true)
-	if err != nil || size != 2050 {
-		t.Fatalf("readFilterFile tailOnly: size=%d err=%v", size, err)
-	}
-	if !bytes.HasPrefix(sample, []byte("[... 1,794 bytes trimmed from start ...]\n")) {
-		t.Fatalf("expected clean tail-only banner without leading newline, got %q", sample[:min(80, len(sample))])
-	}
-	folded := TrimBytes(sample, 128, true)
-	if !strings.HasPrefix(folded, "[... 1,922 bytes trimmed from start ...]\n") {
-		t.Fatalf("expected folded tail-only sample banner 1,922, got %q", folded[:min(80, len(folded))])
+	archive, err := os.ReadFile(SaveTeeRawLog("overflow", raw))
+	if err != nil || !bytes.Equal(archive, raw) {
+		t.Fatalf("tee changed the sample: %d bytes, err=%v", len(archive), err)
 	}
 }
 

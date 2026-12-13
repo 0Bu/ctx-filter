@@ -85,7 +85,7 @@ func (m Model) renderWorkspacePanel(
 	if cols.showCost {
 		hdrParts = append(hdrParts, colHdr(data.Tr("KOSTEN", "COST"), WsSortCost, cols.costW, true))
 	}
-	hdrParts = append(hdrParts, colHdr(data.Tr("NETTO ×5", "NET ×5"), WsSortNet5x, cols.netW, true))
+	hdrParts = append(hdrParts, colHdr(data.Tr("≈ NETTO", "≈ NET"), WsSortNetDirect, cols.netW, true))
 
 	hdrLine := m.styles.TableHeaderRow.Render(PadOrTruncateANSI("  "+strings.Join(hdrParts, " "), cols.contentMax)) + " "
 
@@ -137,8 +137,8 @@ func (m Model) renderWorkspaceRow(w data.WorkspaceStat, cols wsTableCols, select
 			leftCells = append(leftCells, styledCell{text: FormatUSDAdaptive(w.CostSum), align: 1, w: cols.costW})
 		}
 		leftCells = append(leftCells, styledCell{
-			text: FormatSignedUSDAdaptive(w.Net5x),
-			fg:   m.signedColor(w.Net5x), bold: true, align: 1, w: cols.netW,
+			text: FormatSignedUSDAdaptive(w.NetDirect),
+			fg:   m.signedColor(w.NetDirect), bold: true, align: 1, w: cols.netW,
 		})
 		return m.renderStyledRow(leftCells, cols.contentMax, selected)
 	}
@@ -161,8 +161,8 @@ func (m Model) renderWorkspaceRow(w data.WorkspaceStat, cols wsTableCols, select
 		rightCells = append(rightCells, styledCell{text: FormatUSDAdaptive(w.CostSum), align: 1, w: cols.costW})
 	}
 	rightCells = append(rightCells, styledCell{
-		text: FormatSignedUSDAdaptive(w.Net5x),
-		fg:   m.signedColor(w.Net5x), bold: true, align: 1, w: cols.netW,
+		text: FormatSignedUSDAdaptive(w.NetDirect),
+		fg:   m.signedColor(w.NetDirect), bold: true, align: 1, w: cols.netW,
 	})
 	rightW := 2 + cols.pctW + 1 + cols.netW
 	if cols.showCost {
@@ -204,7 +204,9 @@ func (m Model) buildHealthLines(avail int) []string {
 	}
 	appendWrap(fmt.Sprintf("API-Keys     OpenAI %s", oaKey), fmt.Sprintf("· OpenRouter %s", orKey))
 
-	if m.balance != nil {
+	if m.cfg.NoBalance {
+		lines = append(lines, m.styles.Muted.Render(data.Tr("OR-Balance   deaktiviert", "OR-Balance   disabled")))
+	} else if m.balance != nil {
 		if m.balance.OK {
 			switch m.balance.Mode {
 			case "credits":

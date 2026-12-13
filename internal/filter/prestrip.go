@@ -13,15 +13,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
-	"unicode/utf8"
 
 	"github.com/0Bu/ctx-filter/v3/internal/data"
-)
-
-const (
-	DiffSingleFileCapLines  = 350
-	DiffSingleFileHeadLines = 80
-	DiffSingleFileTailLines = 40
 )
 
 var (
@@ -44,16 +37,8 @@ var (
 			`|(?i:Successfully created esp32\S* image\.)` +
 			`|--\s+(?:Installing|Up-to-date|Set non-toolchain|Subproject|Project|Building ESP-IDF|Target|Git revision|Configuring done|Generating done)\b` +
 			`|--\s+->\s+Preprocessing \.in script:\s+` +
-			`|NOTE:\s+\S*Kconfig\S*:\d+:\s+(?:Deprecation notice:|Choice symbol\s+\S+.*is defined with a warning, which has no effect\b)` +
-			`|warning:\s+(?:default on the choice symbol|the choice symbol)\s+\S+.*(?:will have no effect|is defined with a prompt outside the choice)` +
 			`|info:\s+INFO:\s+Symbol\s+\S+\s+defined in multiple locations\b` +
 			`|--\s+Component directory\s+\S+\s+does not contain a CMakeLists\.txt file\.` +
-			`|--\s+git rev-parse returned 'fatal: detected dubious ownership in repository at '/opt/` +
-			`|fatal: detected dubious ownership in repository at '/opt/` +
-			`|To add an exception for this directory, call:$` +
-			`|git config --global --add safe\.directory\s+/opt/` +
-			`|--\s+git rev-parse returned 'fatal: not a git repository\b` +
-			`|Stopping at filesystem boundary \(GIT_DISCOVERY_ACROSS_FILESYSTEM not set\)\.$` +
 			`|\*\s+\[new tag\]\s+)` +
 			`|^Start\s+\d+:\s+\S+$` +
 			`|^\d+/\d+\s+Test\s+#\d+:.*\s+Passed\s+\d+(?:\.\d+)?\s+sec$` +
@@ -101,20 +86,17 @@ var (
 			`Syncing repository|Setting up Git)\b`,
 	)
 	reGHBoilerplateStep = regexp.MustCompile(`^(?:Set up job|Complete job|Post Run actions/checkout)\b`)
-	reLogSignal         = regexp.MustCompile(
+	// Explicit diagnostics take priority even when a line starts with a
+	// progress prefix. A source file named error.c is not itself a diagnostic.
+	reDiagnostic = regexp.MustCompile(`(?i)##\[(?:error|warning)\]|\b(?:fatal|error|warning|failed|panic|exception)(?:\s+\w+\d+)?:|:\d+:\d+:\s|:\d+:\s*(?:note|remark):`)
+	reLogSignal  = regexp.MustCompile(
 		`(?i)(?::\d+:\d*:\s*(?:error|warning|note):|\b(?:error|warning|failed|failure|fatal|panic|` +
 			`assert(?:ion)?|exception|traceback|undefined reference|multiple definition|` +
-			`cannot find|no such file|segmentation fault|coredump|ninja: build stopped|fail)\b` +
+			`cannot find|no such file|segmentation fault|coredump|ninja: build stopped|fail)(?:$|[^\w./]|\.(?:\s|$))` +
 			`|---\s+FAIL:|\bErrors?:\s*[1-9]|\bWarnings?:\s*[1-9]|EXIT[ _-]?CODE\s*[:=]\s*[1-9])`,
 	)
 	reBenignZeroSignalKV = regexp.MustCompile(`(?i)\b(?:errors?|warnings?|fails?|failed|failures?|fatals?|panics?|exceptions?)\s*[:=]\s*(?:0x0+|0|none|false|ok|null|nil|clean|n/a)(?:$|[\s,;)\]}])`)
 	reCompilerCmd        = regexp.MustCompile(`^(?:ccache\s+|(?:\S*/)?(?:xtensa-\S+|riscv32-\S+|arm-none-eabi-\S+|gcc|g\+\+|clang(?:\+\+)?)(?:\s|$))`)
-	reNormISO            = regexp.MustCompile(`\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}:?\d{2})?`)
-	reNormTime           = regexp.MustCompile(`\b\d{2}:\d{2}:\d{2}(?:[.,]\d+)?\b`)
-	reNormHex0x          = regexp.MustCompile(`0x[0-9a-fA-F]+`)
-	reNormHexLong        = regexp.MustCompile(`\b[0-9a-fA-F]{8,}\b`)
-	reNormKV             = regexp.MustCompile(`\b([A-Za-z_][A-Za-z0-9_]*)=[^\s,;)\]]+`)
-	reNormNum            = regexp.MustCompile(`\b\d+(?:\.\d+)?(?:ms|s|us|ns|KB|MB|GB|B|%)?\b`)
 	reDiffHeader         = regexp.MustCompile(`^diff --git "?a/(.+?)"? "?b/(.+?)"?$`)
 	reDiffHunk           = regexp.MustCompile(`(?m)^@@\s`)
 	rePySym              = regexp.MustCompile(`^(?:\s{0,4})(?:async\s+)?(?:def|class)\s+[A-Za-z_]\w*[^\n:]*:`)
@@ -123,32 +105,9 @@ var (
 	reJSSym              = regexp.MustCompile(`^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:(?:function|class|interface|type|enum)\s+[A-Za-z_]\w*|const\s+[A-Za-z_]\w*\s*=\s*(?:async\s*)?\()`)
 	reRustSym            = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl|mod)\s+`)
 	reGoSym              = regexp.MustCompile(`^(?:func\s+|type\s+[A-Za-z_]\w*\s+(?:struct|interface)\b)`)
-	reLeadingTrimBanner  = regexp.MustCompile(`(?s)^\[\.\.\. ([0-9,]+) (?:Bytes am Anfang gekürzt|bytes trimmed from start) \.\.\.\]\n`)
 	reKconfigInfoHeader  = regexp.MustCompile(`^info:\s+INFO:\s+Symbol\s+\S+\s+defined in multiple locations\b`)
+	reKconfigNotice      = regexp.MustCompile(`^NOTE:\s+\S*Kconfig\S*:\d+:\s+(?:Deprecation notice:|Choice symbol\s+\S+.*is defined with a warning, which has no effect\b)`)
 	reKconfigPathLine    = regexp.MustCompile(`^\s+\S*Kconfig\S*:\d+\b`)
-
-	generatedDiffNames = map[string]bool{
-		"sdkconfig":         true,
-		"sdkconfig.old":     true,
-		"dependencies.lock": true,
-		"package-lock.json": true,
-		"yarn.lock":         true,
-		"pnpm-lock.yaml":    true,
-		"cargo.lock":        true,
-		"poetry.lock":       true,
-		"composer.lock":     true,
-		"go.sum":            true,
-		"uv.lock":           true,
-		"bun.lock":          true,
-		"bun.lockb":         true,
-		"flake.lock":        true,
-		"podfile.lock":      true,
-		"gemfile.lock":      true,
-		"pubspec.lock":      true,
-		"gradle.lockfile":   true,
-		"mix.lock":          true,
-		"paket.lock":        true,
-	}
 
 	mapIgnoreDirs = map[string]bool{
 		".git":               true,
@@ -198,7 +157,8 @@ func DecodeUTF8Replace(raw []byte) string {
 	return strings.ToValidUTF8(string(raw), "\uFFFD")
 }
 
-// StripANSI removes ANSI CSI/OSC sequences and applies carriage-return line overwrites.
+// StripANSI removes ANSI CSI/OSC sequences and applies carriage-return
+// progress updates without erasing a diagnostic printed on the same line.
 func StripANSI(text string) string {
 	text = reANSICSI.ReplaceAllString(text, "")
 	text = strings.ReplaceAll(text, "\r\n", "\n")
@@ -206,8 +166,15 @@ func StripANSI(text string) string {
 		parts := strings.Split(text, "\n")
 		for i, ln := range parts {
 			ln = strings.TrimRight(ln, "\r")
-			if idx := strings.LastIndexByte(ln, '\r'); idx >= 0 {
-				ln = ln[idx+1:]
+			if strings.ContainsRune(ln, '\r') {
+				frames := strings.Split(ln, "\r")
+				kept := frames[:0]
+				for _, frame := range frames[:len(frames)-1] {
+					if isRealLogSignal(strings.TrimSpace(frame)) {
+						kept = append(kept, frame)
+					}
+				}
+				ln = strings.Join(append(kept, frames[len(frames)-1]), "\n")
 			}
 			parts[i] = ln
 		}
@@ -225,85 +192,32 @@ func FitsPassthrough(rawBytes []byte) bool {
 	return len(lines) <= RunPassthroughMaxLines
 }
 
-func parseLeadingTrimBanner(raw []byte) (int64, []byte, bool) {
-	m := reLeadingTrimBanner.FindSubmatchIndex(raw)
-	if len(m) != 4 {
-		return 0, raw, false
-	}
-	numStr := strings.ReplaceAll(string(raw[m[2]:m[3]]), ",", "")
-	n, err := strconv.ParseInt(numStr, 10, 64)
-	if err != nil || n <= 0 {
-		return 0, raw, false
-	}
-	return n, raw[m[1]:], true
-}
-
-// TrimBytes slices rawBytes cleanly on UTF-8 rune boundaries to at most maxBytes.
-func TrimBytes(rawBytes []byte, maxBytes int, fromTail bool) string {
-	if fromTail {
-		if priorDropped, body, ok := parseLeadingTrimBanner(rawBytes); ok {
-			if len(body) <= maxBytes {
-				return fmt.Sprintf(data.Tr("[... %s Bytes am Anfang gekürzt ...]\n%s", "[... %s bytes trimmed from start ...]\n%s"), formatCommaInt64(priorDropped), DecodeUTF8Replace(body))
-			}
-			dropped := priorDropped + int64(len(body)-maxBytes)
-			slice := body[len(body)-maxBytes:]
-			for len(slice) > 0 && !utf8.RuneStart(slice[0]) {
-				slice = slice[1:]
-			}
-			return fmt.Sprintf(data.Tr("[... %s Bytes am Anfang gekürzt ...]\n%s", "[... %s bytes trimmed from start ...]\n%s"), formatCommaInt64(dropped), strings.ToValidUTF8(string(slice), ""))
-		}
-	}
+// TrimBytes limits sanitized text, preserving both ends and middle diagnostics for logs.
+func TrimBytes(rawBytes []byte, maxBytes int, logMode bool) string {
 	if len(rawBytes) <= maxBytes {
 		return DecodeUTF8Replace(rawBytes)
 	}
-	dropped := len(rawBytes) - maxBytes
-	if fromTail {
-		slice := rawBytes[len(rawBytes)-maxBytes:]
-		for len(slice) > 0 && !utf8.RuneStart(slice[0]) {
-			slice = slice[1:]
-		}
-		body := strings.ToValidUTF8(string(slice), "")
-		return fmt.Sprintf(data.Tr("[... %s Bytes am Anfang gekürzt ...]\n%s", "[... %s bytes trimmed from start ...]\n%s"), formatCommaInt64(int64(dropped)), body)
+	if logMode {
+		return trimLogForModel(rawBytes, maxBytes)
 	}
+	dropped := len(rawBytes) - maxBytes
 	body := strings.ToValidUTF8(string(rawBytes[:maxBytes]), "")
 	return fmt.Sprintf(data.Tr("%s\n[... %s Bytes am Ende gekürzt ...]", "%s\n[... %s bytes trimmed from end ...]"), body, formatCommaInt64(int64(dropped)))
 }
 
 func isPassingTestLine(trimmed string) bool {
-	if trimmed == "" {
+	if trimmed == "" || !rePassingTest.MatchString(trimmed) {
 		return false
 	}
-	if rePassSummaryWithFail.MatchString(trimmed) || reNotPassingOk.MatchString(trimmed) {
-		return false
-	}
-	return rePassingTest.MatchString(trimmed)
+	return !rePassSummaryWithFail.MatchString(trimmed) && !reNotPassingOk.MatchString(trimmed) && !reDiagnostic.MatchString(trimmed)
 }
 
 func isRealLogSignal(trimmed string) bool {
 	if trimmed == "" || isPassingTestLine(trimmed) {
 		return false
 	}
-	if strings.Contains(trimmed, "##[error]") {
-		return true
-	}
-	if reLogNoise.MatchString(trimmed) {
-		return false
-	}
 	cleaned := reBenignZeroSignalKV.ReplaceAllString(trimmed, "")
-	return reLogSignal.MatchString(cleaned)
-}
-
-func isFoldableSignalLine(trimmed string) bool {
-	if !isRealLogSignal(trimmed) {
-		return false
-	}
-	if strings.Contains(trimmed, "##[error]") ||
-		strings.Contains(trimmed, "--- FAIL:") ||
-		strings.HasPrefix(trimmed, "FAIL:") ||
-		strings.HasPrefix(trimmed, "FAIL\t") {
-		return false
-	}
-	return true
+	return reLogSignal.MatchString(cleaned) || reDiagnostic.MatchString(cleaned)
 }
 
 func isLogSectionHeader(trimmed string) bool {
@@ -311,30 +225,13 @@ func isLogSectionHeader(trimmed string) bool {
 }
 
 func isVerboseCompilerCmd(trimmed string) bool {
-	if len(trimmed) <= 160 || isRealLogSignal(trimmed) {
+	if len(trimmed) <= 160 {
 		return false
 	}
 	if !reCompilerCmd.MatchString(trimmed) {
 		return false
 	}
 	return strings.Contains(trimmed, " -I") || strings.Contains(trimmed, " -D") || strings.Contains(trimmed, " -o ")
-}
-
-func isLogNoiseLine(trimmed string) bool {
-	if trimmed == "" {
-		return false
-	}
-	return isPassingTestLine(trimmed) || reLogNoise.MatchString(trimmed) || isVerboseCompilerCmd(trimmed)
-}
-
-func normalizeLogTemplate(line string) string {
-	s := reNormISO.ReplaceAllString(line, "<TS>")
-	s = reNormTime.ReplaceAllString(s, "<TS>")
-	s = reNormHex0x.ReplaceAllString(s, "<HEX>")
-	s = reNormHexLong.ReplaceAllString(s, "<HEX>")
-	s = reNormKV.ReplaceAllString(s, "$1=<V>")
-	s = reNormNum.ReplaceAllString(s, "<N>")
-	return strings.TrimSpace(s)
 }
 
 // PrestripGHRunLog strips GitHub Actions job/step/timestamp prefixes and drops boilerplate groups/runner noise
@@ -487,162 +384,101 @@ func PrestripGHRunLog(lines []string) ([]string, int) {
 	return out, dropped
 }
 
-func foldRepetitiveLogLines(lines []string) ([]string, int) {
+// Fold only byte-identical lines within a section. A varying number, path,
+// timestamp or key=value may be the only clue distinguishing two failures.
+// The final 20 lines, diagnostics and their context are never folded.
+func foldRepetitiveLogLines(lines []string, protected []bool) ([]string, int) {
 	n := len(lines)
 	if n <= 24 {
 		return lines, 0
 	}
-	tailKeepStart := maxInt(0, n-20)
-	isProtected := make([]bool, n)
-	isSignalRow := make([]bool, n)
-	templates := make([]string, n)
-	for i, ln := range lines {
-		if i >= tailKeepStart {
-			isProtected[i] = true
-			continue
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if i >= n-20 || trimmed == "" || isLogSectionHeader(trimmed) {
+			protected[i] = true
 		}
-		trimmed := strings.TrimSpace(ln)
-		if trimmed == "" || isLogSectionHeader(trimmed) {
-			isProtected[i] = true
-			continue
-		}
-		if isRealLogSignal(trimmed) {
-			isProtected[i] = true
-			if isFoldableSignalLine(trimmed) {
-				isSignalRow[i] = true
-				templates[i] = normalizeLogTemplate(trimmed)
-			}
-			continue
-		}
-		templates[i] = normalizeLogTemplate(trimmed)
 	}
 
-	// Pass 1: collapse consecutive identical-template runs of length >= 4 (non-signal lines only)
-	pass1 := make([]string, 0, n)
-	pass1FoldProtected := make([]bool, 0, n)
-	pass1IsSignal := make([]bool, 0, n)
-	pass1Templates := make([]string, 0, n)
-	pass1IsPlaceholder := make([]bool, 0, n)
+	// Collapse consecutive runs first, preserving both endpoints.
+	type row struct {
+		text        string
+		protected   bool
+		placeholder bool
+	}
+	rows := make([]row, 0, n)
 	folded := 0
 	for i := 0; i < n; {
-		if isProtected[i] || templates[i] == "" {
-			pass1 = append(pass1, lines[i])
-			if isSignalRow[i] && templates[i] != "" {
-				pass1FoldProtected = append(pass1FoldProtected, false)
-				pass1IsSignal = append(pass1IsSignal, true)
-				pass1Templates = append(pass1Templates, templates[i])
-			} else {
-				pass1FoldProtected = append(pass1FoldProtected, true)
-				pass1IsSignal = append(pass1IsSignal, false)
-				pass1Templates = append(pass1Templates, "")
-			}
-			pass1IsPlaceholder = append(pass1IsPlaceholder, false)
+		if protected[i] {
+			rows = append(rows, row{text: lines[i], protected: true})
 			i++
 			continue
 		}
-		j := i + 1
-		for j < n && !isProtected[j] && templates[j] == templates[i] {
-			j++
+		end := i + 1
+		for end < n && !protected[end] && lines[end] == lines[i] {
+			end++
 		}
-		runLen := j - i
-		if runLen >= 4 {
-			pass1 = append(pass1, lines[i])
-			pass1FoldProtected = append(pass1FoldProtected, false)
-			pass1IsSignal = append(pass1IsSignal, false)
-			pass1Templates = append(pass1Templates, templates[i])
-			pass1IsPlaceholder = append(pass1IsPlaceholder, false)
-
-			pass1 = append(pass1, data.Trf("[... %d ähnliche Zeilen ausgelassen ...]", "[... %d similar lines omitted ...]", runLen-2))
-			pass1FoldProtected = append(pass1FoldProtected, true)
-			pass1IsSignal = append(pass1IsSignal, false)
-			pass1Templates = append(pass1Templates, "")
-			pass1IsPlaceholder = append(pass1IsPlaceholder, true)
-
-			pass1 = append(pass1, lines[j-1])
-			pass1FoldProtected = append(pass1FoldProtected, false)
-			pass1IsSignal = append(pass1IsSignal, false)
-			pass1Templates = append(pass1Templates, templates[i])
-			pass1IsPlaceholder = append(pass1IsPlaceholder, false)
-			folded += runLen - 2
+		if count := end - i; count >= 4 {
+			rows = append(rows, row{text: lines[i]}, row{
+				text:      data.Trf("[... %d identische Zeilen ausgelassen ...]", "[... %d identical lines omitted ...]", count-2),
+				protected: true, placeholder: true,
+			}, row{text: lines[end-1]})
+			folded += count - 2
 		} else {
-			for k := i; k < j; k++ {
-				pass1 = append(pass1, lines[k])
-				pass1FoldProtected = append(pass1FoldProtected, false)
-				pass1IsSignal = append(pass1IsSignal, false)
-				pass1Templates = append(pass1Templates, templates[k])
-				pass1IsPlaceholder = append(pass1IsPlaceholder, false)
+			for _, line := range lines[i:end] {
+				rows = append(rows, row{text: line})
 			}
 		}
-		i = j
+		i = end
 	}
 
-	if len(pass1) <= RunPassthroughMaxLines {
-		return pass1, folded
-	}
-
-	// Pass 2: collapse non-consecutive templates (non-signal >= 6, foldable signal >= 10)
-	type foldKey struct {
-		isSignal bool
-		tpl      string
-	}
-	counts := make(map[foldKey]int)
-	positions := make(map[foldKey][]int)
-	for idx, tpl := range pass1Templates {
-		if pass1FoldProtected[idx] || tpl == "" {
-			continue
+	// If still long, keep the first two and last occurrences of frequent
+	// non-consecutive duplicates. Never deduplicate across jobs or steps.
+	drop := make([]bool, len(rows))
+	dropped, distinct := 0, 0
+	if len(rows) > RunPassthroughMaxLines {
+		type key struct {
+			section int
+			text    string
 		}
-		k := foldKey{isSignal: pass1IsSignal[idx], tpl: tpl}
-		counts[k]++
-		positions[k] = append(positions[k], idx)
-	}
-	drop := make([]bool, len(pass1))
-	droppedPass2 := 0
-	distinctTemplates := 0
-	for k, cnt := range counts {
-		minCount := 6
-		if k.isSignal {
-			minCount = 10
+		positions := make(map[key][]int)
+		section := 0
+		for i, r := range rows {
+			if r.protected {
+				if isLogSectionHeader(strings.TrimSpace(r.text)) {
+					section++
+				}
+				continue
+			}
+			k := key{section: section, text: r.text}
+			positions[k] = append(positions[k], i)
 		}
-		if cnt < minCount {
-			continue
-		}
-		distinctTemplates++
-		pos := positions[k]
-		// Keep first 2 and last 1 occurrence
-		for _, idx := range pos[2 : len(pos)-1] {
-			drop[idx] = true
-			droppedPass2++
-		}
-	}
-	if droppedPass2 == 0 {
-		return pass1, folded
-	}
-	for idx, isPH := range pass1IsPlaceholder {
-		if !isPH {
-			continue
-		}
-		if (idx > 0 && drop[idx-1]) || (idx+1 < len(pass1) && drop[idx+1]) {
-			drop[idx] = true
+		for _, pos := range positions {
+			if len(pos) < 6 {
+				continue
+			}
+			distinct++
+			for _, i := range pos[2 : len(pos)-1] {
+				drop[i] = true
+				dropped++
+			}
 		}
 	}
 
-	out := make([]string, 0, len(pass1)-droppedPass2+1)
-	insertedNote := false
-	insertAt := maxInt(0, len(pass1)-20)
-	for idx, ln := range pass1 {
-		if idx == insertAt && !insertedNote {
-			out = append(out, data.Trf("[... %d wiederkehrende Log-Zeilen (%d Muster) lokal dedupliziert ...]", "[... %d recurring log lines (%d patterns) deduplicated locally ...]", droppedPass2, distinctTemplates))
-			insertedNote = true
+	if folded+dropped == 0 {
+		return lines, 0
+	}
+	out := make([]string, 0, len(rows)-dropped+1)
+	for i, r := range rows {
+		if dropped > 0 && i == len(rows)-20 {
+			out = append(out, data.Trf("[... %d wiederkehrende Log-Zeilen (%d Muster) lokal dedupliziert ...]", "[... %d recurring log lines (%d patterns) deduplicated locally ...]", dropped, distinct))
 		}
-		if drop[idx] {
+		// A count must never be shown without its two matching endpoints.
+		if drop[i] || (r.placeholder && (drop[i-1] || drop[i+1])) {
 			continue
 		}
-		out = append(out, ln)
+		out = append(out, r.text)
 	}
-	if !insertedNote {
-		out = append(out, data.Trf("[... %d wiederkehrende Log-Zeilen (%d Muster) lokal dedupliziert ...]", "[... %d recurring log lines (%d patterns) deduplicated locally ...]", droppedPass2, distinctTemplates))
-	}
-	return out, folded + droppedPass2
+	return out, folded + dropped
 }
 
 func leadingSpaces(s string) int {
@@ -780,47 +616,33 @@ func PrestripBuildLog(rawBytes []byte) []byte {
 		}
 	}
 	keep := make([]bool, n)
-	tailStart := maxInt(0, n-20)
-	for idx := tailStart; idx < n; idx++ {
-		if skipBlock[idx] {
-			continue
-		}
-		trimmed := strings.TrimSpace(lines[idx])
-		if trimmed != "" && (isLogSectionHeader(trimmed) || !isLogNoiseLine(trimmed)) {
-			keep[idx] = true
-		}
-	}
-
+	protected := make([]bool, n)
 	for idx := 0; idx < n; idx++ {
-		if skipBlock[idx] {
+		trimmed := strings.TrimSpace(lines[idx])
+		if (skipBlock[idx] || reKconfigNotice.MatchString(trimmed)) && !reDiagnostic.MatchString(trimmed) {
 			continue
 		}
-		trimmed := strings.TrimSpace(lines[idx])
-		if trimmed == "" {
+		if isRealLogSignal(trimmed) {
+			// A diagnostic takes priority over test and progress heuristics.
+			for k := max(0, idx-2); k < min(n, idx+3); k++ {
+				if k == idx || !skipBlock[k] {
+					keep[k], protected[k] = true, true
+				}
+			}
+			continue
+		}
+		if trimmed == "" || isPassingTestLine(trimmed) {
 			continue
 		}
 		// 2-line Python unittest passing entry: test_foo (...)\nok
 		if strings.HasPrefix(trimmed, "test_") && idx+1 < n {
 			nextTrimmed := strings.TrimSpace(lines[idx+1])
 			if nextTrimmed == "ok" || nextTrimmed == "... ok" {
-				keep[idx] = false
-				keep[idx+1] = false
 				idx++
 				continue
 			}
 		}
-		if isPassingTestLine(trimmed) {
-			continue
-		}
-		if isRealLogSignal(trimmed) {
-			start := maxInt(0, idx-2)
-			end := minInt(n, idx+3)
-			for k := start; k < end; k++ {
-				if !skipBlock[k] {
-					keep[k] = true
-				}
-			}
-		} else if isLogSectionHeader(trimmed) || !isLogNoiseLine(trimmed) {
+		if isLogSectionHeader(trimmed) || (!reLogNoise.MatchString(trimmed) && !isVerboseCompilerCmd(trimmed)) {
 			keep[idx] = true
 		}
 	}
@@ -828,11 +650,12 @@ func PrestripBuildLog(rawBytes []byte) []byte {
 	kept := make([]string, 0, n)
 	for i := 0; i < n; i++ {
 		if keep[i] {
+			protected[len(kept)] = protected[i]
 			kept = append(kept, lines[i])
 		}
 	}
 	removed := ghDropped + (n - len(kept))
-	folded, foldedCount := foldRepetitiveLogLines(kept)
+	folded, foldedCount := foldRepetitiveLogLines(kept, protected[:len(kept)])
 	totalSaved := removed + foldedCount
 	if totalSaved < 5 && ghDropped == 0 {
 		if len(text) < len(rawBytes) {
@@ -857,19 +680,6 @@ func PrestripBuildLog(rawBytes []byte) []byte {
 		return candidate
 	}
 	return rawBytes
-}
-
-func isGeneratedDiffPath(path string) bool {
-	name := strings.ToLower(filepath.Base(strings.TrimSpace(path)))
-	if generatedDiffNames[name] || strings.HasPrefix(name, "dependencies.lock.") {
-		return true
-	}
-	for _, suf := range []string{".min.js", ".min.css", ".map", ".pb.go", ".pb.cc", ".pb.h", "_pb2.py", ".snap", ".snapshot", ".svg"} {
-		if strings.HasSuffix(name, suf) {
-			return true
-		}
-	}
-	return false
 }
 
 func isGitDiffHeader(line string) bool {
@@ -939,102 +749,36 @@ func splitDiffParts(text string) []string {
 	return parts
 }
 
-func splitLinesKeepEnds(s string) []string {
-	if s == "" {
-		return nil
-	}
-	var lines []string
-	start := 0
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\n' {
-			lines = append(lines, s[start:i+1])
-			start = i + 1
-		}
-	}
-	if start < len(s) {
-		lines = append(lines, s[start:])
-	}
-	return lines
-}
-
-// PrestripDiff removes sensitive files and oversized generated/lockfile hunks locally.
-func PrestripDiff(rawBytes []byte, allowSingleFileSkip bool) ([]byte, bool) {
-	cleaned, sensitive, _ := prestripDiff(rawBytes, allowSingleFileSkip, true)
-	return cleaned, sensitive
-}
-
-func prestripDiff(rawBytes []byte, allowSingleFileSkip, truncateHunks bool) ([]byte, bool, bool) {
+// PrestripDiff withholds sensitive or unidentifiable Git file changes.
+// Preserve all other hunks, including lockfiles and generated content. The
+// caller handles over-budget diffs explicitly instead of sampling a patch.
+func PrestripDiff(rawBytes []byte) ([]byte, bool) {
 	text := DecodeUTF8Replace(rawBytes)
 	if strings.ContainsRune(text, '\x1b') {
 		// Color codes can hide the file headers used to withhold sensitive paths.
 		text = reANSICSI.ReplaceAllString(text, "")
 	}
 	parts := splitDiffParts(text)
-	if len(parts) <= 1 && !isGitDiffHeader(text) {
-		return rawBytes, false, false
-	}
-
-	fileChunkCount := 0
-	for _, p := range parts {
-		if isGitDiffHeader(p) {
-			fileChunkCount++
-		}
-	}
-
-	outParts := make([]string, 0, len(parts))
-	hadSensitive := false
-	skippedGenerated := 0
-	for _, part := range parts {
-		lines := splitLinesKeepEnds(part)
-		first := ""
-		isHeader := false
-		if len(lines) > 0 {
-			isHeader = isGitDiffHeader(lines[0])
-			first = strings.TrimSpace(lines[0])
-			isHeader = isHeader || isGitDiffHeader(first)
-		}
-		aPath, bPath, knownPaths := gitDiffPaths(first)
-		if !knownPaths && isHeader {
-			hadSensitive = true
-			outParts = append(outParts, data.Tr("[WARNUNG: Diff-Datei mit unbekanntem Format lokal entfernt]\n", "[WARNING: diff file with unknown format removed locally]\n"))
+	withheld := false
+	for i, part := range parts {
+		first, _, _ := strings.Cut(part, "\n")
+		if !isGitDiffHeader(first) {
 			continue
 		}
-		if knownPaths {
-			if IsSensitivePath(bPath) || IsSensitivePath(aPath) {
-				hadSensitive = true
-				outParts = append(outParts, fmt.Sprintf(data.Tr("%s[WARNUNG: sensible Datei lokal vor Cloud-Upload entfernt (%d Zeilen): %s]\n", "%s[WARNING: sensitive file removed locally before cloud upload (%d lines): %s]\n"), lines[0], len(lines), bPath))
-				continue
-			}
-			if len(lines) > 20 && isGeneratedDiffPath(aPath) && isGeneratedDiffPath(bPath) && (allowSingleFileSkip || fileChunkCount > 1) {
-				skippedGenerated++
-				outParts = append(outParts, fmt.Sprintf(data.Tr("%s[ctx: generierte/Lockfile-Datei lokal übersprungen (%d Zeilen): %s]\n", "%s[ctx: generated/lockfile skipped locally (%d lines): %s]\n"), lines[0], len(lines), bPath))
-				continue
-			}
-			if truncateHunks && len(lines) > DiffSingleFileCapLines && (fileChunkCount > 1 || len(lines) > 600) {
-				omitted := len(lines) - DiffSingleFileHeadLines - DiffSingleFileTailLines
-				if omitted > 20 {
-					var b strings.Builder
-					for _, ln := range lines[:DiffSingleFileHeadLines] {
-						b.WriteString(ln)
-					}
-					fmt.Fprintf(&b, data.Tr("[ctx: %d Diff-Zeilen in %s lokal gekürzt (%d Zeilen gesamt)]\n", "[ctx: %d diff lines in %s trimmed locally (%d lines total)]\n"), omitted, bPath, len(lines))
-					for _, ln := range lines[len(lines)-DiffSingleFileTailLines:] {
-						b.WriteString(ln)
-					}
-					outParts = append(outParts, b.String())
-					continue
-				}
-			}
+		aPath, bPath, known := gitDiffPaths(strings.TrimSpace(first))
+		switch {
+		case !known:
+			withheld = true
+			parts[i] = data.Tr("[WARNUNG: Diff-Datei mit unbekanntem Format lokal entfernt]\n", "[WARNING: diff file with unknown format removed locally]\n")
+		case IsSensitivePath(aPath) || IsSensitivePath(bPath):
+			withheld = true
+			parts[i] = data.Tr("[WARNUNG: sensible Datei lokal vor Cloud-Upload entfernt]\n", "[WARNING: sensitive file removed locally before cloud upload]\n")
 		}
-		outParts = append(outParts, part)
 	}
-
-	candidate := []byte(strings.Join(outParts, ""))
-	onlyGenerated := skippedGenerated > 0 && skippedGenerated == len(parts)
-	if !hadSensitive && !onlyGenerated && len(candidate) >= len(rawBytes) {
-		return rawBytes, false, false
+	if !withheld {
+		return rawBytes, false
 	}
-	return candidate, hadSensitive, onlyGenerated
+	return []byte(strings.Join(parts, "")), true
 }
 
 // HasRemainingDiffHunks returns true if the diff still contains @@ hunk headers.
@@ -1048,7 +792,7 @@ func fileExists(path string) bool {
 }
 
 // readFilterFile reads a bounded sample of a regular file and reports its full size.
-func readFilterFile(path string, limit int, tailOnly bool) ([]byte, int64, error) {
+func readFilterFile(path string, limit int, logMode bool) ([]byte, int64, error) {
 	sensitiveError := func() error {
 		return fmt.Errorf(data.Tr("Sensible Datei aus Sicherheitsgründen blockiert: %s", "Sensitive file blocked for security reasons: %s"), path)
 	}
@@ -1088,8 +832,8 @@ func readFilterFile(path string, limit int, tailOnly bool) ([]byte, int64, error
 	headSize := min(int64(limit), size)
 	if size > int64(limit) {
 		headSize = min(int64(limit/2), size)
-		if tailOnly {
-			headSize = min(4096, headSize)
+		if logMode {
+			headSize = int64(limit / 4)
 		}
 	}
 	var head []byte
@@ -1114,9 +858,6 @@ func readFilterFile(path string, limit int, tailOnly bool) ([]byte, int64, error
 	}
 
 	tailSize := int64(limit) - headSize
-	if tailOnly {
-		tailSize = int64(limit)
-	}
 	tail, err := io.ReadAll(io.NewSectionReader(f, size-tailSize, tailSize))
 	if err != nil {
 		return nil, 0, err
@@ -1124,15 +865,7 @@ func readFilterFile(path string, limit int, tailOnly bool) ([]byte, int64, error
 	if bytes.IndexByte(tail, 0) >= 0 {
 		return nil, 0, fmt.Errorf(data.Tr("Binärdatei nicht unterstützt: %s", "Binary file not supported: %s"), path)
 	}
-	if tailOnly {
-		sample := fmt.Sprintf(data.Tr("[... %s Bytes am Anfang gekürzt ...]\n%s", "[... %s bytes trimmed from start ...]\n%s"),
-			formatCommaInt64(size-tailSize), strings.ToValidUTF8(string(tail), ""))
-		return []byte(sample), size, nil
-	}
-	sample := fmt.Sprintf(data.Tr("%s\n[... %s Bytes gekürzt ...]\n%s", "%s\n[... %s bytes trimmed ...]\n%s"),
-		strings.ToValidUTF8(string(head), ""), formatCommaInt64(size-headSize-tailSize),
-		strings.ToValidUTF8(string(tail), ""))
-	return []byte(sample), size, nil
+	return joinTextSample(head, tail, size), size, nil
 }
 
 // BuildReadPayload parses `read [-q <question>] <files...> [trailing question]`.
@@ -1198,7 +931,7 @@ func BuildReadPayload(rest []string, maxBytes int) ([]byte, string, bool, error)
 			singleComplete = size <= int64(perFileLimit)
 		}
 
-		text := DecodeUTF8Replace(dataBytes)
+		text := safeText(dataBytes)
 		lines := splitLinesLikePython(text)
 		numbered := text
 		if size <= int64(perFileLimit) && len(lines) <= 8000 {
@@ -1321,7 +1054,7 @@ func BuildLogPayload(rest []string, stdinIsTTY bool, stdin io.Reader) (rawBytes 
 
 	if len(files) > 0 {
 		chunks := make([]string, 0, len(files))
-		perFileLimit := MaxCaptureBytes / len(files)
+		perFileLimit := ResolveCaptureBytes() / len(files)
 		if perFileLimit < 256 {
 			return nil, "", "", 1, errors.New(data.Tr("Zu viele Log-Dateien für das Eingabelimit", "Too many log files for input limit"))
 		}
@@ -1574,7 +1307,7 @@ func RunMapMode(rest []string, stdout, stderr io.Writer) int {
 		block := make([]string, 0, len(syms)+1)
 		block = append(block, fpath+":")
 		for _, sym := range syms {
-			sigRunes := []rune(sym.Sig)
+			sigRunes := []rune(safeText([]byte(sym.Sig)))
 			if len(sigRunes) > 120 {
 				sigRunes = sigRunes[:120]
 			}

@@ -59,9 +59,9 @@ func TestGitDiffPathsRecognizesCombinedFile(t *testing.T) {
 func TestPrestripDiffWithholdsEmptyPathHeaders(t *testing.T) {
 	for _, header := range []string{"diff --git ", "diff --cc ", "diff --combined "} {
 		raw := []byte(header + "\n+SECRET_TOKEN=leak\n")
-		cleaned, sensitive, onlyGenerated := prestripDiff(raw, true, false)
-		if !sensitive || onlyGenerated || strings.Contains(string(cleaned), "SECRET_TOKEN") {
-			t.Errorf("%q: sensitive=%t onlyGenerated=%t cleaned=%q", header, sensitive, onlyGenerated, cleaned)
+		cleaned, sensitive := PrestripDiff(raw)
+		if !sensitive || strings.Contains(string(cleaned), "SECRET_TOKEN") {
+			t.Errorf("%q: sensitive=%t cleaned=%q", header, sensitive, cleaned)
 		}
 	}
 }

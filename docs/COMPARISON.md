@@ -1,6 +1,6 @@
 # Comparison: `ctx-filter` vs. Context Tools & Agent Harnesses
 
-*Status: `ctx-filter` `v3.4.1` (December 2026)*
+*Status: `ctx-filter` `v3.5.0` (December 2026)*
 
 Tools for reducing token usage and managing LLM context windows in AI coding workflows rarely compete on the same layer. They intervene at **three distinct architectural boundaries** before, between, and inside the agent loop. This guide compares `ctx-filter` (`ctx`) with peer CLI pre-filters, MCP/wire-proxy layers, code-navigation engines, output-style skills, and native coding-agent harnesses.
 
@@ -52,7 +52,7 @@ These layers are primarily **complementary**: a Layer-1 pre-filter does not repl
 
 | Tool / Harness | Layer | Language & License | Approach (Det. / Hybrid / LLM) | Scope Covered | Latency & Extra Cost | Prompt-Cache Impact | Data-Loss Protection | Security / Redaction | Observability |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| **`ctx-filter` (`ctx` `v3.4.1`)** | Layer 1 (CLI Pre-Filter) | Go (Single Binary + TUI), MIT | Hybrid: local `prestrip` (GH Actions, Ninja/GN/CMake, Docker/APT, passing tests, Drain folding) + passthrough (`<=120` lines / `6 KB`), else cheap LLM (`gpt-6-luna` Std/Flex + OpenRouter fallback) | Shell `run`, `log`, `read`, `diff`, `hygiene`, `commit`, `map` (Regex) | Local `<5 ms` / `$0`; Cloud `~4–10 s` (`run`) to `25–40 s` (`read`/`hygiene` Flex), low API cost (`~$0.10–$0.50/M`, Flex `-50%`) | Positive/Neutral (pre-entry, never mutates history prefix; shared Std/Flex SHA-256 cache) | Strong: redacted `tee` ringbuffer + error-signal anchors + `ctx tee search` (`0` tokens) | Very strong: 10 secret-redaction classes before cloud upload & `tee`, sensitive-file blocklist, hook guards (signing, `git push`, `gh pr`), `repair-lock` | Very strong: 4-tab Bubble Tea TUI, `stats --audit`, anomaly detection, 24h transcript compliance |
+| **`ctx-filter` (`ctx` `v3.5.0`)** | Layer 1 | Go, MIT | Local rules with optional model summarization | Shell, logs, files, patches and maps | Local mode has no model fee. Cloud costs depend on routing | Exact sanitized response cache | Bounded redacted archive with signal references | Best-effort masking, local-only switch and opt-in provider fallback | Per-call estimates, TUI and audit |
 | **`RTK` (`rtk-ai/rtk`)** | Layer 1 (CLI Pre-Filter) | Rust (Single Binary), Apache-2.0 (Core) / BUSL-1.1 (RTK Pro) | Purely deterministic (100+ built-in command handlers: filter, group, dedup, truncate) | Shell/Bash commands via `PreToolUse` hook (`rtk init`); optional `rtk-proxy` | `<10 ms`, `$0` | Positive/Neutral (pre-entry) | Moderate: `[tee]` option for raw fallback on failure; truncation risk on unknown logs | Limited in OSS core (community discussions around command-history persistence; policy shield partly in RTK Pro) | Good: `rtk gain` / `--graph` CLI stats |
 | **`tokf` (`mpecan/tokf`)** | Layer 1 (CLI Pre-Filter) | Rust, MIT | Purely deterministic, declarative (TOML filter pipelines + optional Luau scripts, 20+ built-ins, `tokf verify`) | Shell/Bash commands via `PreToolUse` hook + agent skill to author new TOML filters | `<10–20 ms`, `$0` | Positive/Neutral (pre-entry) | Moderate–Good: tee-style raw access + testable filters (`tokf verify`) | Basic (no built-in multi-pattern secret-redaction or hook-guard framework) | Good: `tokf gain` / `--by-filter` |
 | **`context-mode` (`mksglu/context-mode`)** | Layer 2 (MCP Context Engine) | TypeScript / Node.js (`>=24.15`), ELv2 (Source-Available) | Deterministic / Retrieval (local SQLite FTS5 with BM25 + Porter stemming, no filter LLM) | Shell loops (`ctx_execute`), large files, WebFetch, browser snapshots, session continuity across compaction | Local (`ms`–hundreds of `ms`), `$0` | Positive/Neutral (pre-entry + on-demand retrieval) | Very strong: raw payloads indexed locally and searchable via `ctx_search` | Local/offline (`0` telemetry), but `ctx_execute` is explicitly **not an OS security sandbox** (runs with host permissions) | Basic (SQLite status / session continuity) |
@@ -74,14 +74,14 @@ These layers are primarily **complementary**: a Layer-1 pre-filter does not repl
 
 | Criterion | `ctx-filter` (`ctx`) | `RTK` (`rtk-ai/rtk`) | `tokf` (`mpecan/tokf`) |
 | :--- | :--- | :--- | :--- |
-| **Filtering Strategy** | **2-stage hybrid:** deterministic local `prestrip` (CI log streams, GN/Ninja/CMake/Docker/APT progress, passing tests including `PASS:`, benign `error=0` exclusion, Drain template folding including high-frequency `>=10x` error bursts) → passthrough up to `120` lines/`6 KB`, else cheap LLM with fallback | **100% deterministic:** compiled-in Rust parsers (filtering, grouping, deduplication, truncation) | **100% deterministic, declarative:** TOML filter pipelines + optional Luau scripting |
+| **Filtering Strategy** | Local progress removal and exact repetition folding. Local-only or model-assisted processing above 120 lines or 6,000 bytes | **100% deterministic:** compiled-in Rust parsers (filtering, grouping, deduplication, truncation) | **100% deterministic, declarative:** TOML filter pipelines + optional Luau scripting |
 | **Unstructured / Custom Logs** | Very strong (LLM understands arbitrary wrapper scripts, unfamiliar compiler traces, and multi-job CI logs) | Weak without a dedicated handler; falls back to generic truncation | Adaptable, though each new tool format requires authoring (or generating) a TOML filter |
 | **Maintenance Effort** | Low for new log formats; Go edits only needed to optimize `prestrip` rules | High (100+ command handlers maintained inside the Rust binary) | Low (declarative TOML files without recompilation + `tokf verify` test suite) |
 | **Capabilities Beyond `run`** | `read`, `log`, `diff`, `hygiene` (privacy/bug scan), `commit`, `map`, `repair-lock`, 4-tab TUI | Focused on shell commands + `rtk gain` / `rtk-proxy` | Shell commands + `tokf gain` + `tokf verify` |
-| **Failure Safety (`tee`)** | Automatic on `exit != 0` or `>= 16 KB` (`20`-file ringbuffer, secret-redacted) + error anchors (`L...`) + `ctx tee search` (`0` tokens) | Optional `[tee]` setting in config | Built-in raw access to unfiltered output |
+| **Failure Safety (`tee`)** | Bounded archive for eligible logs and failed filtered commands, local search and diagnostic anchors | Optional `[tee]` setting in config | Built-in raw access to unfiltered output |
 | **Secret Redaction & Hook Guards** | 10 secret classes redacted before cloud upload & `tee`, sensitive-file blocklist, hook guards (signing tools, `git push`, `gh pr`), rewriter skips pipes and chains except a simple leading `cd <dir> &&` | Limited in OSS core (command-history DB logging drew scrutiny; policy controls partly in RTK Pro) | No dedicated multi-pattern secret-redaction or hook-guard framework |
 
-**Layer-1 Takeaway:** `RTK` and `tokf` win on **zero API cost and `<10 ms` latency** for standardized developer commands (`git`, `cargo`, `pytest`, `npm`). `ctx-filter` shines when outputs are **unstructured, very large (`50k–250k` tokens), or security-sensitive** — especially mixed container/compiler/CI logs, diff hygiene checks, and strict pre-upload secret redaction.
+**Choosing a CLI filter.** Measure local filtering first. For unfamiliar traces, evaluate model summaries against the original diagnostic lines and check data-sharing policy before enabling a provider.
 
 ---
 
@@ -109,41 +109,17 @@ These layers are primarily **complementary**: a Layer-1 pre-filter does not repl
 
 ---
 
-## 4. Honest Trade-offs & Limitations of `ctx-filter`
+## 4. Limits
 
-To evaluate `ctx-filter` fairly against pure local tools and native harnesses, consider its real trade-offs:
+`ctx --local-only` keeps filtering local. Model calls add variable latency and may omit evidence. On failure check `FILTER_FAILED`, retained output and the original source. Cross-provider fallback is opt-in. The bounded archive and the model input can each omit content. See the [capture and review limits](REFERENCE.md#filtering-and-limits).
 
-1. **Cloud Latency on Large Payloads:** When an output exceeds `prestrip` and the passthrough threshold (`120` lines / `6 KB`), invoking the filter LLM adds `~3–10 s` for `run` and can take `25–40 s` for large `read` or `hygiene` payloads on slower/flex tiers. Purely deterministic tools (`RTK`, `tokf`) finish in `<20 ms`.
-2. **External API & Network Dependency:** Non-passthrough compression requires reachable OpenAI or OpenRouter endpoints and valid API keys. If all configured backends fail (e.g., quota exhaustion or offline network), `ctx-filter` surfaces `[ctx: FILTER_FAILED ...]` and relies on `ctx repair-lock` coordination rather than silently falling back to naive truncation.
-3. **Shell & File-Read Hook Scope:** Like `RTK` and `tokf`, `ctx rewrite` / `ctx hook` wraps single shell commands (including trailing `2>&1` and simple leading `cd <dir> &&`), and `ctx hook` additionally guards oversized direct `read_file`/`view_file`/`Read` calls when configured (`> 200` lines for logs/diffs, `> 300` lines for code/docs). Other native tools (`grep`, MCP server calls) remain outside hook scope unless the agent invokes `ctx` explicitly.
-4. **Regex-Based `ctx map`:** `ctx map` is intentionally a zero-dependency regex symbol scanner for quick outlines — it does not perform full AST/type resolution like `Serena` (LSP) or graph centrality ranking like `Aider Repo-Map`.
-5. **Fixed LLM Input Cap (`450 KB`):** Very large raw inputs are trimmed to `450 KB` after `prestrip` before reaching the filter LLM. Raw logs `>= 16 KB` or failing `run` calls are still archived in the secret-redacted `tee/` ringbuffer with line-range anchors so diagnostics can be inspected locally via `ctx tee search` (`0` tokens).
+Hooks cover selected shell commands and direct reads. Other tools, such as MCP calls, may bypass the integration. `ctx map` scans declarations with regular expressions. Use a language service for semantic references.
 
----
+## 5. Economics and validation
 
-## 5. Economics, Prompt Caching & Independent Benchmarks
+The comparisons above describe intended use and are not head-to-head measurements. Compare the native agent's actual tool limits and billing with local filtering and model-assisted filtering on identical tasks. Reducing the new tool output preserves the existing prefix, but cache hits depend on the provider. Tool compression alone cannot prove savings.
 
-### 1. Why Prompt Caching Determines Net Savings
-
-Modern LLM providers discount and accelerate repeated prefixes via **prefix KV caching**, which requires the start of the prompt sequence to remain **byte-identical** across turns:
-
-- **Pre-Entry Compression (`ctx`, `RTK`, `tokf`, `context-mode`):** Compresses the *new* tool result before it is appended to chat history. Every earlier turn stays **100% byte-identical**, so the provider KV cache stays hot and subsequent turns only carry the compact summary.
-- **Mid-History Rewriting (naive wire proxies or retrospective pruning):** Mutating earlier messages invalidates the cached prefix unless carefully aligned (such as `Headroom CacheAligner`). A single cache miss on `100k` frontier tokens can wipe out the savings of many compressed shell runs.
-
-### 2. The JetBrains Benchmark Lesson (`SkillsBench`, July 2026)
-
-In July 2026, **JetBrains** evaluated `RTK` on **SkillsBench** across end-to-end coding tasks:
-
-- **Raw Output Compression vs. End-to-End Task Cost:** While CLI filters routinely cut isolated command output by `60–90%`, full-task bills with `RTK` were **`+7.6%` higher** at low reasoning effort (`p = 0.004`) and **`±0%`** at high reasoning effort, with unchanged task quality.
-- **Why?**
-  1. **Bash-Only Share:** In typical code-editing tasks, most tokens come from file reads, system instructions, diffs, and multi-turn reasoning rather than `git status` or short test runs.
-  2. **Retry & Format Variance:** If deterministic truncation strips unexpected lines or alters formatting, the agent may spend extra turns re-running commands or searching files.
-- **Practical Conclusion:** CLI pre-filters do **not** automatically save money on tiny shell outputs (which should pass through untouched). They pay off decisively when workloads repeatedly produce **large logs (`20k–250k+` tokens)** — container builds, multi-job CI logs, long test suites, and large diffs — preventing context rot and premature auto-compaction.
-
-### 3. Cost Trade-off: Deterministic (`$0`) vs. Hybrid (`ctx-filter`)
-
-- **Deterministic (`RTK`, `tokf`, `ctx prestrip`):** Unbeatable for compact or well-known tool outputs (`<10–20 ms`, `$0`). Below the passthrough threshold, no filter LLM should ever run.
-- **Hybrid (`ctx-filter`):** Spending `~$0.002–$0.025` on a fast filter model (`~$0.10–$0.50/M` tokens, `-50%` on Flex) to condense a `100k–200k` token raw log down to `300–1,500` tokens pays for itself as soon as it avoids even one extra frontier turn or one destructive compaction cycle.
+Run the [offline benchmark](../scripts/benchmark.md) for diagnostic retention, original vs. filtered sizes, and optional tokenizer counts. The paired evaluation protocol measures cost per solved task, retries and diagnosis quality.
 
 ---
 
