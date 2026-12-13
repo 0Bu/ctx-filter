@@ -362,7 +362,8 @@ type chatCompletionResponse struct {
 	Provider    string `json:"provider"`
 	ServiceTier string `json:"service_tier"`
 	Choices     []struct {
-		Message *struct {
+		FinishReason string `json:"finish_reason"`
+		Message      *struct {
 			Content string `json:"content"`
 		} `json:"message"`
 	} `json:"choices"`
@@ -388,6 +389,9 @@ func extractChoiceContent(dataResp chatCompletionResponse) (string, error) {
 	if len(dataResp.Choices) == 0 {
 		return "", &EmptyResponseError{Msg: data.Tr("Ungültige Modellantwort (choices fehlen)", "Invalid model response (missing choices)")}
 	}
+	if reason := dataResp.Choices[0].FinishReason; reason != "" && reason != "stop" {
+		return "", &EmptyResponseError{Msg: data.Tr("Unvollständige Modellantwort", "Incomplete model response")}
+	}
 	msg := dataResp.Choices[0].Message
 	if msg == nil {
 		return "", &EmptyResponseError{Msg: data.Tr("Ungültige Modellantwort (message fehlen)", "Invalid model response (missing message)")}
@@ -396,7 +400,7 @@ func extractChoiceContent(dataResp chatCompletionResponse) (string, error) {
 	if content == "" {
 		return "", &EmptyResponseError{Msg: data.Tr("Leere Modellantwort", "Empty model response")}
 	}
-	return content, nil
+	return RedactSecrets(content), nil
 }
 
 func doChatCompletion(ctx context.Context, url, key string, payload []byte) (chatCompletionResponse, error) {
@@ -887,12 +891,8 @@ func emitTotalFilterFailure(stderr io.Writer, reason string) {
 	fmt.Fprintf(
 		stderr,
 		data.Tr(
-			"[ctx] FILTER NICHT VERFÜGBAR (API Fehler): %s — "+
-				"Repair-Lock prüfen (ctx repair-lock), per Repair-Subagent untersuchen/beheben; "+
-				"falls nicht behebbar, Arbeit anhalten und Nutzer berichten.\n",
-			"[ctx] FILTER UNAVAILABLE (API error): %s — "+
-				"check repair-lock (ctx repair-lock) and investigate/fix via repair subagent; "+
-				"if unfixable, stop work and report to the user.\n",
+			"[ctx] FILTER NICHT VERFÜGBAR (API Fehler): %s. Für lokale Auszüge --local-only verwenden.\n",
+			"[ctx] FILTER UNAVAILABLE (API error): %s. Use --local-only for local excerpts.\n",
 		),
 		reason,
 	)

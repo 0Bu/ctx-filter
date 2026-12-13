@@ -53,6 +53,10 @@ func setupIsolatedFilterEnv(t *testing.T) (cfgDir, stateDir, repairDir string) {
 	t.Setenv("CTX_FILTER_TRANSCRIPTS_DIR", filepath.Join(tmp, "transcripts"))
 	t.Setenv("CTX_FILTER_BACKEND", "")
 	t.Setenv("CTX_FILTER_FALLBACK", "")
+	t.Setenv("CTX_FILTER_LOCAL_ONLY", "")
+	t.Setenv("CTX_FILTER_STATS", "")
+	t.Setenv("CTX_FILTER_TARGET_INPUT_PER_M", "")
+	t.Setenv("CTX_FILTER_CAPTURE_BYTES", "")
 	t.Setenv("CTX_FILTER_TIMEOUT_S", "")
 	t.Setenv("CTX_FILTER_CMD_TIMEOUT_S", "")
 	t.Setenv("CTX_FILTER_HEARTBEAT_S", "")
@@ -93,10 +97,11 @@ func TestParseGlobalOptions(t *testing.T) {
 	setupIsolatedFilterEnv(t)
 
 	b, fb, rest, err := ParseGlobalOptions([]string{"/usr/local/bin/ctx", "run", "echo", "hi"})
-	if err != nil || b != "openai" || !fb || len(rest) != 3 || rest[0] != "run" {
+	if err != nil || b != "openai" || fb || len(rest) != 3 || rest[0] != "run" {
 		t.Fatalf("unexpected default parse: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
 	}
 
+	t.Setenv("CTX_FILTER_FALLBACK", "1")
 	b, fb, rest, err = ParseGlobalOptions([]string{"/home/user/.local/bin/ctx", "--backend=openrouter", "map", "."})
 	if err != nil || b != "openrouter" || !fb || len(rest) != 2 || rest[0] != "map" {
 		t.Fatalf("unexpected --backend=openrouter parse: b=%q fb=%v rest=%v err=%v", b, fb, rest, err)
@@ -233,13 +238,13 @@ func TestPrestripBuildLogAndDiff(t *testing.T) {
 		"diff --git a/.env b/.env\n--- a/.env\n+++ b/.env\n@@ -1 +1 @@\n+SECRET=123\n" +
 		"diff --git a/main.go b/main.go\n--- a/main.go\n+++ b/main.go\n@@ -1 +1 @@\n+func hello() {}\n"
 
-	stripped, hadSens := PrestripDiff([]byte(diffInput), true)
+	stripped, hadSens := PrestripDiff([]byte(diffInput))
 	s := string(stripped)
 	if !hadSens {
 		t.Fatal("expected hadSensitive=true")
 	}
-	if strings.Contains(s, "SECRET=123") || strings.Contains(s, "\"dep\": \"1.0.0\"") {
-		t.Fatalf("expected sensitive and lockfile hunks stripped, got:\n%s", s)
+	if strings.Contains(s, "SECRET=123") || !strings.Contains(s, strings.Join(lockHunk, "\n")) {
+		t.Fatalf("expected only the sensitive hunk stripped, got:\n%s", s)
 	}
 	if !strings.Contains(s, "func hello() {}") || !HasRemainingDiffHunks(stripped) {
 		t.Fatalf("expected main.go hunk preserved, got:\n%s", s)
@@ -1254,7 +1259,7 @@ func TestDefaultFlexPrimaryAndLunaStandardFallback(t *testing.T) {
 	}
 }
 
-func TestPrestripBuildLogTestsDockerAndDrainFolding(t *testing.T) {
+func TestPrestripBuildLogTestsDockerAndDuplicateFolding(t *testing.T) {
 	var lines []string
 	// Passing Go, pytest, Playwright, Unity lines
 	for i := 0; i < 12; i++ {
@@ -1279,9 +1284,9 @@ func TestPrestripBuildLogTestsDockerAndDrainFolding(t *testing.T) {
 	)
 	// Signal error that MUST be preserved (along with its ±2 context lines)
 	lines = append(lines, "src/driver.c:88:12: error: invalid conversion in foo()")
-	// Repetitive timestamped runtime log lines (500 lines)
+	// A repeated message without changing diagnostic values.
 	for i := 0; i < 500; i++ {
-		lines = append(lines, fmt.Sprintf("2026-12-09T23:00:%02d.%03dZ INFO worker poll tick=%d addr=0x%08x", i%60, i%1000, i, 0x1000+i))
+		lines = append(lines, "INFO worker polling queue")
 	}
 	// Keep tail intact
 	lines = append(lines, "SUMMARY: 1 failed, 60 passed")
@@ -1307,7 +1312,7 @@ func TestPrestripBuildLogTestsDockerAndDrainFolding(t *testing.T) {
 	}
 }
 
-func TestPrestripDiffExtendedAndPerFileCap(t *testing.T) {
+func TestPrestripDiffPreservesGeneratedAndLargeHunks(t *testing.T) {
 	makeHunk := func(path string, count int) string {
 		var b strings.Builder
 		fmt.Fprintf(&b, "diff --git a/%s b/%s\n--- a/%s\n+++ b/%s\n@@ -1,%d +1,%d @@\n", path, path, path, path, count, count)
@@ -1325,21 +1330,18 @@ func TestPrestripDiffExtendedAndPerFileCap(t *testing.T) {
 		"diff --git a/.env.local b/.env.local\n--- a/.env.local\n+++ b/.env.local\n@@ -1 +1 @@\n+API_KEY=secret\n" +
 		"diff --git a/internal/app.go b/internal/app.go\n--- a/internal/app.go\n+++ b/internal/app.go\n@@ -1 +1 @@\n-oldCall()\n+newCall()\n"
 
-	stripped, hadSens := PrestripDiff([]byte(rawDiff), false)
+	stripped, hadSens := PrestripDiff([]byte(rawDiff))
 	s := string(stripped)
 	if !hadSens {
 		t.Fatal("expected hadSensitive=true")
 	}
-	for _, skipped := range []string{"go.sum", "proto/msg.pb.go", "tests/__snapshots__/ui.snap", "assets/logo.svg"} {
-		if !strings.Contains(s, "generated/lockfile skipped locally") || strings.Contains(s, "line_0_in_"+filepath.Base(skipped)) {
-			t.Fatalf("expected %s hunk skipped, got:\n%s", skipped, s)
+	for _, path := range []string{"go.sum", "proto/msg.pb.go", "tests/__snapshots__/ui.snap", "assets/logo.svg"} {
+		if !strings.Contains(s, makeHunk(path, 30)) {
+			t.Fatalf("expected complete %s hunk", path)
 		}
 	}
-	if !strings.Contains(s, "diff lines in big_generated_table.go trimmed locally (504 lines total)") {
-		t.Fatalf("expected big_generated_table.go hunk capped, got:\n%s", s)
-	}
-	if strings.Contains(s, "line_200_in_big_generated_table.go") || !strings.Contains(s, "line_499_in_big_generated_table.go") {
-		t.Fatalf("expected middle of capped hunk omitted and tail kept, got:\n%s", s)
+	if !strings.Contains(s, makeHunk("big_generated_table.go", 500)) {
+		t.Fatal("expected large hunk preserved in full")
 	}
 	if strings.Contains(s, "API_KEY=secret") || !strings.Contains(s, "+newCall()") {
 		t.Fatalf("expected sensitive file redacted and normal diff preserved, got:\n%s", s)
@@ -1605,7 +1607,7 @@ func TestCmdSlugAndStatsAudit(t *testing.T) {
 
 	out.Reset()
 	errBuf.Reset()
-	stripScript := `i=1; while [ $i -le 130 ]; do echo "unique slug log line $i"; i=$((i+1)); done`
+	stripScript := `i=1; while [ $i -le 130 ]; do echo "repeated slug log line"; i=$((i+1)); done`
 	code = RunCLI([]string{"ctx", "run", "sh", "-c", stripScript}, strings.NewReader(""), false, &out, false, &errBuf, nil)
 	if code != 0 {
 		t.Fatalf("expected pass-strip run exit 0, got %d (err=%q)", code, errBuf.String())
@@ -2279,28 +2281,7 @@ func TestPrestripNinjaParallelCTestUnittestAndIDFNotice(t *testing.T) {
 	}
 }
 
-func TestNormalizeCacheKeyContentAndRunCacheHit(t *testing.T) {
-	cases := []struct {
-		in   string
-		want string
-	}{
-		{"/tmp/app-repro.esp32c6.mikQjd/build-b", "/tmp/app-repro.esp32c6.<TMP>/build-b"},
-		{"../tmp/app-repro.esp32c6.mikQjd/build-b", "../tmp/app-repro.esp32c6.<TMP>/build-b"},
-		{"/var/folders/k2/b06r7bv52cz0zsxnkgqrh2zw0000gn/T/tmpl3s7hsb9/ota.zip", "/var/folders/k2/b06r7bv52cz0zsxnkgqrh2zw0000gn/T/tmp<TMP>/ota.zip"},
-		{"/tmp/identity-recovery-positive-66_aslzw", "/tmp/identity-recovery-positive-<TMP>"},
-		{"/tmp/app-f137-ffba7dab1b8d40898123443af5d31c39", "/tmp/app-f137-<TMP>"},
-		// Static paths must stay unchanged
-		{"/tmp/out-esp32s3", "/tmp/out-esp32s3"},
-		{"/tmp/out-esp32c6", "/tmp/out-esp32c6"},
-		{"/tmp/build.log", "/tmp/build.log"},
-		{"/tmp/my-report.txt", "/tmp/my-report.txt"},
-	}
-	for _, tc := range cases {
-		if got := NormalizeCacheKeyContent(tc.in); got != tc.want {
-			t.Fatalf("NormalizeCacheKeyContent(%q) = %q, want %q", tc.in, got, tc.want)
-		}
-	}
-
+func TestRunCacheKeepsPaths(t *testing.T) {
 	setupIsolatedFilterEnv(t)
 	t.Setenv("OPENAI_API_KEY", "oa-test-key")
 	t.Setenv("OPENAI_BASE_URL", "https://openai.test")
@@ -2338,23 +2319,23 @@ func TestNormalizeCacheKeyContentAndRunCacheHit(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	code = RunCLI([]string{"ctx", "run", "sh", "-c", makeScript("/tmp/repro.esp32c6.AbC9xZ", 0)}, strings.NewReader(""), false, &out, false, &errBuf, nil)
-	if code != 0 || oaCalls.Load() != 1 || !strings.Contains(out.String(), "cache-hit") {
-		t.Fatalf("expected 2nd passing run with different mktemp suffix to hit cache, code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
+	if code != 0 || oaCalls.Load() != 2 || strings.Contains(out.String(), "cache-hit") {
+		t.Fatalf("expected 2nd passing run with different mktemp suffix to miss cache, code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
 	}
 
 	// Failing runs (exitCode != 0) must NOT normalize temp paths and must miss cache
 	out.Reset()
 	errBuf.Reset()
 	code = RunCLI([]string{"ctx", "run", "sh", "-c", makeScript("/tmp/fail.esp32c6.mikQjd", 1)}, strings.NewReader(""), false, &out, false, &errBuf, nil)
-	if code != 1 || oaCalls.Load() != 2 {
-		t.Fatalf("expected 1st failing run to call API (#2), code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
+	if code != 1 || oaCalls.Load() != 3 {
+		t.Fatalf("expected 1st failing run to call API (#3), code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
 	}
 
 	out.Reset()
 	errBuf.Reset()
 	code = RunCLI([]string{"ctx", "run", "sh", "-c", makeScript("/tmp/fail.esp32c6.AbC9xZ", 1)}, strings.NewReader(""), false, &out, false, &errBuf, nil)
-	if code != 1 || oaCalls.Load() != 3 || strings.Contains(out.String(), "cache-hit") {
-		t.Fatalf("expected 2nd failing run with different mktemp suffix to miss cache (oa=3), code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
+	if code != 1 || oaCalls.Load() != 4 || strings.Contains(out.String(), "cache-hit") {
+		t.Fatalf("expected 2nd failing run with different mktemp suffix to miss cache (oa=4), code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
 	}
 }
 
@@ -2679,7 +2660,7 @@ func TestPrestripGHRunLogAndCheckLocalPassingSignals(t *testing.T) {
 	}
 
 	// 2. Passing tests containing "error"/"failure"/"failed" must NOT trigger ±2 signal context,
-	// and non-consecutive key=value runtime bursts must fold cleanly while keeping ==> headers.
+	// Non-consecutive duplicate messages may fold while keeping changing values and ==> headers.
 	var clLines []string
 	clLines = append(clLines, "==> [Tier 1: 1/4] Node tests")
 	for i := 0; i < 10; i++ {
@@ -2702,6 +2683,7 @@ func TestPrestripGHRunLogAndCheckLocalPassingSignals(t *testing.T) {
 		clLines = append(clLines,
 			fmt.Sprintf("OTA_HEALTH uptime_ms=%d stage=phase_%d heap=%d", 1000+i, i%4, 24000-i),
 			fmt.Sprintf("OTA_MEM stage=step_%d free=%d min=%d", i%3, 18000+i, 12000),
+			"OTA_MEM awaiting next sample",
 		)
 	}
 	clLines = append(clLines,
@@ -2712,6 +2694,9 @@ func TestPrestripGHRunLogAndCheckLocalPassingSignals(t *testing.T) {
 
 	clRaw := []byte(strings.Join(clLines, "\n"))
 	clOut := string(PrestripBuildLog(clRaw))
+	if strings.Count(clOut, "OTA_HEALTH uptime_ms=") != 70 || strings.Count(clOut, "OTA_MEM stage=") != 70 {
+		t.Fatal("distinct telemetry values must be preserved")
+	}
 	for _, stripped := range []string{
 		"Syslog persistence failure",
 		"test_resume_detects_failed_upload_0",
@@ -2735,15 +2720,7 @@ func TestPrestripGHRunLogAndCheckLocalPassingSignals(t *testing.T) {
 	}
 }
 
-func TestNormalizeCacheKeyVolatileAndLogCacheHit(t *testing.T) {
-	a := "2026-12-10T11:42:45.123Z pid=10421 /tmp/repro.esp32c6.mikQjd test ran in 2.475ms and 1.25s at 11:42:45"
-	b := "2026-12-10T11:43:19.999Z pid=29881 /tmp/repro.esp32c6.AbC9xZ test ran in 8.910ms and 3.40s at 11:43:19"
-	na := NormalizeCacheKeyVolatile(a, true)
-	nb := NormalizeCacheKeyVolatile(b, true)
-	if na != nb {
-		t.Fatalf("expected volatile normalization to match:\nna=%q\nnb=%q", na, nb)
-	}
-
+func TestLogCacheKeepsTimesAndPIDs(t *testing.T) {
 	setupIsolatedFilterEnv(t)
 	t.Setenv("OPENAI_API_KEY", "oa-test-key")
 	t.Setenv("OPENAI_BASE_URL", "https://openai.test")
@@ -2778,8 +2755,8 @@ func TestNormalizeCacheKeyVolatileAndLogCacheHit(t *testing.T) {
 	out.Reset()
 	errBuf.Reset()
 	code = RunCLI([]string{"ctx", "log"}, strings.NewReader(makeLog(25, 2222, "49.8ms")), false, &out, false, &errBuf, nil)
-	if code != 0 || oaCalls.Load() != 1 || !strings.Contains(out.String(), "cache-hit") {
-		t.Fatalf("expected 2nd log call differing only in timestamp/pid/duration to hit cache, code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
+	if code != 0 || oaCalls.Load() != 2 || strings.Contains(out.String(), "cache-hit") {
+		t.Fatalf("expected 2nd log call differing only in timestamp/pid/duration to miss cache, code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
 	}
 }
 
@@ -3073,6 +3050,7 @@ func TestAgentDocsParityContract(t *testing.T) {
 		"CTX_FILTER_NO_REWRITE",
 		"ctx-rewrite",
 		"CTX_FILTER_NO_READ_GUARD",
+		"--local-only", "--report-json", "CTX_FILTER_CAPTURE_BYTES", "CTX_FILTER_STATS", "CTX_FILTER_FALLBACK=1",
 	}
 	for _, tok := range requiredTokens {
 		if !strings.Contains(agentsDoc, tok) {
@@ -3463,7 +3441,7 @@ sys.exit(%d)'`,
 		t.Fatalf("expected --backend luna to hit shared OpenAI cache entry, code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
 	}
 
-	// 2. Failing run (exitCode=1) with identical paths but changed timestamp/PID/duration hits cache
+	// 2. Failing run (exitCode=1) with identical paths but changed timestamp/PID/duration misses cache
 	out.Reset()
 	errBuf.Reset()
 	code = RunCLI([]string{"ctx", "run", "sh", "-c", makeVolatileScript(15, 2002, "18.1ms", 1)}, strings.NewReader(""), false, &out, false, &errBuf, nil)
@@ -3474,26 +3452,28 @@ sys.exit(%d)'`,
 	out.Reset()
 	errBuf.Reset()
 	code = RunCLI([]string{"ctx", "run", "sh", "-c", makeVolatileScript(29, 3003, "44.9ms", 1)}, strings.NewReader(""), false, &out, false, &errBuf, nil)
-	if code != 1 || oaCalls.Load() != 2 || !strings.Contains(out.String(), "cache-hit") {
-		t.Fatalf("expected identical-path failing run with new timestamp/pid/duration to hit cache, code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
+	if code != 1 || oaCalls.Load() != 3 || strings.Contains(out.String(), "cache-hit") {
+		t.Fatalf("expected identical-path failing run with new timestamp/pid/duration to miss cache, code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
 	}
 
 	// 3. Different exitCode (2 vs 1) must miss cache
 	out.Reset()
 	errBuf.Reset()
 	code = RunCLI([]string{"ctx", "run", "sh", "-c", makeVolatileScript(29, 3003, "44.9ms", 2)}, strings.NewReader(""), false, &out, false, &errBuf, nil)
-	if code != 2 || oaCalls.Load() != 3 || strings.Contains(out.String(), "cache-hit") {
-		t.Fatalf("expected different exitCode (2) to miss cache (oa=3), code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
+	if code != 2 || oaCalls.Load() != 4 || strings.Contains(out.String(), "cache-hit") {
+		t.Fatalf("expected different exitCode (2) to miss cache (oa=4), code=%d oa=%d out=%q err=%q", code, oaCalls.Load(), out.String(), errBuf.String())
 	}
 }
 
 func TestPrestripStage1Fixes(t *testing.T) {
 	// 1. `PASS:` lines stripped cleanly even with error/coredump words; `PASS: 10, FAIL: 2` kept;
-	// GN/Ninja `c++`/`cc` stripped while `FAILED:` kept; benign `error=0` folded while real error kept.
+	// GN/Ninja `c++`/`cc` stripped while `FAILED:` kept; benign `error=0` does not hide changing values.
 	var lines []string
 	lines = append(lines,
 		"[146/892] c++ obj/third_party/chip/foo.o",
 		"[58/892] cc obj/bar.o",
+		"[59/892] cc obj/baz.o",
+		"[60/892] cc obj/quux.o",
 		"PASS: coredump real-PSA callback stays bounded",
 		"PASS: error handling path",
 	)
@@ -3535,8 +3515,8 @@ func TestPrestripStage1Fixes(t *testing.T) {
 			t.Fatalf("expected %q preserved in prestrip output, got:\n%s", kept, out)
 		}
 	}
-	if got := strings.Count(out, "erased=0 error=0"); got > 4 {
-		t.Fatalf("expected benign ULP_FLASH error=0 lines folded (<=4 lines incl. warning line), got %d:\n%s", got, out)
+	if got := strings.Count(out, "ULP_FLASH nonce="); got != 61 {
+		t.Fatalf("expected all 61 distinct nonces preserved, got %d:\n%s", got, out)
 	}
 
 	// 2. Signal unit edge cases
@@ -3562,7 +3542,7 @@ func TestPrestripStage1Fixes(t *testing.T) {
 		}
 	}
 
-	// 3. High-frequency (>=10x) foldable error folding vs protected ##[error] and --- FAIL:
+	// 3. Keep high-frequency diagnostics with distinct numbers, CI errors, and failing test names.
 	var burst []string
 	for i := 0; i < 110; i++ {
 		burst = append(burst, fmt.Sprintf("step_%d unique_tag_%c_%c initialized", i, 'A'+(i%26), 'a'+((i*5)%26)))
@@ -3579,11 +3559,8 @@ func TestPrestripStage1Fixes(t *testing.T) {
 	}
 
 	burstOut := string(PrestripBuildLog([]byte(strings.Join(burst, "\n"))))
-	if got := strings.Count(burstOut, "[ERROR][Peer] Counter"); got != 3 {
-		t.Fatalf("expected 20x repetitive error folded to 3 kept lines (first 2 + last 1), got %d:\n%s", got, burstOut)
-	}
-	if !strings.Contains(burstOut, "recurring log lines") {
-		t.Fatalf("expected deduplication marker in burst output, got:\n%s", burstOut)
+	if got := strings.Count(burstOut, "[ERROR][Peer] Counter"); got != 20 {
+		t.Fatalf("expected all 20 distinct counter errors preserved, got %d:\n%s", got, burstOut)
 	}
 	if got := strings.Count(burstOut, "##[error]critical ci failure line"); got != 10 {
 		t.Fatalf("expected all 10 ##[error] lines preserved, got %d", got)
@@ -3677,7 +3654,7 @@ func TestPrestripExtendedTestsKconfigAndMultiRunFolding(t *testing.T) {
 		}
 	}
 
-	// Multi-run Drain folding: 10 repeated 4-line bursts (>120 lines total) collapse without orphaned placeholders,
+	// Exact duplicate folding: 10 repeated 4-line bursts (>120 lines total) collapse without orphaned placeholders,
 	// whereas a single 50-line run retains its first + placeholder + last lines intact.
 	var multi []string
 	for i := 0; i < 100; i++ {
@@ -3686,17 +3663,17 @@ func TestPrestripExtendedTestsKconfigAndMultiRunFolding(t *testing.T) {
 	for b := 0; b < 10; b++ {
 		multi = append(multi, fmt.Sprintf("marker_block_%d", b))
 		for k := 0; k < 4; k++ {
-			multi = append(multi, fmt.Sprintf("HEARTBEAT seq=%d ms=%d", b*10+k, 1000+k))
+			multi = append(multi, "HEARTBEAT status=waiting")
 		}
 	}
 	for i := 0; i < 20; i++ {
 		multi = append(multi, fmt.Sprintf("final_tail_%d", i))
 	}
 	multiOut := string(PrestripBuildLog([]byte(strings.Join(multi, "\n"))))
-	if got := strings.Count(multiOut, "HEARTBEAT seq="); got != 3 {
+	if got := strings.Count(multiOut, "HEARTBEAT status=waiting"); got != 3 {
 		t.Fatalf("expected 10x4-line HEARTBEAT bursts collapsed to 3 lines in Pass 2, got %d:\n%s", got, multiOut)
 	}
-	if got := strings.Count(multiOut, "similar lines omitted"); got != 1 {
+	if got := strings.Count(multiOut, "identical lines omitted"); got != 1 {
 		t.Fatalf("expected only preserved first burst to keep its Pass-1 placeholder (1 total, 0 orphaned in blocks 1..9), got %d:\n%s", got, multiOut)
 	}
 	if !strings.Contains(multiOut, "recurring log lines") {
@@ -3708,13 +3685,13 @@ func TestPrestripExtendedTestsKconfigAndMultiRunFolding(t *testing.T) {
 		single = append(single, fmt.Sprintf("distinct_line_%d_%c", i, 'a'+(i%26)))
 	}
 	for k := 0; k < 50; k++ {
-		single = append(single, fmt.Sprintf("SINGLE_BURST item=%d", k))
+		single = append(single, "SINGLE_BURST item=idle")
 	}
 	for i := 0; i < 20; i++ {
 		single = append(single, fmt.Sprintf("end_tail_%d", i))
 	}
 	singleOut := string(PrestripBuildLog([]byte(strings.Join(single, "\n"))))
-	if got := strings.Count(singleOut, "SINGLE_BURST item="); got != 2 || !strings.Contains(singleOut, "[... 48 similar lines omitted ...]") {
+	if got := strings.Count(singleOut, "SINGLE_BURST item="); got != 2 || !strings.Contains(singleOut, "[... 48 identical lines omitted ...]") {
 		t.Fatalf("expected single 50-line burst to retain first/placeholder/last, got:\n%s", singleOut)
 	}
 }

@@ -132,7 +132,7 @@ func ClassifyProvider(e RawEntry, sourceProvider string) string {
 	return sourceProvider
 }
 
-// EntryCostUSD returns actual USD cost, adjusting legacy DeepSeek entries lacking "tier" for Off-Peak.
+// EntryCostUSD returns the reported or estimated USD cost, adjusting legacy DeepSeek entries lacking "tier" for Off-Peak.
 func EntryCostUSD(e RawEntry) float64 {
 	cost := e.CostUSD
 	if cost <= 0.0 || e.Tier != nil || e.provider != "deepseek" {
@@ -194,7 +194,18 @@ func ResolveEntryTier(e RawEntry) string {
 	return "-"
 }
 
-// AggregateEntries aggregates token, cost, and duration metrics across entries.
+// A zero price is valid for an unmetered target model. Reject non-finite
+// values and rates that could overflow the estimate for an int64 token count.
+func targetInputPricePerM() float64 {
+	price, err := strconv.ParseFloat(getEnvTrim("CTX_FILTER_TARGET_INPUT_PER_M"), 64)
+	if err != nil || !(price >= 0 && price <= math.MaxFloat64/math.MaxInt64) {
+		return FrontierInputPricePerM
+	}
+	return price
+}
+
+// AggregateEntries estimates avoided input for one full-output turn.
+// Retain the five-turn scenario in the v1 JSON API for compatibility.
 func AggregateEntries(entries []RawEntry) data.Aggregate {
 	var rawSum, filteredSum, prestripSum int64
 	var costSum, elapsedSum float64
@@ -211,8 +222,9 @@ func AggregateEntries(entries []RawEntry) data.Aggregate {
 		pctDirect = float64(savedDirect) / float64(rawSum) * 100.0
 	}
 	saved5x := savedDirect * 5
-	frontierDirect := float64(savedDirect) * FrontierInputPricePerM / 1_000_000.0
-	frontier5x := float64(saved5x) * FrontierInputPricePerM / 1_000_000.0
+	price := targetInputPricePerM()
+	frontierDirect := float64(savedDirect) * price / 1_000_000.0
+	frontier5x := float64(saved5x) * price / 1_000_000.0
 	avgElapsed := 0.0
 	if len(entries) > 0 {
 		avgElapsed = elapsedSum / float64(len(entries))
@@ -545,6 +557,10 @@ func LoadStatsFile(path, sourceProvider string) []RawEntry {
 			continue
 		}
 		entry.provider = ClassifyProvider(entry, sourceProvider)
+		// Older local records copied the estimated payload into API usage.
+		if entry.IsLocal || sourceProvider == "local" {
+			entry.PromptTokens, entry.CompletionTokens = 0, 0
+		}
 		entries = append(entries, entry)
 	}
 	return entries
@@ -648,8 +664,15 @@ func LoadAllStats() []RawEntry {
 
 // RecordStats writes a backend or local call entry to primary stats (or spool fallback).
 func RecordStats(mode string, res CallResult, prestripSavedTokens int, cwdOverride string, stderr io.Writer) {
-	raw := int64(res.RawTokens)
+	switch strings.ToLower(getEnvTrim("CTX_FILTER_STATS")) {
+	case "0", "false", "off", "no":
+		return
+	}
+	raw := int64(res.RawTokens) + int64(maxInt(0, prestripSavedTokens))
 	filtered := int64(res.FilteredTokens)
+	if res.Provider == "local" {
+		res.PromptTokens, res.CompletionTokens = 0, 0
+	}
 	saved := raw - filtered
 	pct := 0.0
 	if raw > 0 {
@@ -682,6 +705,7 @@ func RecordStats(mode string, res CallResult, prestripSavedTokens int, cwdOverri
 		CacheHitTokens:      int64(res.CacheHitTokens),
 		CostUSD:             roundTo(res.CostUSD, 6),
 		PrestripSavedTokens: int64(maxInt(0, prestripSavedTokens)),
+		RawIncludesPrestrip: prestripSavedTokens > 0,
 		IsLocal:             res.Provider == "local",
 		CmdSlug:             res.CmdSlug,
 	}
@@ -729,21 +753,23 @@ func RecordLocalStatsWithSlug(mode string, rawBytesLen, outBytesLen int, elapsed
 		}
 	}
 	RecordStats(mode, CallResult{
-		Provider:         "local",
-		Backend:          "ctx (local)",
-		Tier:             tier,
-		CmdSlug:          cmdSlug,
-		ElapsedS:         elapsedS,
-		RawTokens:        rawTok,
-		FilteredTokens:   filtTok,
-		PromptTokens:     rawTok,
-		CompletionTokens: filtTok,
-		CostUSD:          0.0,
+		Provider:       "local",
+		Backend:        "ctx (local)",
+		Tier:           tier,
+		CmdSlug:        cmdSlug,
+		ElapsedS:       elapsedS,
+		RawTokens:      rawTok,
+		FilteredTokens: filtTok,
+		CostUSD:        0.0,
 	}, 0, cwdOverride, stderr)
 }
 
 // BuildStatsSnapshot builds the full schema_version=1 Snapshot matching data.Snapshot.
 func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool, limit int) data.Snapshot {
+	return buildStatsSnapshot(ctx, withBalance, includePassDirect, limit, getEnvTrim("CTX_FILTER_LOCAL_ONLY") == "1")
+}
+
+func buildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool, limit int, localOnly bool) data.Snapshot {
 	entries, spoolMeta := LoadAllStatsWithMeta(false)
 	nowUTC := time.Now().UTC()
 	nowLocal := time.Now()
@@ -758,7 +784,10 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 	case "openai", "flex", "openai-flex", "luna", "openai-std":
 		defaultBackend = "openai"
 	}
-	fallbackEnabled := getEnvTrim("CTX_FILTER_FALLBACK") != "0"
+	if localOnly {
+		defaultBackend = "local"
+	}
+	fallbackEnabled := !localOnly && getEnvTrim("CTX_FILTER_FALLBACK") == "1"
 
 	byProv := map[string][]RawEntry{"openai": nil, "openrouter": nil, "deepseek": nil, "local": nil}
 	todayEntries := make([]RawEntry, 0)
@@ -869,6 +898,7 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 			SavedDirect: agg.SavedDirect,
 			PctDirect:   roundTo(agg.PctDirect, 2),
 			CostSum:     roundTo(agg.CostSum, 6),
+			NetDirect:   roundTo(agg.NetDirect, 6),
 			Net5x:       roundTo(agg.Net5x, 6),
 			OpenAI:      oaCnt,
 			OpenRouter:  orCnt,
@@ -886,7 +916,7 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 	oaCD := GetQuotaCooldown("openai")
 	orCD := GetQuotaCooldown("openrouter")
 	var balPtr *data.Balance
-	if withBalance {
+	if withBalance && !localOnly {
 		bal := FetchOpenRouterBalanceDetailed(ctx, 4*time.Second)
 		balPtr = &bal
 	}
@@ -967,7 +997,8 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 		GeneratedAt:       nowUTC.Format("2006-01-02T15:04:05Z"),
 		GeneratedLocal:    nowLocal.Format("15:04:05"),
 		Date:              today,
-		FrontierPricePerM: FrontierInputPricePerM,
+		FrontierPricePerM: targetInputPricePerM(),
+		SavingsEstimated:  true,
 		DefaultBackend:    defaultBackend,
 		FallbackEnabled:   fallbackEnabled,
 		Badges: data.Badges{
@@ -1010,13 +1041,13 @@ func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool
 		},
 		Providers: data.Providers{
 			OpenAI: data.ProviderStatus{
-				KeyOK:          GetAPIKey("OPENAI_API_KEY") != "",
+				KeyOK:          !localOnly && GetAPIKey("OPENAI_API_KEY") != "",
 				Cooldown:       ToDataCooldown("openai", oaCD),
 				FrontierDirect: totalsOA.FrontierDirect,
 				Frontier5x:     totalsOA.Frontier5x,
 			},
 			OpenRouter: data.ProviderStatus{
-				KeyOK:          GetAPIKey("OPENROUTER_API_KEY") != "",
+				KeyOK:          !localOnly && GetAPIKey("OPENROUTER_API_KEY") != "",
 				Cooldown:       ToDataCooldown("openrouter", orCD),
 				Balance:        balPtr,
 				FrontierDirect: totalsOR.FrontierDirect,
@@ -1159,7 +1190,7 @@ func ResetStats(target string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-// FormatFooter renders the compact 2-line token & cost summary printed after filtered outputs.
+// FormatFooter shows per-call estimates only. Session totals belong in stats.
 func FormatFooter(res CallResult, prestripSavedTokens int) string {
 	effRaw := int64(res.RawTokens + prestripSavedTokens)
 	filtered := int64(res.FilteredTokens)
@@ -1176,55 +1207,15 @@ func FormatFooter(res CallResult, prestripSavedTokens int) string {
 	if prestripSavedTokens > 0 {
 		prestripNote = fmt.Sprintf(" (Prestrip: -%s)", formatCommaInt64(int64(prestripSavedTokens)))
 	}
-	line1 := fmt.Sprintf(
+	return fmt.Sprintf(
 		data.Tr(
-			"[ctx: %s/%s (%s) | %.1fs | Roh: %s → Filter: %s Tok%s | Gespart: %s Tok (%.1f%%) | Cost: $%.4f]",
-			"[ctx: %s/%s (%s) | %.1fs | Raw: %s → Filtered: %s tok%s | Saved: %s tok (%.1f%%) | Cost: $%.4f]",
+			"[ctx: %s/%s (%s) | %.1fs | Schätzung · Roh: %s → Filter: %s Tok%s | Gespart: %s Tok (%.1f%%) | Kosten: $%.4f]",
+			"[ctx: %s/%s (%s) | %.1fs | Estimate · Raw: %s → Filtered: %s tok%s | Saved: %s tok (%.1f%%) | Cost: $%.4f]",
 		),
 		res.Provider, res.Backend, tier, res.ElapsedS,
 		formatCommaInt64(effRaw), formatCommaInt64(filtered), prestripNote,
 		formatSignedCommaInt64(saved), pct, res.CostUSD,
 	)
-
-	entries, _ := LoadAllStatsWithMeta(false)
-	if len(entries) == 0 {
-		return line1
-	}
-	today := time.Now().Format("2006-01-02")
-	var todayEntries, oaToday, orToday []RawEntry
-	for _, e := range entries {
-		if e.Date == today {
-			todayEntries = append(todayEntries, e)
-			switch e.provider {
-			case "openai":
-				oaToday = append(oaToday, e)
-			case "openrouter":
-				orToday = append(orToday, e)
-			}
-		}
-	}
-	totalAgg := AggregateEntries(entries)
-	todayAgg := AggregateEntries(todayEntries)
-	oaAgg := AggregateEntries(oaToday)
-	orAgg := AggregateEntries(orToday)
-
-	label := data.Tr("Aufrufe", "calls")
-	if todayAgg.Calls == 1 {
-		label = data.Tr("Aufruf", "call")
-	}
-	line2 := fmt.Sprintf(
-		data.Tr(
-			"[Daily Cost: $%.4f (O: $%.4f / OR: $%.4f, %d %s) | Heute gespart: %s Tok (~%s Tok ×5 Turns) | Netto (×5): $%+.4f",
-			"[Daily Cost: $%.4f (O: $%.4f / OR: $%.4f, %d %s) | Saved today: %s tok (~%s tok ×5 turns) | Net (×5): $%+.4f",
-		),
-		todayAgg.CostSum, oaAgg.CostSum, orAgg.CostSum, todayAgg.Calls, label,
-		formatSignedCommaInt64(todayAgg.SavedDirect), formatSignedCommaInt64(todayAgg.Saved5x), todayAgg.Net5x,
-	)
-	if totalAgg.Calls > todayAgg.Calls {
-		line2 += fmt.Sprintf(data.Tr(" | Gesamt (%d): %s Tok", " | Total (%d): %s tok"), totalAgg.Calls, formatSignedCommaInt64(totalAgg.SavedDirect))
-	}
-	line2 += "]"
-	return line1 + "\n" + line2
 }
 
 // ResolveColor returns whether ANSI colors should be used.
@@ -1357,6 +1348,10 @@ func formatOpenRouterBalanceText(c func(string, ...string) string, bal *data.Bal
 
 // RenderStats renders the plain/ANSI text statistics table for `ctx stats` and non-TTY `watch`.
 func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) string {
+	return renderStats(useColor, balance, includePassDirect, getEnvTrim("CTX_FILTER_LOCAL_ONLY") == "1")
+}
+
+func renderStats(useColor bool, balance *data.Balance, includePassDirect, localOnly bool) string {
 	c := func(text string, codes ...string) string {
 		return ansiColor(useColor, text, codes...)
 	}
@@ -1451,6 +1446,10 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 	}
 
 	out = append(out, fmt.Sprintf("%s  [%s · %s · %s]", c(data.Tr("━━ ctx-filter Statistik (OpenAI + OpenRouter + Lokal) ━━", "━━ ctx-filter Statistics (OpenAI + OpenRouter + Local) ━━"), "1", "96"), oaBadge, orBadge, locBadge))
+	out = append(out, fmt.Sprintf(data.Tr(
+		"Schätzung für einen Modellaufruf mit vollständiger Ausgabe zu $%g/1M Tokens. Netto ≈ vermiedene Eingabekosten minus Filterkosten.",
+		"Estimate for one turn with full output at $%g/1M tokens. Net ≈ avoided input cost minus filter cost.",
+	), targetInputPricePerM()))
 
 	oaModel := ResolveOpenAIModel()
 	orModel := ShortOpenRouterModelLabel(ResolveOpenRouterModel())
@@ -1491,11 +1490,11 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 			avgStr:    fmt.Sprintf("%.1fs", agg.AvgElapsedS),
 			dailyStr:  fmt.Sprintf("$%.4f", tAgg.CostSum),
 			totalStr:  fmt.Sprintf("$%.4f", agg.CostSum),
-			netStr:    fmt.Sprintf("$%+.4f", agg.Net5x),
+			netStr:    fmt.Sprintf("$%+.4f", agg.NetDirect),
 			colorCode: colorCode,
 			bold:      bold,
 			savedNeg:  agg.SavedDirect < 0,
-			netNeg:    agg.Net5x < 0,
+			netNeg:    agg.NetDirect < 0,
 		}
 	}
 
@@ -1514,7 +1513,7 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 	hdrAvg := data.Tr("Ø Zeit", "Avg Time")
 	hdrToday := data.Tr("Heute $", "Today $")
 	hdrTotal := data.Tr("Gesamt $", "Total $")
-	hdrNet := data.Tr("Netto (×5)", "Net (×5)")
+	hdrNet := data.Tr("≈ Netto", "≈ Net")
 
 	w1 := []int{
 		maxInt(10, runewidth.StringWidth(hdrBackend)),
@@ -1596,8 +1595,8 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 		model     string
 		callsStr  string
 		savStr    string
-		s5xStr    string
-		f5xStr    string
+		outStr    string
+		grossStr  string
 		costStr   string
 		netStr    string
 		colorCode string
@@ -1612,14 +1611,14 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 			model:     model,
 			callsStr:  fmt.Sprintf("%d", agg.Calls),
 			savStr:    fmt.Sprintf("%s (%.1f%%)", formatSignedCommaInt64(agg.SavedDirect), agg.PctDirect),
-			s5xStr:    "~" + formatSignedCommaInt64(agg.Saved5x),
-			f5xStr:    fmt.Sprintf("$%.4f", agg.Frontier5x),
+			outStr:    formatCommaInt64(agg.FilteredSum),
+			grossStr:  fmt.Sprintf("$%.4f", agg.FrontierDirect),
 			costStr:   fmt.Sprintf("$%.4f", agg.CostSum),
-			netStr:    fmt.Sprintf("$%+.4f", agg.Net5x),
+			netStr:    fmt.Sprintf("$%+.4f", agg.NetDirect),
 			colorCode: colorCode,
 			bold:      bold,
 			savedNeg:  agg.SavedDirect < 0,
-			netNeg:    agg.Net5x < 0,
+			netNeg:    agg.NetDirect < 0,
 		}
 	}
 
@@ -1636,8 +1635,8 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 		w2[1] = maxInt(w2[1], runewidth.StringWidth(r.model))
 		w2[2] = maxInt(w2[2], runewidth.StringWidth(r.callsStr))
 		w2[3] = maxInt(w2[3], runewidth.StringWidth(r.savStr))
-		w2[4] = maxInt(w2[4], runewidth.StringWidth(r.s5xStr))
-		w2[5] = maxInt(w2[5], runewidth.StringWidth(r.f5xStr))
+		w2[4] = maxInt(w2[4], runewidth.StringWidth(r.outStr))
+		w2[5] = maxInt(w2[5], runewidth.StringWidth(r.grossStr))
 		w2[6] = maxInt(w2[6], runewidth.StringWidth(r.costStr))
 		w2[7] = maxInt(w2[7], runewidth.StringWidth(r.netStr))
 	}
@@ -1648,10 +1647,10 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 		padRightDisplay(data.Tr("Modell", "Model"), w2[1]),
 		padLeftDisplay("Calls", w2[2]),
 		padLeftDisplay(data.Tr("Gespart (direkt)", "Saved (direct)"), w2[3]),
-		padLeftDisplay("Session (×5)", w2[4]),
-		padLeftDisplay("Frontier ×5", w2[5]),
+		padLeftDisplay(data.Tr("Filter-Tokens", "Filtered tok"), w2[4]),
+		padLeftDisplay(data.Tr("≈ Brutto", "≈ Gross"), w2[5]),
 		padLeftDisplay(data.Tr("Heute $", "Today $"), w2[6]),
-		padLeftDisplay(data.Tr("Netto (×5)", "Net (×5)"), w2[7]),
+		padLeftDisplay(data.Tr("≈ Netto", "≈ Net"), w2[7]),
 	)
 	out = append(out, c(tHdr, "2"))
 	tSep := makeSep(w2)
@@ -1679,8 +1678,8 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 			lblCol, pipe, mdlText, pipe,
 			padLeftDisplay(r.callsStr, w2[2]), pipe,
 			savCol, pipe,
-			padLeftDisplay(r.s5xStr, w2[4]), pipe,
-			padLeftDisplay(r.f5xStr, w2[5]), pipe,
+			padLeftDisplay(r.outStr, w2[4]), pipe,
+			padLeftDisplay(r.grossStr, w2[5]), pipe,
 			padLeftDisplay(r.costStr, w2[6]), pipe,
 			netCol)
 	}
@@ -1694,19 +1693,19 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 	oaTot := AggregateEntries(oaEntries)
 	orTot := AggregateEntries(orEntries)
 	locTot := AggregateEntries(locEntries)
-	oaKeyOK := GetAPIKey("OPENAI_API_KEY") != ""
-	orKeyOK := GetAPIKey("OPENROUTER_API_KEY") != ""
+	oaKeyOK := !localOnly && GetAPIKey("OPENAI_API_KEY") != ""
+	orKeyOK := !localOnly && GetAPIKey("OPENROUTER_API_KEY") != ""
 
-	oaInfo := fmt.Sprintf(data.Tr("%s %s · Gesamt-Frontier: $%.4f direkt / $%.4f (×5)", "%s %s · Total frontier: $%.4f direct / $%.4f (×5)"),
+	oaInfo := fmt.Sprintf(data.Tr("%s %s · Brutto ≈ $%.4f", "%s %s · Gross ≈ $%.4f"),
 		providerStatusBadge(useColor, oaKeyOK, oaCD),
 		c(data.Tr("· Pay-as-you-go (kein Balance-Endpunkt)", "· Pay-as-you-go (no balance endpoint)"), "90"),
-		oaTot.FrontierDirect, oaTot.Frontier5x,
+		oaTot.FrontierDirect,
 	)
 
 	orStatus := providerStatusBadge(useColor, orKeyOK, orCD)
-	orInfo := fmt.Sprintf(data.Tr("%s %s · Gesamt-Frontier: $%.4f direkt / $%.4f (×5)", "%s %s · Total frontier: $%.4f direct / $%.4f (×5)"),
+	orInfo := fmt.Sprintf(data.Tr("%s %s · Brutto ≈ $%.4f", "%s %s · Gross ≈ $%.4f"),
 		orStatus, formatOpenRouterBalanceText(c, balance),
-		orTot.FrontierDirect, orTot.Frontier5x,
+		orTot.FrontierDirect,
 	)
 
 	locMapN, locPDN, locPSN, locCacheN := 0, 0, 0, 0
@@ -1774,7 +1773,7 @@ func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) s
 	out = append(out, "")
 	out = append(out, c(fmt.Sprintf("  %-16s │ %s", data.Tr("Kontext / Status", "Context / Status"), "Details"), "2"))
 	out = append(out, c(fmt.Sprintf("  %s─┼─%s", strings.Repeat("─", 16), strings.Repeat("─", 103)), "90"))
-	frontierSummary := fmt.Sprintf(data.Tr("$%.4f direkt · $%.4f (×5 Turns) @$%.2f/1M", "$%.4f direct · $%.4f (×5 turns) @$%.2f/1M"), totalAgg.FrontierDirect, totalAgg.Frontier5x, FrontierInputPricePerM)
+	frontierSummary := fmt.Sprintf(data.Tr("Brutto ≈ $%.4f · Netto ≈ $%+.4f", "Gross ≈ $%.4f · Net ≈ $%+.4f"), totalAgg.FrontierDirect, totalAgg.NetDirect)
 	for _, row := range [][2]string{
 		{"OpenAI API", oaInfo},
 		{"OpenRouter API", orInfo},

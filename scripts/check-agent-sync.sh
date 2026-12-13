@@ -57,6 +57,11 @@ if [[ "$CI_MODE" -eq 0 ]]; then
       "openrouter" \
       "OPENROUTER_API_KEY" \
       "CTX_OPENROUTER_FALLBACK_MODELS" \
+      "CTX_FILTER_FALLBACK=1" \
+      "--local-only" \
+      "--report-json" \
+      "CTX_FILTER_CAPTURE_BYTES" \
+      "CTX_FILTER_STATS" \
       "--backend flex" \
       "ctx tee list" \
       "ctx tee search" \

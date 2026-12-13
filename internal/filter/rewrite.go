@@ -315,6 +315,10 @@ func stripTrailingMergeStderr(cmdLine string) (string, bool) {
 // chained/piped/redirected commands, already-wrapped invocations, hook-guarded commands,
 // key/signing references, and inside ctx-filter.
 func RewriteCommand(cmdLine, cwd, ctxBin string) (string, bool) {
+	return rewriteCommand(cmdLine, cwd, ctxBin, getEnvTrim("CTX_FILTER_LOCAL_ONLY") == "1")
+}
+
+func rewriteCommand(cmdLine, cwd, ctxBin string, localOnly bool) (string, bool) {
 	trimmed := strings.TrimSpace(cmdLine)
 	if trimmed == "" {
 		return cmdLine, false
@@ -345,7 +349,7 @@ func RewriteCommand(cmdLine, cwd, ctxBin string) (string, bool) {
 		if isSelfWorkspaceCWD(resolvedDir) {
 			return cmdLine, false
 		}
-		rewrittenRight, changed := RewriteCommand(restCmd, resolvedDir, ctxBin)
+		rewrittenRight, changed := rewriteCommand(restCmd, resolvedDir, ctxBin, localOnly)
 		if !changed {
 			return cmdLine, false
 		}
@@ -370,7 +374,11 @@ func RewriteCommand(cmdLine, cwd, ctxBin string) (string, bool) {
 	if bin == "" {
 		bin = "ctx"
 	}
-	return envPrefix + shellQuoteWord(bin) + " run " + rest, true
+	prefix := shellQuoteWord(bin)
+	if localOnly {
+		prefix += " --local-only"
+	}
+	return envPrefix + prefix + " run " + rest, true
 }
 
 // Quote a literal argv value for insertion into a POSIX shell command.
@@ -391,7 +399,7 @@ func resolveSelfCtxBin() string {
 }
 
 // RunRewriteCLI handles `ctx rewrite [--check] [--cwd DIR] [--bin PATH] <cmd...>`.
-func RunRewriteCLI(rest []string, stdout, stderr io.Writer) int {
+func runRewriteCLI(rest []string, stdout, stderr io.Writer, localOnly bool) int {
 	usage := data.Tr(
 		"Usage: ctx rewrite [--check] [--cwd DIR] [--bin PATH] <befehl...>",
 		"Usage: ctx rewrite [--check] [--cwd DIR] [--bin PATH] <command...>",
@@ -439,7 +447,7 @@ func RunRewriteCLI(rest []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 
-	rewritten, changed := RewriteCommand(rawCmd, cwd, ctxBin)
+	rewritten, changed := rewriteCommand(rawCmd, cwd, ctxBin, localOnly)
 	fmt.Fprintln(stdout, rewritten)
 	if checkOnly && !changed {
 		return 1
@@ -593,6 +601,10 @@ func countFileLinesBounded(path string, capLines int, capBytes int64) (lines int
 // size/line limits and should be steered toward `ctx map`, `ctx read`, `ctx log`, or `ctx tee search`.
 // Always fails open ("") on errors, missing/binary/sensitive/excluded files, or bounded slices.
 func EvaluateReadFileGuard(args map[string]any, cwd, ctxBin string) string {
+	return evaluateReadFileGuard(args, cwd, ctxBin, getEnvTrim("CTX_FILTER_LOCAL_ONLY") == "1")
+}
+
+func evaluateReadFileGuard(args map[string]any, cwd, ctxBin string, localOnly bool) string {
 	if strings.TrimSpace(os.Getenv("CTX_FILTER_NO_READ_GUARD")) == "1" {
 		return ""
 	}
@@ -688,6 +700,16 @@ func EvaluateReadFileGuard(args map[string]any, cwd, ctxBin string) string {
 	if bin == "" {
 		bin = "ctx"
 	}
+	if localOnly {
+		action := "map"
+		if isLogOrDiff {
+			action = "log"
+		}
+		return fmt.Sprintf(data.Tr(
+			"[ctx] Nutze `%s --local-only %s %s` oder begrenze den Lesezugriff auf höchstens %d Zeilen.",
+			"[ctx] Use `%s --local-only %s %s` or limit the read to at most %d lines.",
+		), shellQuoteWord(bin), action, shellQuoteWord(resolvedPath), limit)
+	}
 	base := filepath.Base(resolvedPath)
 	if strings.Contains(slashPath, "/tee/") && strings.HasSuffix(strings.ToLower(resolvedPath), ".log") {
 		return fmt.Sprintf(
@@ -725,6 +747,10 @@ func EvaluateReadFileGuard(args map[string]any, cwd, ctxBin string) string {
 // RunHookCLI implements `ctx hook <pre-tool|antigravity|claude>` reading PreToolUse JSON on stdin.
 // Always fails open (`{"decision":"allow"}` / `{}`) so invalid or non-shell payloads never block a tool call.
 func RunHookCLI(rest []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	return runHookCLI(rest, stdin, stdout, stderr, getEnvTrim("CTX_FILTER_LOCAL_ONLY") == "1")
+}
+
+func runHookCLI(rest []string, stdin io.Reader, stdout, stderr io.Writer, localOnly bool) int {
 	usage := "Usage: ctx hook <pre-tool|antigravity|claude> [--bin PATH]"
 	format := "antigravity"
 	ctxBin := resolveSelfCtxBin()
@@ -834,7 +860,7 @@ func RunHookCLI(rest []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		if skipSelf {
 			return writeAllow()
 		}
-		if reason := EvaluateReadFileGuard(args, cwd, ctxBin); reason != "" {
+		if reason := evaluateReadFileGuard(args, cwd, ctxBin, localOnly); reason != "" {
 			return writeDeny(reason)
 		}
 		return writeAllow()
@@ -854,7 +880,7 @@ func RunHookCLI(rest []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		return writeAllow()
 	}
 
-	rewritten, changed := RewriteCommand(cmdLine, cwd, ctxBin)
+	rewritten, changed := rewriteCommand(cmdLine, cwd, ctxBin, localOnly)
 	if !changed {
 		return writeAllow()
 	}

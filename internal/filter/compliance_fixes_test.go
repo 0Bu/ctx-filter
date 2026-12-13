@@ -424,9 +424,11 @@ func TestAgentUsageAuditPrecisionFixes(t *testing.T) {
 	}
 }
 
-func TestPrestripKconfigAndContainerNoise(t *testing.T) {
+func TestPrestripKconfigAndContainerDiagnostics(t *testing.T) {
 	lines := []string{
 		`-- Component directory /opt/espressif/esp-idf/components/esp_blockdev does not contain a CMakeLists.txt file. No component will be added`,
+		`[1/3] Building before git`,
+		`[2/3] Building before git`,
 		`-- git rev-parse returned 'fatal: detected dubious ownership in repository at '/opt/espressif/esp-idf'`,
 		`To add an exception for this directory, call:`,
 		``,
@@ -457,12 +459,8 @@ func TestPrestripKconfigAndContainerNoise(t *testing.T) {
 	}
 	out := string(PrestripBuildLog([]byte(strings.Join(lines, "\n"))))
 	for _, unwanted := range []string{
-		"SEC_CERT_DAC_PROVIDER",
+		"defined in multiple locations",
 		"does not contain a CMakeLists.txt",
-		"dubious ownership in repository at '/opt/",
-		"not a git repository",
-		"GIT_DISCOVERY_ACROSS_FILESYSTEM",
-		"safe.directory /opt/",
 		"/opt/espressif/esp-matter/connectedhomeip/Kconfig:903",
 	} {
 		if strings.Contains(out, unwanted) {
@@ -470,6 +468,12 @@ func TestPrestripKconfigAndContainerNoise(t *testing.T) {
 		}
 	}
 	for _, wanted := range []string{
+		"dubious ownership in repository at '/opt/",
+		"not a git repository",
+		"GIT_DISCOVERY_ACROSS_FILESYSTEM",
+		"safe.directory /opt/",
+		"warning: default on the choice symbol SEC_CERT_DAC_PROVIDER",
+		"warning: the choice symbol SEC_CERT_DAC_PROVIDER",
 		"main/app_main.cpp:42:10: error: undefined reference to 'foo'",
 		"fatal: real user repo failure in /workspace/repo",
 	} {

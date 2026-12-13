@@ -308,7 +308,7 @@ func (m Model) renderCallInspectorPane(c *data.CallEntry, outerW, outerH int) st
 	}
 	barW := maxInt(8, innerW-8)
 	bar := RenderPipelineBar(c.RawTokens, c.PrestripSavedTokens, c.FilteredTokens, barW, m.styles)
-	net5x := callNet5xUSD(*c, m.snap.FrontierPricePerM)
+	netDirect := callNetDirectUSD(*c, m.snap.FrontierPricePerM)
 
 	tsDisp := c.TS
 	if len(tsDisp) >= 19 && tsDisp[10] == 'T' {
@@ -356,7 +356,7 @@ func (m Model) renderCallInspectorPane(c *data.CallEntry, outerW, outerH int) st
 		fmt.Sprintf(data.Tr("Dauer    %s   Kosten %s", "Dur.     %s   Cost   %s"),
 			m.styleLatency(c.ElapsedS, FormatDuration(c.ElapsedS)),
 			FormatUSD(c.CostUSD)),
-		fmt.Sprintf(data.Tr("Netto×5  %s   %s", "Net×5    %s   %s"), m.renderSignedUSDStyled(net5x), enterHint),
+		fmt.Sprintf(data.Tr("≈Netto  %s   %s", "≈Net    %s   %s"), m.renderSignedUSDStyled(netDirect), enterHint),
 	)
 	for i := range lines {
 		lines[i] = ansi.Truncate(lines[i], innerW, "…")

@@ -110,7 +110,7 @@ func (m Model) renderOverviewCompPanel(outerW, innerW, outerH int) string {
 	needPct := 6 // "100.0%"
 	needDur := runewidth.StringWidth(data.Tr("Ø ZEIT", "AVG DUR"))
 	needCost := runewidth.StringWidth(data.Tr("KOSTEN", "COST"))
-	needNet := runewidth.StringWidth(data.Tr("NETTO ×5", "NET ×5"))
+	needNet := runewidth.StringWidth(data.Tr("≈ NETTO", "≈ NET"))
 
 	for i := range rawRows {
 		r := &rawRows[i]
@@ -123,7 +123,7 @@ func (m Model) renderOverviewCompPanel(outerW, innerW, outerH int) string {
 		r.pctTxt = FormatPct(r.agg.PctDirect)
 		r.durTxt = FormatDurationSmart(r.agg.AvgElapsedS)
 		r.costTxt = FormatUSDAdaptive(r.agg.CostSum)
-		r.netTxt = FormatSignedUSDAdaptive(r.agg.Net5x)
+		r.netTxt = FormatSignedUSDAdaptive(r.agg.NetDirect)
 
 		needBackend = maxInt(needBackend, runewidth.StringWidth(r.backend))
 		needModel = maxInt(needModel, runewidth.StringWidth(r.model))
@@ -168,7 +168,7 @@ func (m Model) renderOverviewCompPanel(outerW, innerW, outerH int) string {
 			PadLeft("%", pctW),
 			PadLeft(data.Tr("Ø ZEIT", "AVG DUR"), durW),
 			PadLeft(data.Tr("KOSTEN", "COST"), costW),
-			PadLeft(data.Tr("NETTO ×5", "NET ×5"), netW),
+			PadLeft(data.Tr("≈ NETTO", "≈ NET"), netW),
 		)
 	case ultraNarrow:
 		backendW, callsW, savW, pctW, costW, netW = 10, 7, 8, 6, 7, 10
@@ -186,7 +186,7 @@ func (m Model) renderOverviewCompPanel(outerW, innerW, outerH int) string {
 			PadLeft(data.Tr("GESPART", "SAVED"), savW),
 			PadLeft("%", pctW),
 			PadLeft(data.Tr("KOSTEN", "COST"), costW),
-			PadLeft(data.Tr("NETTO×5", "NET×5"), netW),
+			PadLeft(data.Tr("≈NETTO", "≈NET"), netW),
 		)
 	default:
 		backendW, modelW, callsW, savW, pctW, costW, netW = 10, 9, 8, 8, 6, 7, 10
@@ -213,7 +213,7 @@ func (m Model) renderOverviewCompPanel(outerW, innerW, outerH int) string {
 			PadLeft(data.Tr("GESPART", "SAVED"), savW),
 			PadLeft("%", pctW),
 			PadLeft(data.Tr("KOSTEN", "COST"), costW),
-			PadLeft(data.Tr("NETTO ×5", "NET ×5"), netW),
+			PadLeft(data.Tr("≈ NETTO", "≈ NET"), netW),
 		)
 	}
 
@@ -232,7 +232,7 @@ func (m Model) renderOverviewCompPanel(outerW, innerW, outerH int) string {
 				{text: r.pctTxt, fg: m.savingsColor(r.agg.PctDirect), bold: r.bold, align: 1, w: pctW},
 				{text: r.durTxt, fg: m.latencyColor(r.agg.AvgElapsedS), bold: r.bold, align: 1, w: durW},
 				{text: r.costTxt, bold: r.bold, align: 1, w: costW},
-				{text: r.netTxt, fg: m.signedColor(r.agg.Net5x), bold: true, align: 1, w: netW},
+				{text: r.netTxt, fg: m.signedColor(r.agg.NetDirect), bold: true, align: 1, w: netW},
 			}
 			lines = append(lines, m.renderStyledRow(cells, innerW, false))
 		case ultraNarrow:
@@ -251,7 +251,7 @@ func (m Model) renderOverviewCompPanel(outerW, innerW, outerH int) string {
 				{text: r.savTxt, fg: m.signedColor(float64(r.agg.SavedDirect)), bold: r.bold, align: 1, w: savW},
 				{text: r.pctTxt, fg: m.savingsColor(r.agg.PctDirect), bold: r.bold, align: 1, w: pctW},
 				{text: r.costTxt, bold: r.bold, align: 1, w: costW},
-				{text: r.netTxt, fg: m.signedColor(r.agg.Net5x), bold: true, align: 1, w: netW},
+				{text: r.netTxt, fg: m.signedColor(r.agg.NetDirect), bold: true, align: 1, w: netW},
 			}
 			lines = append(lines, m.renderStyledRow(cells, innerW, false))
 		default:
@@ -262,7 +262,7 @@ func (m Model) renderOverviewCompPanel(outerW, innerW, outerH int) string {
 				{text: r.savTxt, fg: m.signedColor(float64(r.agg.SavedDirect)), bold: r.bold, align: 1, w: savW},
 				{text: r.pctTxt, fg: m.savingsColor(r.agg.PctDirect), bold: r.bold, align: 1, w: pctW},
 				{text: r.costTxt, bold: r.bold, align: 1, w: costW},
-				{text: r.netTxt, fg: m.signedColor(r.agg.Net5x), bold: true, align: 1, w: netW},
+				{text: r.netTxt, fg: m.signedColor(r.agg.NetDirect), bold: true, align: 1, w: netW},
 			}
 			lines = append(lines, m.renderStyledRow(cells, innerW, false))
 		}

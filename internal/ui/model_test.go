@@ -83,11 +83,12 @@ func sampleSnapshot() data.Snapshot {
 	day := "0.14"
 	ft := "16:00:00"
 	return data.Snapshot{
-		SchemaVersion:   1,
-		GeneratedLocal:  "16:00:00",
-		Date:            "2026-11-25",
-		DefaultBackend:  "openrouter",
-		FallbackEnabled: true,
+		SchemaVersion:     1,
+		FrontierPricePerM: 3,
+		GeneratedLocal:    "16:00:00",
+		Date:              "2026-11-25",
+		DefaultBackend:    "openrouter",
+		FallbackEnabled:   true,
 		Badges: data.Badges{
 			OpenAI:      "FLAT",
 			OpenAIModel: "gpt-6-luna",
@@ -95,23 +96,23 @@ func sampleSnapshot() data.Snapshot {
 			Local:       "0-API",
 		},
 		Totals: data.TotalsSection{
-			All:        data.Aggregate{Calls: 14, RawSum: 105104444, FilteredSum: 6255627, SavedDirect: 98848817, PctDirect: 94.05, CostSum: 16.7839, Net5x: 1465.9483},
-			OpenRouter: data.Aggregate{Calls: 8, RawSum: 83540615, FilteredSum: 3242589, SavedDirect: 80298026, PctDirect: 96.12, CostSum: 15.8522, Net5x: 1188.6181},
-			OpenAI:     data.Aggregate{Calls: 4, RawSum: 9943047, FilteredSum: 117106, SavedDirect: 9825941, PctDirect: 98.82, CostSum: 0.9317, Net5x: 146.4574},
-			Local:      data.Aggregate{Calls: 2, RawSum: 11620782, FilteredSum: 2895932, SavedDirect: 8724850, PctDirect: 75.08, Net5x: 130.8727},
+			All:        data.Aggregate{Calls: 14, RawSum: 105104444, FilteredSum: 6255627, SavedDirect: 98848817, PctDirect: 94.05, CostSum: 16.7839, NetDirect: 1465.9483},
+			OpenRouter: data.Aggregate{Calls: 8, RawSum: 83540615, FilteredSum: 3242589, SavedDirect: 80298026, PctDirect: 96.12, CostSum: 15.8522, NetDirect: 1188.6181},
+			OpenAI:     data.Aggregate{Calls: 4, RawSum: 9943047, FilteredSum: 117106, SavedDirect: 9825941, PctDirect: 98.82, CostSum: 0.9317, NetDirect: 146.4574},
+			Local:      data.Aggregate{Calls: 2, RawSum: 11620782, FilteredSum: 2895932, SavedDirect: 8724850, PctDirect: 75.08, NetDirect: 130.8727},
 		},
 		Today: data.TodaySection{
 			Date:       "2026-11-25",
-			All:        data.Aggregate{Calls: 4, RawSum: 15000, FilteredSum: 1500, PrestripSum: 300, SavedDirect: 13500, PctDirect: 90.0, CostSum: 0.012, Net5x: 0.1905},
+			All:        data.Aggregate{Calls: 4, RawSum: 15000, FilteredSum: 1500, PrestripSum: 300, SavedDirect: 13500, PctDirect: 90.0, CostSum: 0.012, NetDirect: 0.0285, Net5x: 0.1905},
 			OpenRouter: data.Aggregate{Calls: 2},
 			OpenAI:     data.Aggregate{Calls: 1},
 			Local:      data.Aggregate{Calls: 1},
 		},
 		Last7d: data.TotalsSection{
-			All:        data.Aggregate{Calls: 10, RawSum: 500000, FilteredSum: 25000, SavedDirect: 475000, PctDirect: 95.0, CostSum: 0.42, Net5x: 6.705},
-			OpenRouter: data.Aggregate{Calls: 5, RawSum: 300000, FilteredSum: 15000, SavedDirect: 285000, PctDirect: 95.0, CostSum: 0.30, Net5x: 3.975},
-			OpenAI:     data.Aggregate{Calls: 3, RawSum: 180000, FilteredSum: 8000, SavedDirect: 172000, PctDirect: 95.6, CostSum: 0.12, Net5x: 2.46},
-			Local:      data.Aggregate{Calls: 2, RawSum: 20000, FilteredSum: 2000, SavedDirect: 18000, PctDirect: 90.0, Net5x: 0.27},
+			All:        data.Aggregate{Calls: 10, RawSum: 500000, FilteredSum: 25000, SavedDirect: 475000, PctDirect: 95.0, CostSum: 0.42, NetDirect: 6.705},
+			OpenRouter: data.Aggregate{Calls: 5, RawSum: 300000, FilteredSum: 15000, SavedDirect: 285000, PctDirect: 95.0, CostSum: 0.30, NetDirect: 3.975},
+			OpenAI:     data.Aggregate{Calls: 3, RawSum: 180000, FilteredSum: 8000, SavedDirect: 172000, PctDirect: 95.6, CostSum: 0.12, NetDirect: 2.46},
+			Local:      data.Aggregate{Calls: 2, RawSum: 20000, FilteredSum: 2000, SavedDirect: 18000, PctDirect: 90.0, NetDirect: 0.27},
 		},
 		LocalBreakdown: data.LocalBreakdown{Map: 2, PassStrip: 1, PassDirect: 1, CacheHit: 3, PrestripTotalTokens: 3000, PrestripTodayTokens: 300},
 		Providers: data.Providers{
@@ -133,8 +134,8 @@ func sampleSnapshot() data.Snapshot {
 			{Mode: "diff", Total: 1, OpenAI: 1},
 		},
 		Workspaces: []data.WorkspaceStat{
-			{Name: "alpha-repo", Calls: 8, TodayCalls: 3, SavedDirect: 9000, PctDirect: 90.0, CostSum: 0.01, Net5x: 1465.9483},
-			{Name: "beta-repo", Calls: 2, TodayCalls: 0, SavedDirect: 4500, PctDirect: 91.8, CostSum: 0.002, Net5x: 0.0655},
+			{Name: "alpha-repo", Calls: 8, TodayCalls: 3, SavedDirect: 9000, PctDirect: 90.0, CostSum: 0.01, NetDirect: 1465.9483},
+			{Name: "beta-repo", Calls: 2, TodayCalls: 0, SavedDirect: 4500, PctDirect: 91.8, CostSum: 0.002, NetDirect: 0.0655},
 		},
 		Recent: []data.CallEntry{
 			{TS: "2026-11-25T16:00:00+01:00", TSShort: "11-25 16:00:00", Provider: "openrouter", Backend: "deepseek/deepseek-v4.1-flash-1017", Mode: "run", CmdSlug: "go_test", CWD: "/tmp/alpha-repo", Workspace: "alpha-repo", RawTokens: 7000, FilteredTokens: 600, SavedTokens: 6400, SavedPct: 91.4, PrestripSavedTokens: 400, PromptTokens: 6000, CompletionTokens: 600, ElapsedS: 2.1, Tier: "DeepInfra/none", CostUSD: 0.006, FromSpool: true},
@@ -317,7 +318,7 @@ func TestFilterAndSortHelpers(t *testing.T) {
 func TestModelInteractionsAndModals(t *testing.T) {
 	m, mc := newLoadedModel(t)
 
-	// Overview: no truncation of large Net5x (+$1,465.95) & scope toggle 't'
+	// Overview: no truncation of large NetDirect (+$1,465.95) & scope toggle 't'
 	ov := m.View()
 	if !strings.Contains(ov, "+$1,465.95") {
 		t.Fatalf("expected non-truncated +$1,465.95 in overview, got:\n%s", ov)
@@ -806,7 +807,7 @@ func TestHelpModalContentAndScrolling(t *testing.T) {
 		t.Fatalf("help modal exceeded 120x48: %dx%d", lipgloss.Width(largeView), lipgloss.Height(largeView))
 	}
 	for _, needle := range []string{
-		"Net ×5",
+		"≈ Net",
 		"Pipeline bar",
 		"Sparklines",
 		"cmd_slug",
@@ -958,7 +959,7 @@ func TestTableFullWidthExpansion(t *testing.T) {
 			}
 		}
 	}
-	// Ultra-narrow 60x16 omits MODELL cleanly and keeps backend + Net5x untruncated
+	// Ultra-narrow 60x16 omits MODELL cleanly and keeps backend + NetDirect untruncated
 	next, _ = m.Update(tea.WindowSizeMsg{Width: 60, Height: 16})
 	m = next.(Model)
 	ov60 := m.View()
@@ -1020,7 +1021,7 @@ func TestWindowResizeClearsScreenAndSettles(t *testing.T) {
 				{TS: "2026-12-10T01:24:15+01:00", TSShort: "12-10 01:24:15", Provider: "openai", Backend: "gpt-6-luna", Mode: "run", CmdSlug: "go_test", Workspace: "alpha-repo", RawTokens: 5000, FilteredTokens: 500, SavedTokens: 4500, SavedPct: 90.0, ElapsedS: 1.5, Tier: "std/none", CostUSD: 0.002},
 			},
 			Workspaces: []data.WorkspaceStat{
-				{Name: "alpha-repo", Calls: 8, TodayCalls: 3, SavedDirect: 9000, PctDirect: 90.0, CostSum: 0.01, Net5x: 12.34},
+				{Name: "alpha-repo", Calls: 8, TodayCalls: 3, SavedDirect: 9000, PctDirect: 90.0, CostSum: 0.01, NetDirect: 12.34},
 			},
 		},
 	}
@@ -1401,7 +1402,7 @@ func TestComprehensiveDisplayLayoutAndAuditFixes(t *testing.T) {
 	next, _ = m.Update(tea.WindowSizeMsg{Width: 60, Height: 16})
 	m = next.(Model)
 	v60 := m.View()
-	for _, needle := range []string{"Bal $20.18", "N×5:+$0.1905", "? Help", "q Quit"} {
+	for _, needle := range []string{"Bal $20.18", "≈N:+$0.0285", "? Help", "q Quit"} {
 		if !strings.Contains(v60, needle) {
 			t.Fatalf("expected %q preserved at 60x16, got:\n%s", needle, v60)
 		}
@@ -1533,5 +1534,26 @@ func TestOverviewUsesCalendarWindowAndCloudOnlyLatency(t *testing.T) {
 	_, _, _, _, avg, _, p90, _ := m.overviewTrendSeries()
 	if avg != 1 || p90 != 0 {
 		t.Errorf("calls per day=%v cloud p90=%v", avg, p90)
+	}
+}
+
+func TestNoBalanceBlocksManualAndTimerRefresh(t *testing.T) {
+	m := NewModel(&mockClient{}, Config{NoBalance: true})
+	if m.balanceInFlight {
+		t.Fatal("startup scheduled a balance request")
+	}
+	for _, event := range []tea.Msg{tickBalanceMsg{}, runeKey('r'), runeKey('R')} {
+		next, _ := m.Update(event)
+		m = next.(Model)
+		if m.balanceInFlight || m.manualBalanceReq {
+			t.Fatalf("disabled balance refresh after %v", event)
+		}
+	}
+}
+
+func TestCallNetDirect(t *testing.T) {
+	c := data.CallEntry{SavedTokens: 500_000, CostUSD: 0.25}
+	if callNetDirectUSD(c, 3) != 1.25 || callNetDirectUSD(c, 0) != -0.25 {
+		t.Fatal("expected a single turn at the configured input price")
 	}
 }

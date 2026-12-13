@@ -96,7 +96,11 @@ func TestDiffUsesGitWithDevNullButNotAnEmptyPipe(t *testing.T) {
 		stderr.Reset()
 		code := RunCLI([]string{"ctx", mode}, pr, false, &out, false, &stderr, nil)
 		pr.Close()
-		if code != 0 || stderr.Len() != 0 || !strings.Contains(out.String(), "No diff") {
+		want := 0
+		if mode == "hygiene" {
+			want = 1
+		}
+		if code != want || stderr.Len() != 0 || !strings.Contains(out.String(), "No diff") {
 			t.Fatalf("%s with empty pipe: exit=%d, stdout=%q, stderr=%q", mode, code, &out, &stderr)
 		}
 	}

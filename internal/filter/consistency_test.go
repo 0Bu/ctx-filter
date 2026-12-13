@@ -106,7 +106,7 @@ func TestTeeListingSkipsNonArchives(t *testing.T) {
 	if err := os.WriteFile(oversized, nil, 0600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.Truncate(oversized, DefaultTeeMaxFileBytes+1); err != nil {
+	if err := os.Truncate(oversized, maxTeeArchiveBytes+1); err != nil {
 		t.Fatal(err)
 	}
 	if latest, err := resolveTeeTargetFile("latest"); err != nil || latest != path {

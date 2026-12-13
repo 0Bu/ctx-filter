@@ -7,6 +7,7 @@ type Snapshot struct {
 	GeneratedLocal          string          `json:"generated_local"`
 	Date                    string          `json:"date"`
 	FrontierPricePerM       float64         `json:"frontier_price_per_m"`
+	SavingsEstimated        bool            `json:"savings_estimated"`
 	DefaultBackend          string          `json:"default_backend"`
 	FallbackEnabled         bool            `json:"fallback_enabled"`
 	Badges                  Badges          `json:"badges"`
@@ -142,6 +143,7 @@ type WorkspaceStat struct {
 	SavedDirect int64   `json:"saved_direct"`
 	PctDirect   float64 `json:"pct_direct"`
 	CostSum     float64 `json:"cost_sum"`
+	NetDirect   float64 `json:"net_direct"`
 	Net5x       float64 `json:"net_5x"`
 	OpenAI      int     `json:"openai"`
 	OpenRouter  int     `json:"openrouter"`

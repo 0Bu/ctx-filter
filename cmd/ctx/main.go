@@ -21,7 +21,7 @@ func isTerminal(f *os.File) bool {
 }
 
 func launchTUI(cfg filter.TUIConfig) int {
-	client := filter.NewDirectClient()
+	client := filter.NewDirectClient(cfg.LocalOnly)
 	model := ui.NewModel(client, ui.Config{
 		Interval:       cfg.Interval,
 		Limit:          cfg.Limit,

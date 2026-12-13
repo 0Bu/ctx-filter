@@ -1,6 +1,6 @@
 # ctx-filter (`ctx`)
 
-Go CLI and Bubble Tea TUI pre-filter for AI coding agents. Compresses verbose build logs, test output, diffs, and large files via OpenAI (`gpt-6-luna` default/Flex) with OpenRouter fallback (`deepseek/deepseek-v4.1-flash-1017`). Note: `AGENTS.md` defines repository development rules; [`docs/AGENTS.md`](docs/AGENTS.md) is the separate copy-paste ruleset for end users running `ctx`.
+Go CLI and Bubble Tea TUI pre-filter for AI coding agents. Compresses verbose build logs, test output, diffs, and large files via OpenAI (`gpt-6-luna` default/Flex) with opt-in OpenRouter fallback (`deepseek/deepseek-v4.1-flash-1017`). Note: `AGENTS.md` defines repository development rules; [`docs/AGENTS.md`](docs/AGENTS.md) is the separate copy-paste ruleset for end users running `ctx`.
 
 ## Authorization and safety boundaries
 

@@ -69,7 +69,7 @@ const (
 	WsSortToday
 	WsSortSaved
 	WsSortCost
-	WsSortNet5x
+	WsSortNetDirect
 	WsSortName
 	wsSortCount
 )
@@ -84,8 +84,8 @@ func (s WsSort) Label() string {
 		return data.Tr("Gespart", "Saved")
 	case WsSortCost:
 		return data.Tr("Kosten", "Cost")
-	case WsSortNet5x:
-		return data.Tr("Netto ×5", "Net ×5")
+	case WsSortNetDirect:
+		return data.Tr("≈ Netto", "≈ Net")
 	case WsSortName:
 		return "Name"
 	default:
@@ -377,9 +377,9 @@ func SortWorkspacesDir(ws []data.WorkspaceStat, sortBy WsSort, reverse bool) []d
 					cmp = 1
 				}
 			}
-		case WsSortNet5x:
-			if a.Net5x != b.Net5x {
-				if a.Net5x > b.Net5x {
+		case WsSortNetDirect:
+			if a.NetDirect != b.NetDirect {
+				if a.NetDirect > b.NetDirect {
 					cmp = -1
 				} else {
 					cmp = 1

@@ -8,18 +8,18 @@ import (
 )
 
 // DirectClient implements data.Client directly in-process for stats, cooldowns, and repair-lock.
-type DirectClient struct{}
+type DirectClient struct{ localOnly bool }
 
 // NewDirectClient returns an in-process data.Client backed by internal/filter.
-func NewDirectClient() *DirectClient {
-	return &DirectClient{}
+func NewDirectClient(localOnly bool) *DirectClient {
+	return &DirectClient{localOnly: localOnly}
 }
 
 func (c *DirectClient) FetchStats(ctx context.Context, includePassDirect bool, limit int) (data.Snapshot, error) {
 	if limit < 0 {
 		limit = 0
 	}
-	return BuildStatsSnapshot(ctx, false, includePassDirect, limit), nil
+	return buildStatsSnapshot(ctx, false, includePassDirect, limit, c.localOnly), nil
 }
 
 func (c *DirectClient) FetchAudit(_ context.Context, days int) (data.AuditReport, error) {
@@ -30,6 +30,9 @@ func (c *DirectClient) FetchAudit(_ context.Context, days int) (data.AuditReport
 }
 
 func (c *DirectClient) FetchBalance(ctx context.Context) (data.Balance, error) {
+	if c.localOnly {
+		return data.Balance{}, nil
+	}
 	return FetchOpenRouterBalanceDetailed(ctx, 8*time.Second), nil
 }
 

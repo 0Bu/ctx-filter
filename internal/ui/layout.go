@@ -504,6 +504,6 @@ func computeWsColHits(contentStartX, innerW int) []colHit {
 	if cols.showCost {
 		add(cols.costW, int(WsSortCost))
 	}
-	add(cols.netW, int(WsSortNet5x))
+	add(cols.netW, int(WsSortNetDirect))
 	return hits
 }
