@@ -132,6 +132,11 @@ func TestReportRetainsEvidenceAndExitStatus(t *testing.T) {
 	if rc != 0 || json.Unmarshal([]byte(out), &r) != nil || !r.Truncated || r.SignalCount != 2 {
 		t.Fatalf("gap: rc=%d out=%.500q err=%q", rc, out, err)
 	}
+	rc, out, err = policyCLI("tests/test_store.py:41: AssertionError: currency mismatch\nValueError: bad input\nNullPointerException: boom\n", "--local-only", "log", "--report-json")
+	r = logReport{}
+	if rc != 0 || json.Unmarshal([]byte(out), &r) != nil || r.SignalCount != 3 || len(r.Evidence) != 3 {
+		t.Fatalf("typed exceptions: rc=%d out=%.500q err=%q", rc, out, err)
+	}
 }
 
 func TestHygieneRequiresExplicitCleanIncludingCache(t *testing.T) {

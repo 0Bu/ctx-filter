@@ -84,3 +84,10 @@ func TestShellTranscriptAuditRequiresExplicitDirectory(t *testing.T) {
 		t.Fatalf("expected only the explicitly selected recent file: %+v", got)
 	}
 }
+
+func TestTranscriptCommandUnwrapsSpacedShellPath(t *testing.T) {
+	got := transcriptCommand([]any{"/opt/my tools/bash", "-lc", "ctx --local-only run go test ./..."})
+	if got != "ctx --local-only run go test ./..." {
+		t.Fatalf("expected unwrapped shell command, got %q", got)
+	}
+}

@@ -88,7 +88,7 @@ var (
 	reGHBoilerplateStep = regexp.MustCompile(`^(?:Set up job|Complete job|Post Run actions/checkout)\b`)
 	// Explicit diagnostics take priority even when a line starts with a
 	// progress prefix. A source file named error.c is not itself a diagnostic.
-	reDiagnostic = regexp.MustCompile(`(?i)##\[(?:error|warning)\]|\b(?:fatal|error|warning|failed|panic|exception)(?:\s+\w+\d+)?:|:\d+:\d+:\s|:\d+:\s*(?:note|remark):`)
+	reDiagnostic = regexp.MustCompile(`(?i)##\[(?:error|warning)\]|\b(?:fatal|error|warning|failed|panic|exception)(?:\s+\w+\d+)?:|:\d+:\d+:\s|:\d+:\s*(?:note|remark):|(?-i:\b[A-Z][A-Za-z0-9_]*(?:Error|Exception):)`)
 	reLogSignal  = regexp.MustCompile(
 		`(?i)(?::\d+:\d*:\s*(?:error|warning|note):|\b(?:error|warning|failed|failure|fatal|panic|` +
 			`assert(?:ion)?|exception|traceback|undefined reference|multiple definition|` +

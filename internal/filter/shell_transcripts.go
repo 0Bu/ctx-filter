@@ -131,7 +131,7 @@ func transcriptCommand(argv []any) string {
 		words[i] = shellQuoteWord(s)
 	}
 	if len(argv) >= 3 && (argv[1] == "-c" || argv[1] == "-lc") {
-		switch filepath.Base(words[0]) {
+		switch filepath.Base(argv[0].(string)) {
 		case "sh", "bash", "zsh":
 			return argv[2].(string)
 		}

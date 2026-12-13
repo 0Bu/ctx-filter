@@ -50,12 +50,37 @@ func TestPrestripNeverTreatsDiagnosticsAsProgress(t *testing.T) {
 		"ccache: fatal error C1001: internal compiler error",
 		"test_file.c:3: warning: implicit declaration",
 		"--- PASS: broken.c:4: error: diagnostic from child process",
+		"tests/test_store.py:41: AssertionError: currency mismatch",
+		"ValueError: invalid port",
+		"TypeError: cannot read properties of undefined",
+		"java.lang.NullPointerException: missing tenant",
 	} {
 		log := strings.Repeat("[1/2] Building file.c\n", 125) + diagnostic + "\rok\n"
 		got := string(PrestripBuildLog([]byte(log)))
 		if !strings.Contains(got, diagnostic) || strings.Count(got, "Building file.c") > 2 {
 			t.Errorf("expected diagnostic with bounded context for %q, got %q", diagnostic, got)
 		}
+		if !isRealLogSignal(diagnostic) {
+			t.Errorf("expected isRealLogSignal(%q) == true", diagnostic)
+		}
+	}
+	for _, nonDiagnostic := range []string{
+		"PASS: test_raises_AssertionError",
+		"tests/test_api.py::test_value_error PASSED [ 10%]",
+		"compiling error.c",
+		"Error: 0",
+		"AssertionError_helper.py",
+	} {
+		if isRealLogSignal(nonDiagnostic) {
+			t.Errorf("expected isRealLogSignal(%q) == false", nonDiagnostic)
+		}
+	}
+	// Middle exception diagnostics survive trimLogForModel selection.
+	const pyMid = "tests/test_store.py:41: AssertionError: currency mismatch\n"
+	pad := strings.Repeat("data line\n", 26000)
+	trimmed := TrimBytes([]byte("start\n"+pad+pyMid+pad+"done\n"), MaxInputBytes, true)
+	if !strings.Contains(trimmed, pyMid) {
+		t.Fatalf("expected middle AssertionError retained by TrimBytes")
 	}
 	ghLog := strings.Repeat("build\tSet up job\t2026-01-01T12:00:00Z runner\n", 6) +
 		"build\tSet up job\t2026-01-01T12:00:00Z " + gitFatal
