@@ -728,6 +728,41 @@ func classifyReadFileCategory(path string) (excluded bool, category string, isLo
 	return false, "code_or_doc", false
 }
 
+func isPureResearchSubagent(typeName, role string) bool {
+	tName := strings.ToLower(strings.TrimSpace(typeName))
+	roleLow := strings.ToLower(strings.TrimSpace(role))
+	for _, ex := range []string{
+		"repair", "edit", "fix", "crypto", "ble", "ota",
+		"review", "audit", "safety", "security", "checker", "verifier",
+	} {
+		if strings.Contains(roleLow, ex) {
+			return false
+		}
+	}
+	return tName == "research" ||
+		strings.Contains(roleLow, "research") ||
+		strings.Contains(roleLow, "survey") ||
+		strings.Contains(roleLow, "log")
+}
+
+func isAuditExemptReadPath(targetPath string, sessionInSelfRepo bool) bool {
+	if targetPath == "" {
+		return false
+	}
+	if isSelfWorkspaceCWD(targetPath) {
+		return true
+	}
+	sl := filepath.ToSlash(filepath.Clean(targetPath))
+	low := strings.ToLower(sl)
+	if strings.Contains(sl, "/.gemini/antigravity/brain/") && strings.HasSuffix(low, ".md") {
+		return true
+	}
+	if sessionInSelfRepo && strings.Contains(sl, "/.gemini/antigravity/brain/") && strings.Contains(sl, "/.system_generated/") {
+		return true
+	}
+	return false
+}
+
 func buildCoachingSignals(a AgentUsageAudit) []string {
 	var sigs []string
 	if a.LegacyNameCalls > 0 {
@@ -1188,15 +1223,10 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 
 				case "invoke_subagent":
 					out.SubagentInvocations++
-					tName := strings.ToLower(unquoteTranscriptArg(tc.Args, "TypeName"))
-					roleLow := strings.ToLower(unquoteTranscriptArg(tc.Args, "Role"))
+					tName := unquoteTranscriptArg(tc.Args, "TypeName")
+					role := unquoteTranscriptArg(tc.Args, "Role")
 					modelLow := strings.ToLower(unquoteTranscriptArg(tc.Args, "Model"))
-					isResearchRole := tName == "research" ||
-						((strings.Contains(roleLow, "research") || strings.Contains(roleLow, "survey") || strings.Contains(roleLow, "log")) &&
-							!strings.Contains(roleLow, "repair") && !strings.Contains(roleLow, "edit") &&
-							!strings.Contains(roleLow, "fix") && !strings.Contains(roleLow, "crypto") &&
-							!strings.Contains(roleLow, "ble") && !strings.Contains(roleLow, "ota"))
-					if isResearchRole && (modelLow == "" || modelLow == "inherit" || modelLow == "pro") {
+					if isPureResearchSubagent(tName, role) && (modelLow == "" || modelLow == "inherit" || modelLow == "pro") {
 						out.ResearchNonFlashSub++
 					}
 				}
@@ -1243,7 +1273,7 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 					if err1 == nil && err2 == nil && endLn >= startLn {
 						lineSpan := endLn - startLn + 1
 						excluded, cat, isLogOrDiff := classifyReadFileCategory(targetPath)
-						if !excluded {
+						if !excluded && !isAuditExemptReadPath(targetPath, sessionInSelfRepo) {
 							thresh := 300
 							if isLogOrDiff {
 								thresh = 200

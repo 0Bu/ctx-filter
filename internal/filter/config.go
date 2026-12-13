@@ -20,7 +20,7 @@ import (
 )
 
 const (
-	Version        = "3.4.0"
+	Version        = "3.4.1"
 	DefaultBackend = "openai"
 
 	DefaultQuotaCooldownS  = 1800.0
@@ -62,6 +62,7 @@ Regeln:
 - Keine Höflichkeitsfloskeln, keine Einleitung, kein Fazit.
 - Nenne bei Logs/Builds exakt: Fehlertyp, Datei:Zeile, Ursache und relevanten Log-Ausschnitt (max. 15-25 Zeilen gesamt).
 - Nenne bei Diffs nur die semantischen Änderungen pro Datei und offensichtliche Risiken.
+- Begrenze Datei-Zusammenfassungen und -Abfragen (read) auf das Wesentliche mit exakten Datei:Zeile-Angaben (max. 25-40 Zeilen gesamt; keine langen Code-Zitate wiederholen).
 - Antworte technisch präzise auf Deutsch (Code/Fehlermeldungen im Original belassen).`
 
 	SystemPrompt = SystemPromptDE
@@ -72,6 +73,7 @@ Rules:
 - No pleasantries, no introduction, no conclusion.
 - For logs/builds, state exact error type, file:line, root cause, and relevant log excerpt (max 15-25 lines total).
 - For diffs, state only semantic changes per file and obvious risks.
+- Keep file summaries and queries (read) concise with exact file:line references (max 25-40 lines total; do not repeat long code blocks).
 - Reply concisely and technically in English (keep original code/error messages intact).`
 
 	UsageTextDE = `Usage: ctx [--version] [--backend openai|flex|luna|openrouter|or] [--no-fallback] [tui|watch [--all] [--interval D] [--limit N] [--no-balance] | stats [--audit [--days N]] [--balance-only | --json [--limit N]] [--all] [--no-balance] [--no-color|--color] [--drain-spool] [--clear-cooldown [openai|openrouter|all]] [--reset [openai|openrouter|deepseek|local|all]] | repair-lock <acquire|heartbeat|release|wait|status|clear-cache> | tee <list|search> [...] | rewrite [--check] <cmd...> | hook <pre-tool|antigravity|claude> | map [<pfad>...] [--max-lines N] | run <cmd...> | read [-q "Frage"] <datei...> | hygiene [git-diff-args...] | log [-q "Frage"] [<datei...>] | diff [git-diff-args...] | commit | ask]` + "\n" +

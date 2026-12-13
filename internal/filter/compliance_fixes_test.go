@@ -435,6 +435,8 @@ func TestPrestripKconfigAndContainerNoise(t *testing.T) {
 		`To add an exception for this directory, call:`,
 		``,
 		`	git config --global --add safe.directory /opt/espressif/esp-idf`,
+		`-- git rev-parse returned 'fatal: not a git repository (or any parent up to mount point /)` + ``,
+		`Stopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).`,
 		`warning: default on the choice symbol SEC_CERT_DAC_PROVIDER (defined at /opt/espressif/esp-matter/Kconfig:903) will have no effect`,
 		`warning: the choice symbol SEC_CERT_DAC_PROVIDER (defined at /opt/espressif/esp-matter/Kconfig:903) is defined with a prompt outside the choice`,
 		`info: INFO: Symbol SEC_CERT_DAC_PROVIDER defined in multiple locations (see below). Please check if this is a correct behavior or a random name match:`,
@@ -458,6 +460,8 @@ func TestPrestripKconfigAndContainerNoise(t *testing.T) {
 		"SEC_CERT_DAC_PROVIDER",
 		"does not contain a CMakeLists.txt",
 		"dubious ownership in repository at '/opt/",
+		"not a git repository",
+		"GIT_DISCOVERY_ACROSS_FILESYSTEM",
 		"safe.directory /opt/",
 		"/opt/espressif/esp-matter/connectedhomeip/Kconfig:903",
 	} {
@@ -472,5 +476,126 @@ func TestPrestripKconfigAndContainerNoise(t *testing.T) {
 		if !strings.Contains(out, wanted) {
 			t.Fatalf("expected real signal %q preserved, got:\n%s", wanted, out)
 		}
+	}
+}
+
+func TestAuditSubagentAndReadParityFixes(t *testing.T) {
+	tmpRoot := t.TempDir()
+	tRoot := filepath.Join(tmpRoot, "brain")
+	t.Setenv("CTX_FILTER_TRANSCRIPTS_DIR", tRoot)
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+
+	quoteArg := func(s string) string {
+		b, _ := json.Marshal(s)
+		return string(b)
+	}
+	makeLine := func(v any) string {
+		b, _ := json.Marshal(v)
+		return string(b)
+	}
+
+	// Session 1: external repo -> test subagent exclusions + positive detections + read exemptions vs real large reads
+	convExt := filepath.Join(tRoot, "conv-ext", ".system_generated", "logs")
+	if err := os.MkdirAll(convExt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	extLines := []string{
+		// Excluded review/audit/safety/checker/crypto subagents even with TypeName="research" and Model="inherit" -> 0
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "invoke_subagent", "args": map[string]any{"TypeName": quoteArg("research"), "Role": quoteArg("Heap Safety Reviewer"), "Model": quoteArg("inherit")}},
+				{"name": "invoke_subagent", "args": map[string]any{"TypeName": quoteArg("research"), "Role": quoteArg("Vehicle Command Auditor"), "Model": quoteArg("inherit")}},
+				{"name": "invoke_subagent", "args": map[string]any{"TypeName": quoteArg("research"), "Role": quoteArg("Doc Drift Checker"), "Model": quoteArg("inherit")}},
+				{"name": "invoke_subagent", "args": map[string]any{"TypeName": quoteArg("research"), "Role": quoteArg("Crypto BLE Researcher"), "Model": quoteArg("inherit")}},
+				// Pure research/survey/log subagents without flash -> 2
+				{"name": "invoke_subagent", "args": map[string]any{"TypeName": quoteArg("research"), "Role": quoteArg("Shard A Plan Researcher"), "Model": quoteArg("inherit")}},
+				{"name": "invoke_subagent", "args": map[string]any{"TypeName": quoteArg("self"), "Role": quoteArg("Log Survey"), "Model": quoteArg("")}},
+			},
+		}),
+		// Large read_file calls:
+		// 1) brain/*.md -> exempt
+		// 2) self-repo ctx-filter file -> exempt
+		// 3) external repo .hpp (>300 lines) -> counted
+		// 4) external output.txt (>200 lines) -> counted
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "read_file", "args": map[string]any{"Path": quoteArg("/home/user/.gemini/antigravity/brain/conv-ext/plan.md")}},
+				{"name": "read_file", "args": map[string]any{"Path": quoteArg("/home/user/Projects/ctx-filter/internal/filter/cli.go")}},
+				{"name": "read_file", "args": map[string]any{"Path": quoteArg("/home/user/Projects/other-repo/include/device.hpp")}},
+				{"name": "read_file", "args": map[string]any{"Path": quoteArg("/home/user/Projects/other-repo/output.txt")}},
+			},
+		}),
+		makeLine(map[string]any{"type": "GENERIC", "content": "Showing lines 1-420 of 420"}),
+		makeLine(map[string]any{"type": "GENERIC", "content": "Showing lines 1-350 of 800"}),
+		makeLine(map[string]any{"type": "GENERIC", "content": "Showing lines 1-397 of 397"}),
+		makeLine(map[string]any{"type": "GENERIC", "content": "Showing lines 1-240 of 240"}),
+	}
+	if err := os.WriteFile(filepath.Join(convExt, "transcript.jsonl"), []byte(strings.Join(extLines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Session 2: self-repo session reading its own .system_generated step output -> exempt
+	convSelf := filepath.Join(tRoot, "conv-self", ".system_generated", "logs")
+	if err := os.MkdirAll(convSelf, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	selfLines := []string{
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "read_file", "args": map[string]any{"Path": quoteArg("/home/user/Projects/ctx-filter/internal/filter/audit.go")}},
+				{"name": "read_file", "args": map[string]any{"Path": quoteArg("/home/user/.gemini/antigravity/brain/conv-self/.system_generated/steps/1/output.txt")}},
+			},
+		}),
+		makeLine(map[string]any{"type": "GENERIC", "content": "Showing lines 1-420 of 530"}),
+		makeLine(map[string]any{"type": "GENERIC", "content": "Showing lines 1-243 of 243"}),
+	}
+	if err := os.WriteFile(filepath.Join(convSelf, "transcript.jsonl"), []byte(strings.Join(selfLines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	au := BuildAgentUsageAudit(24)
+	if au.ResearchNonFlashSub != 2 {
+		t.Fatalf("expected ResearchNonFlashSub=2 (excluding review/audit/safety/checker/crypto), got %d", au.ResearchNonFlashSub)
+	}
+	if au.LargeReadFileCalls != 2 {
+		t.Fatalf("expected LargeReadFileCalls=2 (excluding ctx-filter, brain/*.md, self-repo step output), got %d (%+v)", au.LargeReadFileCalls, au.LargeReadCategories)
+	}
+}
+
+func TestReadPromptBoundsAndCustomQuestion(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	if !strings.Contains(SystemPromptDE, "25-40 Zeilen") {
+		t.Fatalf("expected SystemPromptDE to include 25-40 line cap for read")
+	}
+	if !strings.Contains(SystemPromptEN, "25-40 lines") {
+		t.Fatalf("expected SystemPromptEN to include 25-40 line cap for read")
+	}
+
+	tmp := t.TempDir()
+	bigFile := filepath.Join(tmp, "large.go")
+	var sb strings.Builder
+	sb.WriteString("package p\n")
+	for i := 0; i < 200; i++ {
+		fmt.Fprintf(&sb, "func Fn%d() int { return %d }\n", i, i)
+	}
+	if err := os.WriteFile(bigFile, []byte(sb.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, defQ, passOK, err := BuildReadPayload([]string{bigFile}, MaxInputBytes)
+	if err != nil || passOK {
+		t.Fatalf("expected large file non-passthrough read, got passOK=%v err=%v", passOK, err)
+	}
+	if !strings.Contains(defQ, "25-40") {
+		t.Fatalf("expected default read prompt to include 25-40 line bound, got %q", defQ)
+	}
+
+	custom := "Welche Funktion liefert 42?"
+	_, gotQ, _, err := BuildReadPayload([]string{"-q", custom, bigFile}, MaxInputBytes)
+	if err != nil || gotQ != custom {
+		t.Fatalf("expected custom -q question preserved verbatim (%q), got %q (err=%v)", custom, gotQ, err)
 	}
 }

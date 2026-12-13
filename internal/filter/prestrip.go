@@ -52,6 +52,8 @@ var (
 			`|fatal: detected dubious ownership in repository at '/opt/` +
 			`|To add an exception for this directory, call:$` +
 			`|git config --global --add safe\.directory\s+/opt/` +
+			`|--\s+git rev-parse returned 'fatal: not a git repository\b` +
+			`|Stopping at filesystem boundary \(GIT_DISCOVERY_ACROSS_FILESYSTEM not set\)\.$` +
 			`|\*\s+\[new tag\]\s+)` +
 			`|^Start\s+\d+:\s+\S+$` +
 			`|^\d+/\d+\s+Test\s+#\d+:.*\s+Passed\s+\d+(?:\.\d+)?\s+sec$` +
@@ -1230,8 +1232,8 @@ func BuildReadPayload(rest []string, maxBytes int) ([]byte, string, bool, error)
 	finalQ := question
 	if finalQ == "" {
 		finalQ = data.Tr(
-			"Fasse Inhalt, Struktur, wichtige Symbole/Befunde und etwaige Probleme mit exakten Datei:Zeile-Angaben kompakt zusammen.",
-			"Summarize contents, structure, key symbols/findings, and any issues with exact file:line references compactly.",
+			"Fasse Inhalt, Struktur, wichtige Symbole/Befunde und etwaige Probleme mit exakten Datei:Zeile-Angaben kompakt zusammen (max. 25-40 Zeilen).",
+			"Summarize contents, structure, key symbols/findings, and any issues with exact file:line references compactly (max 25-40 lines).",
 		)
 	}
 	if passthroughOK {
