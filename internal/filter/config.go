@@ -138,8 +138,8 @@ var (
 		"ask":     "low",
 	}
 
-	rePrivateKey    = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)`)
-	rePrivateKeyEnd = regexp.MustCompile(`-----END [A-Z0-9 ]*PRIVATE KEY-----`)
+	rePrivateKey    = regexp.MustCompile(`-----BEGIN [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----|\z)`)
+	rePrivateKeyEnd = regexp.MustCompile(`-----END [A-Z0-9 ]*PRIVATE KEY(?: BLOCK)?-----`)
 	reOpenAIKey     = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{20,}\b`)
 	reGitHubTok     = regexp.MustCompile(`\bgh[pousr]_[A-Za-z0-9_]{20,}\b`)
 	reGitHubPAT     = regexp.MustCompile(`\bgithub_pat_[A-Za-z0-9_]{20,}\b`)
@@ -147,11 +147,12 @@ var (
 	reAWSKey        = regexp.MustCompile(`\b(AKIA|ASIA)[0-9A-Z]{16}\b`)
 	reSlackTok      = regexp.MustCompile(`\bxox[baprs]-[A-Za-z0-9-]{10,}\b`)
 	reJWT           = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{3,}\b`)
-	reURLCreds      = regexp.MustCompile(`(?i)(https?://)[^@\s/?#]+(@)`)
+	reURLCreds      = regexp.MustCompile(`(?i)((?:https?|ftps?|sftp|ssh|wss?|postgres(?:ql)?|mysql|mariadb|rediss?|amqps?|mqtts?|mongodb(?:\+srv)?|ldaps?)://)[^@\s/?#'",)}\]<>]+(@)`)
 	reBearer        = regexp.MustCompile(`(?i)\bBearer\s+[A-Za-z0-9._+/=-]{20,}`)
+	reBasicAuth     = regexp.MustCompile(`(?i)\b(Authorization["']?\s*:\s*["']?Basic)\s+[A-Za-z0-9+/=]{8,}`)
 
 	reHookGuarded = regexp.MustCompile(
-		`(?:^|[\s/])(?:espsecure(?:\.py)?|python3?\s+-m\s+espsecure)\b` +
+		`\b(?:espsecure(?:\.py)?|python3?(?:\.\d+)*\s+(?:-\S+\s+)*-m\s+espsecure)\b` +
 			`|\bgh\s+(?:\S+\s+)*pr\s+(?:merge|create)\b` +
 			`|\bgit\s+(?:\S+\s+)*push\b`,
 	)
@@ -419,9 +420,44 @@ func InferCWD(hintPaths []string) string {
 	return cwd
 }
 
+func containsASCIIFold(s, needleLower string) bool {
+	n := len(needleLower)
+	if n == 0 || len(s) < n {
+		return false
+	}
+	first := needleLower[0]
+	firstUpper := first
+	if first >= 'a' && first <= 'z' {
+		firstUpper = first - ('a' - 'A')
+	}
+	for i := 0; i <= len(s)-n; i++ {
+		c := s[i]
+		if c != first && c != firstUpper {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			b := s[i+j]
+			if b >= 'A' && b <= 'Z' {
+				b += 'a' - 'A'
+			}
+			if b != needleLower[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
 // RedactSecrets masks obvious API keys, tokens, JWTs, URL credentials, and PEM keys before cloud upload.
 func RedactSecrets(text string) string {
-	text = rePrivateKey.ReplaceAllString(text, "[REDACTED_PRIVATE_KEY]")
+	if strings.Contains(text, "-----BEGIN ") {
+		text = rePrivateKey.ReplaceAllString(text, "[REDACTED_PRIVATE_KEY]")
+	}
 	// A tail sample can start inside a key, leaving only the closing marker.
 	if strings.Contains(text, "-----END ") {
 		if ends := rePrivateKeyEnd.FindAllStringIndex(text, -1); len(ends) > 0 {
@@ -435,8 +471,15 @@ func RedactSecrets(text string) string {
 	text = reAWSKey.ReplaceAllString(text, "${1}[REDACTED]")
 	text = reSlackTok.ReplaceAllString(text, "xox-[REDACTED]")
 	text = reJWT.ReplaceAllString(text, "[REDACTED_JWT]")
-	text = reURLCreds.ReplaceAllString(text, "${1}[REDACTED]${2}")
-	text = reBearer.ReplaceAllString(text, "Bearer [REDACTED]")
+	if strings.Contains(text, "://") && strings.ContainsRune(text, '@') {
+		text = reURLCreds.ReplaceAllString(text, "${1}[REDACTED]${2}")
+	}
+	if containsASCIIFold(text, "bearer") {
+		text = reBearer.ReplaceAllString(text, "Bearer [REDACTED]")
+	}
+	if strings.ContainsRune(text, ':') && containsASCIIFold(text, "authorization") {
+		text = reBasicAuth.ReplaceAllString(text, "${1} [REDACTED]")
+	}
 	return text
 }
 
@@ -853,16 +896,19 @@ func SafeErrorStr(err error, secret string) string {
 
 // IsSensitivePath returns true for files that must never be read or uploaded to cloud backends.
 func IsSensitivePath(path string) bool {
-	name := strings.ToLower(filepath.Base(path))
-	for _, ext := range []string{".pem", ".key", ".p12", ".pfx", ".kdbx", ".env"} {
+	norm := strings.ReplaceAll(strings.TrimSpace(path), "\\", "/")
+	name := strings.ToLower(strings.TrimSpace(filepath.Base(norm)))
+	for _, ext := range []string{".pem", ".key", ".p12", ".pfx", ".p8", ".jks", ".keystore", ".kdbx", ".env"} {
 		if strings.HasSuffix(name, ext) {
 			return true
 		}
 	}
-	if strings.HasPrefix(name, ".env") || strings.Contains(name, "credentials") || name == "sdkconfig.local" || name == ".netrc" || name == ".zprofile" {
+	if strings.HasPrefix(name, ".env") || strings.Contains(name, "credentials") ||
+		name == "sdkconfig.local" || name == ".netrc" || name == ".zprofile" ||
+		name == ".npmrc" || name == ".pypirc" || name == ".pgpass" || name == ".htpasswd" {
 		return true
 	}
-	for _, pref := range []string{"id_rsa", "id_ed25519", "id_ecdsa", "wake-capture-"} {
+	for _, pref := range []string{"id_rsa", "id_ed25519", "id_ecdsa", "id_dsa", "wake-capture-"} {
 		if strings.HasPrefix(name, pref) {
 			return true
 		}
@@ -873,7 +919,510 @@ func IsSensitivePath(path string) bool {
 	return false
 }
 
+func heredocLineInvokesShell(line string) bool {
+	fields := strings.FieldsFunc(line, func(r rune) bool {
+		switch r {
+		case ' ', '\t', ';', '|', '&', '(', ')', '<', '>':
+			return true
+		default:
+			return false
+		}
+	})
+	for _, tok := range fields {
+		base := strings.ToLower(filepath.Base(strings.Trim(tok, `"'`)))
+		switch {
+		case base == "sh" || base == "bash" || base == "zsh" || base == "dash" ||
+			base == "eval" || base == "source" || base == "." ||
+			base == "python" || strings.HasPrefix(base, "python3"):
+			return true
+		}
+	}
+	return false
+}
+
+// splitGuardedShellChunks splits a POSIX shell command into individual command chunks,
+// tracking quote nesting across subshells, $(...) command substitutions, and backticks.
+func splitGuardedShellChunks(cmd string) []string {
+	s := stripHeredocBodiesFiltered(cmd, heredocLineInvokesShell)
+	type shellNest struct {
+		inDouble bool
+		kind     byte // '(' for $(...), 'p' for subshell (...), '`' for backticks
+	}
+	var chunks []string
+	var cur strings.Builder
+	var stack []shellNest
+	inSingle := false
+	inDouble := false
+	escaped := false
+
+	flush := func() {
+		if c := strings.TrimSpace(cur.String()); c != "" {
+			chunks = append(chunks, c)
+		}
+		cur.Reset()
+	}
+
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if escaped {
+			cur.WriteByte(ch)
+			escaped = false
+			continue
+		}
+		if ch == '\\' && !inSingle {
+			cur.WriteByte(ch)
+			escaped = true
+			continue
+		}
+		if ch == '\'' && !inDouble {
+			inSingle = !inSingle
+			cur.WriteByte(ch)
+			continue
+		}
+		if ch == '"' && !inSingle {
+			inDouble = !inDouble
+			cur.WriteByte(ch)
+			continue
+		}
+		if !inSingle {
+			if ch == '`' {
+				flush()
+				if len(stack) > 0 && stack[len(stack)-1].kind == '`' {
+					top := stack[len(stack)-1]
+					stack = stack[:len(stack)-1]
+					inDouble = top.inDouble
+				} else {
+					stack = append(stack, shellNest{inDouble: inDouble, kind: '`'})
+					inDouble = false
+				}
+				continue
+			}
+			if ch == '$' && i+1 < len(s) && s[i+1] == '(' {
+				flush()
+				stack = append(stack, shellNest{inDouble: inDouble, kind: '('})
+				inDouble = false
+				i++
+				continue
+			}
+		}
+		if !inSingle && !inDouble {
+			switch ch {
+			case ';', '\n', '\r', '|', '&':
+				flush()
+				continue
+			case '(':
+				flush()
+				stack = append(stack, shellNest{inDouble: false, kind: 'p'})
+				continue
+			case ')':
+				flush()
+				if len(stack) > 0 && (stack[len(stack)-1].kind == '(' || stack[len(stack)-1].kind == 'p') {
+					top := stack[len(stack)-1]
+					stack = stack[:len(stack)-1]
+					inDouble = top.inDouble
+				}
+				continue
+			}
+		}
+		cur.WriteByte(ch)
+	}
+	flush()
+	return chunks
+}
+
+func expandEnvSplitString(val string, tail []string) []string {
+	_, subWords, ok := splitShellWords(val)
+	if !ok {
+		subWords = strings.Fields(val)
+	}
+	return append(append([]string(nil), subWords...), tail...)
+}
+
+func unwrapGuardCommandTokens(toks []string) []string {
+	cur := toks
+	for len(cur) > 0 {
+		// Expand `env -S "..."` / `env -iS "..."` / `env --split-string=...` before unwrapLaunchers skips -S values.
+		i := 0
+		for i < len(cur) && reEnvAssign.MatchString(cur[i]) {
+			i++
+		}
+		if i < len(cur) && strings.ToLower(filepath.Base(cur[i])) == "env" {
+			j := i + 1
+			expanded := false
+			for j < len(cur) {
+				tok := cur[j]
+				if tok == "--" {
+					break
+				}
+				if tok == "--split-string" {
+					if j+1 < len(cur) {
+						cur = expandEnvSplitString(cur[j+1], cur[j+2:])
+						expanded = true
+					}
+					break
+				}
+				if val, ok := strings.CutPrefix(tok, "--split-string="); ok {
+					cur = expandEnvSplitString(val, cur[j+1:])
+					expanded = true
+					break
+				}
+				if tok == "--unset" || tok == "--chdir" {
+					j += 2
+					continue
+				}
+				if strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "--") && len(tok) > 1 {
+					step := 1
+					for k := 1; k < len(tok); k++ {
+						switch tok[k] {
+						case 'S':
+							if k+1 < len(tok) {
+								cur = expandEnvSplitString(tok[k+1:], cur[j+1:])
+								expanded = true
+							} else if j+1 < len(cur) {
+								cur = expandEnvSplitString(cur[j+1], cur[j+2:])
+								expanded = true
+							}
+							k = len(tok)
+						case 'u', 'C', 'P':
+							if k+1 >= len(tok) {
+								step = 2
+							}
+							k = len(tok)
+						}
+					}
+					if expanded {
+						break
+					}
+					j += step
+					continue
+				}
+				if strings.HasPrefix(tok, "-") || reEnvAssign.MatchString(tok) {
+					j++
+					continue
+				}
+				break
+			}
+			if expanded {
+				continue
+			}
+		}
+
+		rem, ok := unwrapLaunchers(cur)
+		if !ok || len(rem) == 0 {
+			return nil
+		}
+		base := strings.ToLower(filepath.Base(rem[0]))
+		switch base {
+		case "exec":
+			k := 1
+			for k < len(rem) {
+				tok := rem[k]
+				if tok == "--" {
+					k++
+					break
+				}
+				if tok == "-a" {
+					k += 2
+					continue
+				}
+				if strings.HasPrefix(tok, "-") {
+					k++
+					continue
+				}
+				break
+			}
+			cur = rem[k:]
+		case "builtin":
+			if len(rem) > 1 && rem[1] == "--" {
+				cur = rem[2:]
+			} else {
+				cur = rem[1:]
+			}
+		case "sudo":
+			k := 1
+			for k < len(rem) {
+				tok := rem[k]
+				if tok == "--" {
+					k++
+					break
+				}
+				switch tok {
+				case "-u", "-g", "-C", "-h", "-p", "-r", "-t", "-T", "-D", "-R", "-U",
+					"--user", "--group", "--host", "--prompt", "--role", "--type",
+					"--close-from", "--command-timeout", "--chdir", "--other-user", "--chroot":
+					k += 2
+					continue
+				}
+				if strings.HasPrefix(tok, "-") {
+					k++
+					continue
+				}
+				break
+			}
+			cur = rem[k:]
+		default:
+			return rem
+		}
+	}
+	return nil
+}
+
+func extractShellDashCCommand(rem []string) (string, bool) {
+	for i := 1; i < len(rem); i++ {
+		tok := rem[i]
+		if tok == "--" {
+			return "", false
+		}
+		switch tok {
+		case "-o", "+o", "-O", "+O", "--rcfile", "--init-file":
+			i++
+			continue
+		}
+		if strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "--") && strings.ContainsRune(tok[1:], 'c') {
+			idx := i + 1
+			if idx < len(rem) && rem[idx] == "--" {
+				idx++
+			}
+			if idx < len(rem) {
+				return rem[idx], true
+			}
+			return "", false
+		}
+		if strings.HasPrefix(tok, "-") || strings.HasPrefix(tok, "+") {
+			continue
+		}
+		return "", false
+	}
+	return "", false
+}
+
+const maxGuardShellDepth = 6
+
+func isHookGuardedTokens(toks []string, depth int) bool {
+	rem := unwrapGuardCommandTokens(toks)
+	if len(rem) == 0 {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(rem[0]))
+	switch {
+	case base == "espsecure" || base == "espsecure.py":
+		return true
+
+	case base == "eval":
+		args := rem[1:]
+		if len(args) > 0 && args[0] == "--" {
+			args = args[1:]
+		}
+		joined := strings.Join(args, " ")
+		if depth >= maxGuardShellDepth {
+			return reHookGuarded.MatchString(joined)
+		}
+		return isHookGuardedCommandLine(joined, depth+1)
+
+	case base == "python" || strings.HasPrefix(base, "python3"):
+		for i := 1; i < len(rem); i++ {
+			tok := rem[i]
+			if tok == "--" {
+				if i+1 < len(rem) {
+					sb := strings.ToLower(filepath.Base(rem[i+1]))
+					return sb == "espsecure" || sb == "espsecure.py"
+				}
+				return false
+			}
+			if tok == "-W" || tok == "-X" {
+				i++
+				continue
+			}
+			if strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "--") && len(tok) > 1 {
+				for k := 1; k < len(tok); k++ {
+					switch tok[k] {
+					case 'c':
+						var code string
+						if k+1 < len(tok) {
+							code = tok[k+1:]
+						} else if i+1 < len(rem) {
+							code = rem[i+1]
+						}
+						return strings.Contains(strings.ToLower(code), "espsecure")
+					case 'm':
+						var mod string
+						if k+1 < len(tok) {
+							mod = tok[k+1:]
+						} else if i+1 < len(rem) {
+							mod = rem[i+1]
+						}
+						mod = strings.ToLower(mod)
+						return mod == "espsecure" || strings.HasPrefix(mod, "espsecure.")
+					case 'W', 'X':
+						if k+1 >= len(tok) {
+							i++
+						}
+						k = len(tok)
+					}
+				}
+				continue
+			}
+			if strings.HasPrefix(tok, "-") {
+				continue
+			}
+			sb := strings.ToLower(filepath.Base(tok))
+			return sb == "espsecure" || sb == "espsecure.py"
+		}
+		return false
+
+	case base == "sh" || base == "bash" || base == "zsh" || base == "dash":
+		if nested, ok := extractShellDashCCommand(rem); ok {
+			if depth >= maxGuardShellDepth {
+				return reHookGuarded.MatchString(nested)
+			}
+			return isHookGuardedCommandLine(nested, depth+1)
+		}
+		return false
+
+	case base == "git":
+		for i := 1; i < len(rem); i++ {
+			tok := rem[i]
+			if tok == "-C" || tok == "-c" || tok == "--git-dir" || tok == "--work-tree" || tok == "--namespace" || tok == "--super-prefix" || tok == "--config-env" {
+				i++
+				continue
+			}
+			if tok == "--" {
+				return false
+			}
+			if strings.HasPrefix(tok, "-") {
+				continue
+			}
+			return tok == "push"
+		}
+		return false
+
+	case base == "gh":
+		seenPR := false
+		for i := 1; i < len(rem); i++ {
+			tok := rem[i]
+			if tok == "-R" || tok == "--repo" || tok == "--hostname" {
+				i++
+				continue
+			}
+			if tok == "--" {
+				return false
+			}
+			if strings.HasPrefix(tok, "-") {
+				continue
+			}
+			if !seenPR {
+				if tok != "pr" {
+					return false
+				}
+				seenPR = true
+				continue
+			}
+			return tok == "merge" || tok == "create"
+		}
+		return false
+	}
+	return false
+}
+
+func isHookGuardedCommandLine(cmd string, depth int) bool {
+	for _, chunk := range splitGuardedShellChunks(cmd) {
+		_, unquoted, ok := splitShellWords(chunk)
+		if !ok {
+			// Malformed quotes fail closed via regex fallback.
+			if reHookGuarded.MatchString(chunk) {
+				return true
+			}
+			continue
+		}
+		if isHookGuardedTokens(unquoted, depth) {
+			return true
+		}
+	}
+	return false
+}
+
 // IsHookGuardedCommand checks whether a `run` command must be executed unwrapped for repo hooks.
 func IsHookGuardedCommand(rest []string) bool {
-	return reHookGuarded.MatchString(strings.Join(rest, " "))
+	if len(rest) == 0 {
+		return false
+	}
+	if len(rest) == 1 {
+		return isHookGuardedCommandLine(rest[0], 0)
+	}
+	return isHookGuardedTokens(rest, 0)
+}
+
+func isRecursiveCtxFallback(s string) bool {
+	fields := strings.FieldsFunc(s, func(r rune) bool {
+		switch r {
+		case ' ', '\t', ';', '|', '&', '(', ')', '`', '\n', '\r':
+			return true
+		default:
+			return false
+		}
+	})
+	for _, f := range fields {
+		if isCtxOrLegacyBinary(f) {
+			return true
+		}
+	}
+	return false
+}
+
+func isRecursiveCtxTokens(toks []string, depth int) bool {
+	rem := unwrapGuardCommandTokens(toks)
+	if len(rem) == 0 {
+		return false
+	}
+	if isCtxOrLegacyBinary(rem[0]) {
+		return true
+	}
+	base := strings.ToLower(filepath.Base(rem[0]))
+	switch base {
+	case "eval":
+		args := rem[1:]
+		if len(args) > 0 && args[0] == "--" {
+			args = args[1:]
+		}
+		joined := strings.Join(args, " ")
+		if depth >= maxGuardShellDepth {
+			return isRecursiveCtxFallback(joined)
+		}
+		return isRecursiveCtxCommandLine(joined, depth+1)
+	case "sh", "bash", "zsh", "dash":
+		if nested, ok := extractShellDashCCommand(rem); ok {
+			if depth >= maxGuardShellDepth {
+				return isRecursiveCtxFallback(nested)
+			}
+			return isRecursiveCtxCommandLine(nested, depth+1)
+		}
+	}
+	return false
+}
+
+func isRecursiveCtxCommandLine(cmd string, depth int) bool {
+	for _, chunk := range splitGuardedShellChunks(cmd) {
+		_, unquoted, ok := splitShellWords(chunk)
+		if !ok {
+			if isRecursiveCtxFallback(chunk) {
+				return true
+			}
+			continue
+		}
+		if isRecursiveCtxTokens(unquoted, depth) {
+			return true
+		}
+	}
+	return false
+}
+
+// IsRecursiveCtxCommand reports whether a `ctx run` invocation wraps `ctx` (or a legacy filter binary) inside itself.
+func IsRecursiveCtxCommand(rest []string) bool {
+	if len(rest) == 0 {
+		return false
+	}
+	if len(rest) == 1 {
+		return isRecursiveCtxCommandLine(rest[0], 0)
+	}
+	return isRecursiveCtxTokens(rest, 0)
 }

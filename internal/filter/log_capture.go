@@ -27,27 +27,61 @@ func logCaptureTruncated(raw []byte) bool {
 	return captureGap.Match(raw)
 }
 
-// A Bearer prefix can be separated from its value by a newline in the gap.
-var orphanBearerValue = regexp.MustCompile(`^\s*[A-Za-z0-9._+/=-]{20,}`)
+// A Bearer or Basic auth prefix can be separated from its value by a newline or cut in the gap.
+var (
+	orphanBearerValue = regexp.MustCompile(`^\s*[A-Za-z0-9._+/=-]{20,}`)
+	orphanBasicValue  = regexp.MustCompile(`^\s*[A-Za-z0-9+/=]{8,}`)
+)
+
+func isSafeSampleBoundary(b byte) bool {
+	switch b {
+	case ' ', '\t', ',', ';', '{', '}', '[', ']', '"', '\'', '<', '>':
+		return true
+	default:
+		return false
+	}
+}
 
 // joinTextSample joins two disjoint, untrusted byte ranges. Discard partial lines
-// before masking so a split token cannot leave a prefix or suffix behind.
+// (or partial boundary tokens when no newline exists) before masking so a split
+// token cannot leave a prefix or suffix behind.
 // Mask each side separately so an incomplete PEM block cannot swallow the gap.
 func joinTextSample(head, tail []byte, size int64) []byte {
-	head = head[:bytes.LastIndexByte(head, '\n')+1]
-	partial, tail, _ := bytes.Cut(tail, []byte{'\n'})
-	omitted := size - int64(len(head)+len(tail))
+	if idx := bytes.LastIndexByte(head, '\n'); idx >= 0 {
+		head = head[:idx+1]
+	} else if idx := bytes.LastIndexFunc(head, func(r rune) bool { return r < 128 && isSafeSampleBoundary(byte(r)) }); idx >= 0 {
+		head = head[:idx+1]
+	} else {
+		head = nil
+	}
+	var partial []byte
+	if p, rest, ok := bytes.Cut(tail, []byte{'\n'}); ok {
+		partial, tail = p, rest
+	} else if idx := bytes.IndexFunc(tail, func(r rune) bool { return r < 128 && isSafeSampleBoundary(byte(r)) }); idx >= 0 {
+		partial, tail = tail[:idx], tail[idx+1:]
+	} else {
+		partial, tail = tail, nil
+	}
+	omitted := max(int64(0), size-int64(len(head)+len(tail)))
 	start := safeText(head)
 	if start != "" && !strings.HasSuffix(start, "\n") {
 		start += "\n"
 	}
 	end := safeText(tail)
 	// Only hide an otherwise ordinary leading token if the cut line could
-	// have ended in a Bearer prefix, including a partial prefix or whitespace.
+	// have ended in a Bearer or Basic auth prefix, including a partial prefix or whitespace.
+	prefix := strings.ToLower(strings.TrimSpace(StripANSI(DecodeUTF8Replace(partial))))
 	if orphanBearerValue.MatchString(end) {
-		prefix := strings.ToLower(strings.TrimSpace(StripANSI(DecodeUTF8Replace(partial))))
 		if strings.HasSuffix(prefix, "bearer") || strings.HasSuffix("bearer", prefix) {
 			end = orphanBearerValue.ReplaceAllString(end, "[REDACTED]")
+		}
+	}
+	if orphanBasicValue.MatchString(end) {
+		headTail := strings.ToLower(strings.TrimRight(start, " \t\r\n\"'"))
+		if strings.HasSuffix(prefix, "basic") ||
+			(len(prefix) >= 2 && strings.HasSuffix("basic", prefix)) ||
+			(prefix == "" && strings.HasSuffix(headTail, "basic")) {
+			end = orphanBasicValue.ReplaceAllString(end, "[REDACTED]")
 		}
 	}
 	return []byte(start + sampleGap(omitted) + end)
@@ -58,11 +92,17 @@ func sampleGap(omitted int64) string {
 }
 
 // trimLogForModel receives already masked text. Keep the beginning, the end,
-// and a bounded selection of complete diagnostic lines from the middle.
+// and a bounded selection of distinct diagnostic lines from the middle.
 func trimLogForModel(raw []byte, limit int) string {
+	if limit <= 0 {
+		return ""
+	}
+	if len(raw) <= limit {
+		return DecodeUTF8Replace(raw)
+	}
 	const markerBudget = 64
 	if limit < markerBudget {
-		return strings.ToValidUTF8(string(raw[:max(0, limit)]), "")
+		return strings.ToValidUTF8(string(raw[:limit]), "")
 	}
 	payload := limit - markerBudget
 	signalBudget := 0
@@ -80,15 +120,34 @@ func trimLogForModel(raw []byte, limit int) string {
 	}
 	middle := raw[left:right]
 	var signals strings.Builder
+	seenSignals := make(map[string]bool)
+	var keptOrigBytes int64
 	for line := range bytes.Lines(middle) {
-		if len(line) > signalBudget-signals.Len() || len(line) == 0 || line[len(line)-1] != '\n' {
+		if len(line) == 0 || line[len(line)-1] != '\n' {
 			continue
 		}
-		if isRealLogSignal(strings.TrimSpace(string(line))) {
-			signals.Write(line)
+		trimmed := strings.TrimSpace(string(line))
+		if !isRealLogSignal(trimmed) || seenSignals[trimmed] {
+			continue
 		}
+		remaining := signalBudget - signals.Len()
+		if remaining <= 0 {
+			break
+		}
+		entry := line
+		if len(entry) > 1024 || len(entry) > remaining {
+			capLen := min(1024, remaining)
+			if capLen < 16 {
+				continue
+			}
+			clipped := strings.ToValidUTF8(string(entry[:capLen-4]), "")
+			entry = []byte(clipped + "...\n")
+		}
+		seenSignals[trimmed] = true
+		signals.Write(entry)
+		keptOrigBytes += int64(len(entry))
 	}
-	gap := "\n" + sampleGap(int64(len(middle)-signals.Len()))
+	gap := "\n" + sampleGap(max(int64(0), int64(len(middle))-keptOrigBytes))
 	if signals.Len() > 0 {
 		gap += data.Tr("[Ausgewählte Meldungen]\n", "[Selected diagnostics]\n") + signals.String() + data.Tr("[Log-Ende]\n", "[Log tail]\n")
 	}

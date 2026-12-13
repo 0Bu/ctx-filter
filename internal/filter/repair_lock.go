@@ -147,7 +147,7 @@ func activeRepairLockOrNil(lockData *data.RepairLock, now float64) *data.RepairL
 }
 
 func isRepairUnfixableCacheActive(resData *data.RepairResult, now, unfixableTTL float64) (bool, float64) {
-	if resData == nil || resData.Status != "unfixable" {
+	if resData == nil || resData.Status != "unfixable" || unfixableTTL <= 0 {
 		return false, 0.0
 	}
 	age := now - resData.FinishedAt
@@ -281,7 +281,7 @@ func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 	switch sub {
 	case "acquire":
 		owner := strings.TrimSpace(vals["--owner"])
-		reason := strings.TrimSpace(vals["--reason"])
+		reason := RedactSecrets(strings.TrimSpace(vals["--reason"]))
 		if owner == "" || reason == "" {
 			fmt.Fprintln(stderr, data.Tr("[ctx] repair-lock acquire erfordert --owner und --reason", "[ctx] repair-lock acquire requires --owner and --reason"))
 			return 2
@@ -422,7 +422,7 @@ func RunRepairLockCLI(rest []string, stdout, stderr io.Writer) int {
 			emitRepairJSON(stdout, map[string]any{"state": "error", "error": data.Tr("--token oder --force erforderlich", "--token or --force required")})
 			return 1
 		}
-		summary := vals["--summary"]
+		summary := RedactSecrets(vals["--summary"])
 		exitCode := 0
 		var ioErr error
 		mutexErr := withRepairStateMutex(func(stateDir string) error {

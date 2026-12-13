@@ -52,20 +52,51 @@ func (r *logReport) capture(b []byte) {
 	if r == nil {
 		return
 	}
-	r.Truncated = r.Truncated || logCaptureTruncated(b)
+	r.captureCleaned(safeText(b), logCaptureTruncated(b))
+}
+
+func (r *logReport) captureCleaned(cleaned string, truncated bool) {
+	if r == nil {
+		return
+	}
+	const maxEvidence = 40
+	r.Truncated = r.Truncated || truncated
+	r.SignalCount = 0
 	r.Evidence = []logEvidence{}
+	var first40 []logEvidence
+	var distinct []logEvidence
+	seen := make(map[string]bool)
 	n := 0
-	for line := range strings.Lines(safeText(b)) {
+	for line := range strings.Lines(cleaned) {
 		n++
 		line = strings.TrimSpace(line)
 		if !isRealLogSignal(line) {
 			continue
 		}
 		r.SignalCount++
-		if len(r.Evidence) < 40 {
-			r.Evidence = append(r.Evidence, logEvidence{n, TrimBytes([]byte(line), 512, false)})
+		clipped := TrimBytes([]byte(line), 512, false)
+		ev := logEvidence{Line: n, Text: clipped}
+		if len(first40) < maxEvidence {
+			first40 = append(first40, ev)
+		}
+		if !seen[clipped] {
+			seen[clipped] = true
+			distinct = append(distinct, ev)
 		}
 	}
+	if r.SignalCount <= maxEvidence {
+		if len(first40) > 0 {
+			r.Evidence = first40
+		}
+		return
+	}
+	if len(distinct) <= maxEvidence {
+		r.Evidence = distinct
+		return
+	}
+	const headKeep = maxEvidence / 2
+	const tailKeep = maxEvidence - headKeep
+	r.Evidence = append(append(make([]logEvidence, 0, maxEvidence), distinct[:headKeep]...), distinct[len(distinct)-tailKeep:]...)
 }
 
 func (r *logReport) write(w io.Writer, filter, content string, exitCode int) int {

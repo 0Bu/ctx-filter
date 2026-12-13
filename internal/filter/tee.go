@@ -24,17 +24,34 @@ var teeSeq atomic.Uint64
 // current capture setting, so a larger archive remains searchable later.
 const maxTeeArchiveBytes = maxLogCaptureBytes + 128
 
+var reSensitiveAssignKey = regexp.MustCompile(`(?i)(?:token|secret|pass(?:word)?|pwd|key|auth|cred(?:ential)?|cookie|bearer|session)`)
+
+func sanitizeTeeSlugToken(tok string) string {
+	if key, _, hasEq := strings.Cut(tok, "="); hasEq {
+		cleanKey := strings.TrimLeft(key, "-")
+		if reSensitiveAssignKey.MatchString(cleanKey) {
+			return key
+		}
+	}
+	return tok
+}
+
 // BuildTeeSlug builds a short, filesystem-safe slug from command arguments (up to first 2 tokens).
 func BuildTeeSlug(cmdArgs []string) string {
 	if len(cmdArgs) == 1 {
-		cmdArgs = strings.Fields(RedactSecrets(cmdArgs[0]))
+		redacted := RedactSecrets(cmdArgs[0])
+		if _, words, ok := splitShellWords(redacted); ok {
+			cmdArgs = words
+		} else {
+			cmdArgs = strings.Fields(redacted)
+		}
 	}
 	var parts []string
 	for i, arg := range cmdArgs {
 		if i >= 2 {
 			break
 		}
-		tok := strings.TrimSpace(RedactSecrets(arg))
+		tok := sanitizeTeeSlugToken(strings.TrimSpace(RedactSecrets(arg)))
 		if tok == "" {
 			continue
 		}
@@ -135,7 +152,8 @@ func SaveTeeRawLogWithAnchors(slug string, origRawBytes []byte) (string, []strin
 	if maxFiles <= 0 {
 		return "", nil
 	}
-	if strings.TrimSpace(slug) == "" || IsSensitivePath(slug+".log") {
+	slug = BuildTeeSlug([]string{slug})
+	if slug == "" || IsSensitivePath(slug+".log") {
 		slug = "run"
 	}
 
@@ -259,8 +277,11 @@ func resolveTeeTargetFile(spec string) (string, error) {
 	candPath := expanded
 	if !strings.ContainsRune(expanded, filepath.Separator) {
 		for _, cand := range CandidateTeeDirs() {
+			if !isOwnedSafeDir(cand.Dir, cand.IsTmp) {
+				continue
+			}
 			p := filepath.Join(cand.Dir, expanded)
-			if st, err := os.Lstat(p); err == nil && !st.IsDir() {
+			if st, err := os.Lstat(p); err == nil && st.Mode().IsRegular() {
 				candPath = p
 				break
 			}

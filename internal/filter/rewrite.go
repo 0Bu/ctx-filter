@@ -64,7 +64,7 @@ func hasShellControlSyntax(cmdLine string) bool {
 		}
 		if !inDouble {
 			switch ch {
-			case '\n', '\r', ';', '|', '&', '>', '<':
+			case '\n', '\r', ';', '|', '&', '>', '<', '(', ')':
 				return true
 			}
 		}
@@ -329,7 +329,7 @@ func rewriteCommand(cmdLine, cwd, ctxBin string, localOnly bool) (string, bool) 
 	if isSelfWorkspaceCWD(cwd) || isSelfCtxFilterCommand(trimmed) {
 		return cmdLine, false
 	}
-	if IsHookGuardedCommand([]string{trimmed}) || reHookGuarded.MatchString(trimmed) || reSensitiveKeyHint.MatchString(trimmed) {
+	if IsHookGuardedCommand([]string{trimmed}) || reSensitiveKeyHint.MatchString(trimmed) {
 		return cmdLine, false
 	}
 
@@ -361,8 +361,13 @@ func rewriteCommand(cmdLine, cwd, ctxBin string, localOnly bool) (string, bool) 
 	if !ok || rest == "" || slices.Contains(assignments, "CTX_FILTER_NO_REWRITE=1") {
 		return cmdLine, false
 	}
-	fields := strings.Fields(rest)
-	if len(fields) == 0 || isCtxOrLegacyBinary(fields[0]) {
+	_, restWords, restOK := splitShellWords(rest)
+	if !restOK || len(restWords) == 0 || isCtxOrLegacyBinary(restWords[0]) {
+		return cmdLine, false
+	}
+	// Do not wrap shell builtins/keywords that `ctx run` cannot execute directly via exec.Command.
+	switch strings.ToLower(restWords[0]) {
+	case "command", "time", "builtin", "exec", "eval", "source", ".", "!":
 		return cmdLine, false
 	}
 
@@ -554,21 +559,22 @@ func isNonTextReadExt(path string) bool {
 	return nonTextReadExts[ext]
 }
 
-func countFileLinesBounded(path string, capLines int, capBytes int64) (lines int, exceeded bool, isBinary bool, ok bool) {
+func countFileLinesBounded(path string, startLine, endLine, capLines int, capBytes int64) (lines int, rangeBytes int64, exceeded bool, isBinary bool, ok bool) {
 	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0)
 	if err != nil {
-		return 0, false, false, false
+		return 0, 0, false, false, false
 	}
 	defer f.Close()
 	fi, err := f.Stat()
 	if err != nil || !fi.Mode().IsRegular() {
-		return 0, false, false, false
+		return 0, 0, false, false, false
 	}
 
 	buf := make([]byte, 32*1024)
-	var bytesRead int64
 	firstChunk := true
 	lastByte := byte('\n')
+	var bytesRead int64
+	curLine := 1
 	for {
 		n, readErr := f.Read(buf)
 		if n > 0 {
@@ -577,24 +583,39 @@ func countFileLinesBounded(path string, capLines int, capBytes int64) (lines int
 				firstChunk = false
 				probe := minInt(512, n)
 				if bytes.IndexByte(chunk[:probe], 0) >= 0 {
-					return 0, false, true, true
+					return 0, rangeBytes, false, true, true
 				}
 			}
 			bytesRead += int64(n)
-			lines += bytes.Count(chunk, []byte{'\n'})
 			lastByte = chunk[n-1]
+			for len(chunk) > 0 {
+				nl := bytes.IndexByte(chunk, '\n')
+				if nl < 0 {
+					if curLine >= startLine && (endLine <= 0 || curLine <= endLine) {
+						rangeBytes += int64(len(chunk))
+					}
+					break
+				}
+				segLen := nl + 1
+				if curLine >= startLine && (endLine <= 0 || curLine <= endLine) {
+					rangeBytes += int64(segLen)
+				}
+				lines++
+				curLine++
+				chunk = chunk[segLen:]
+			}
 			if lines > capLines || bytesRead >= capBytes {
-				return lines, true, false, true
+				return lines, rangeBytes, true, false, true
 			}
 		}
 		if readErr == io.EOF {
 			if bytesRead > 0 && lastByte != '\n' {
 				lines++
 			}
-			return lines, false, false, true
+			return lines, rangeBytes, false, false, true
 		}
 		if readErr != nil {
-			return 0, false, false, false
+			return 0, rangeBytes, false, false, false
 		}
 	}
 }
@@ -626,6 +647,9 @@ func evaluateReadFileGuard(args map[string]any, cwd, ctxBin string, localOnly bo
 	resolvedPath := filepath.Clean(targetPath)
 
 	if IsSensitivePath(resolvedPath) || isNonTextReadExt(resolvedPath) {
+		return ""
+	}
+	if target, err := filepath.EvalSymlinks(resolvedPath); err == nil && (IsSensitivePath(target) || isNonTextReadExt(target)) {
 		return ""
 	}
 	excluded, _, isLogOrDiff := classifyReadFileCategory(resolvedPath)
@@ -669,14 +693,24 @@ func evaluateReadFileGuard(args map[string]any, cwd, ctxBin string, localOnly bo
 		return ""
 	}
 
-	capLines := start + limit + 1
-	if capLines < 2000 {
-		capLines = 2000
+	const maxCapLines = 1_000_000
+	capLines := 2000
+	if start > 0 && start <= maxCapLines-limit-1 {
+		if want := start + limit + 1; want > capLines {
+			capLines = want
+		}
+	} else if start > maxCapLines-limit-1 {
+		capLines = maxCapLines
 	}
-	lines, exceeded, isBinary, ok := countFileLinesBounded(resolvedPath, capLines, 4*1024*1024)
+	lines, rangeBytes, exceeded, isBinary, ok := countFileLinesBounded(resolvedPath, start, end, capLines, 4*1024*1024)
 	if !ok || isBinary {
 		return ""
 	}
+	maxBytes := int64(128 * 1024)
+	if isLogOrDiff {
+		maxBytes = 64 * 1024
+	}
+	byteLimited := exceeded || rangeBytes > maxBytes
 	if !exceeded && start > lines {
 		return ""
 	}
@@ -694,8 +728,16 @@ func evaluateReadFileGuard(args map[string]any, cwd, ctxBin string, localOnly bo
 	} else {
 		effectiveSpan = lines - start + 1
 	}
-	if effectiveSpan <= limit {
+	if effectiveSpan <= limit && !byteLimited {
 		return ""
+	}
+	sizeDesc := fmt.Sprintf(data.Tr("%d Zeilen angefordert, Limit %d", "%d lines requested, limit %d"), effectiveSpan, limit)
+	if effectiveSpan <= limit && byteLimited {
+		displayBytes := rangeBytes
+		if exceeded || displayBytes <= 0 {
+			displayBytes = info.Size()
+		}
+		sizeDesc = fmt.Sprintf(data.Tr("%s, Limit %d Zeilen", "%s, limit %d lines"), formatShortBytes(displayBytes), limit)
 	}
 
 	bin := strings.TrimSpace(ctxBin)
@@ -716,33 +758,33 @@ func evaluateReadFileGuard(args map[string]any, cwd, ctxBin string, localOnly bo
 	if strings.Contains(slashPath, "/tee/") && strings.HasSuffix(strings.ToLower(resolvedPath), ".log") {
 		return fmt.Sprintf(
 			data.Tr(
-				"[ctx] Tee-Log %s nicht großflächig per read_file laden (%d Zeilen angefordert, Limit %d). "+
+				"[ctx] Tee-Log %s nicht großflächig per read_file laden (%s). "+
 					"Nutze `%s tee search latest \"<muster>\"` oder begrenze StartLine/EndLine (<= 150 Zeilen). Opt-out: CTX_FILTER_NO_READ_GUARD=1",
-				"[ctx] Do not load tee log %s broadly via read_file (%d lines requested, limit %d). "+
+				"[ctx] Do not load tee log %s broadly via read_file (%s). "+
 					"Use `%s tee search latest \"<pattern>\"` or bound StartLine/EndLine (<= 150 lines). Opt-out: CTX_FILTER_NO_READ_GUARD=1",
 			),
-			base, effectiveSpan, limit, bin,
+			base, sizeDesc, bin,
 		)
 	}
 	if isLogOrDiff {
 		return fmt.Sprintf(
 			data.Tr(
-				"[ctx] Große Log-/Diff-/Output-Datei %s nicht direkt per read_file laden (%d Zeilen angefordert, Limit %d). "+
+				"[ctx] Große Log-/Diff-/Output-Datei %s nicht direkt per read_file laden (%s). "+
 					"Nutze `%s read -q \"<frage>\" %s` oder `%s log %s` (oder StartLine/EndLine <= 150). Opt-out: CTX_FILTER_NO_READ_GUARD=1",
-				"[ctx] Do not load large log/diff/output file %s directly via read_file (%d lines requested, limit %d). "+
+				"[ctx] Do not load large log/diff/output file %s directly via read_file (%s). "+
 					"Use `%s read -q \"<question>\" %s` or `%s log %s` (or StartLine/EndLine <= 150). Opt-out: CTX_FILTER_NO_READ_GUARD=1",
 			),
-			base, effectiveSpan, limit, bin, base, bin, base,
+			base, sizeDesc, bin, base, bin, base,
 		)
 	}
 	return fmt.Sprintf(
 		data.Tr(
-			"[ctx] Große Datei %s nicht unbegrenzt per read_file laden (%d Zeilen angefordert, Limit %d). "+
+			"[ctx] Große Datei %s nicht unbegrenzt per read_file laden (%s). "+
 				"Nutze zuerst `%s map %s` oder `%s read -q \"<frage>\" %s`, oder begrenze StartLine/EndLine auf <= 150 Zeilen. Opt-out: CTX_FILTER_NO_READ_GUARD=1",
-			"[ctx] Do not load large file %s unbounded via read_file (%d lines requested, limit %d). "+
+			"[ctx] Do not load large file %s unbounded via read_file (%s). "+
 				"Use `%s map %s` or `%s read -q \"<question>\" %s` first, or bound StartLine/EndLine to <= 150 lines. Opt-out: CTX_FILTER_NO_READ_GUARD=1",
 		),
-		base, effectiveSpan, limit, bin, base, bin, base,
+		base, sizeDesc, bin, base, bin, base,
 	)
 }
 

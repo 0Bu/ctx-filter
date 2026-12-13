@@ -64,14 +64,23 @@ var (
 			`|.*\bselftest(?::\s+detected\s+—\s+| passed:\s+)\S` +
 			`|\s*ℹ\s+(?:tests|suites|pass|fail 0|cancelled 0|skipped 0|todo 0|duration_ms)\b)`,
 	)
-	rePassSummaryWithFail = regexp.MustCompile(`(?i)\b(?:fail(?:ed|s|ures?)?|errors?)\s*[:=]\s*[1-9]`)
-	reNotPassingOk        = regexp.MustCompile(`(?i)^\s*ok:\s*(?:false|0|no|fail(?:ed|ure)?|error)\b`)
-	reTAPSubtest          = regexp.MustCompile(`^#\s+Subtest:\s+`)
-	reTAPOk               = regexp.MustCompile(`^ok\s+\d+\s+-\s+`)
-	reTAPMetaField        = regexp.MustCompile(`^\s*(?:duration_ms|type):\s+`)
-	reTAPPlan             = regexp.MustCompile(`^1\.\.\d+$`)
-	reGHRunLine           = regexp.MustCompile("^([^\t]+)\t([^\t]+)\t\ufeff?\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z ?(.*)$")
-	reGHRunnerNoise       = regexp.MustCompile(
+	rePassSummaryWithFail = regexp.MustCompile(
+		`(?i)\b(?:fail(?:ed|s|ures?)?|errors?)\s*[:=]\s*[1-9]\d*\b` +
+			`|\b(?:fail(?:ed|s|ures?)?|errors)\s+[1-9]\d*\b` +
+			`|\b[1-9]\d*\s+(?:tests?\s+)?(?:fail(?:ed|s|ures?)?|errors?)\b` +
+			`|\bexit(?:ed)?(?:\s+with)?\s+(?:code|status)\s*[:=]?\s*-?[1-9]\d*\b` +
+			`|\bEXIT[ _-]?CODE\s*[:=]\s*-?[1-9]\d*\b` +
+			`|\b(?:assertion\s+failed|failed\s+with|fatal|panic)\b`,
+	)
+	reZeroCountFail  = regexp.MustCompile(`(?i)\b0\s+(?:tests?\s+)?(?:fail(?:ed|s|ures?)?|errors?)\b`)
+	reTrailingFailed = regexp.MustCompile(`(?i)\bfailed\s*[.!]?$`)
+	reNotPassingOk   = regexp.MustCompile(`(?i)^\s*ok:\s*(?:false|0|no|fail(?:ed|ure)?|error)\b`)
+	reTAPSubtest     = regexp.MustCompile(`^#\s+Subtest:\s+`)
+	reTAPOk          = regexp.MustCompile(`^ok\s+\d+\s+-\s+`)
+	reTAPMetaField   = regexp.MustCompile(`^\s*(?:duration_ms|type):\s+`)
+	reTAPPlan        = regexp.MustCompile(`^1\.\.\d+$`)
+	reGHRunLine      = regexp.MustCompile("^([^\t]+)\t([^\t]+)\t\ufeff?\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(?:\\.\\d+)?Z ?(.*)$")
+	reGHRunnerNoise  = regexp.MustCompile(
 		`^(?:Current runner version:|Runner name:|Runner group name:|Machine name:|Secret source:|Cache mode:|` +
 			`Prepare workflow directory|Prepare all required actions|Getting action download info|Download action repository|` +
 			`Complete job name:|Post job cleanup\.|Cleaning up orphan processes|Temporarily overriding HOME=|` +
@@ -100,21 +109,25 @@ var (
 		`(?i)(?::\d+:\d*:\s*(?:error|warning|note):|\b(?:error|warning|failed|failure|fatal|panic(?:ked|s)?|` +
 			`assert(?:ion)?|exception|traceback|undefined reference|multiple definition|` +
 			`cannot find|no such file|segmentation fault|coredump|ninja: build stopped|fail)(?:$|[^\w./]|\.(?:\s|$))` +
-			`|---\s+FAIL:|\bErrors?:\s*[1-9]|\bWarnings?:\s*[1-9]|EXIT[ _-]?CODE\s*[:=]\s*[1-9])`,
+			`|---\s+FAIL:|\bErrors?:\s*[1-9]|\bWarnings?:\s*[1-9]|EXIT[ _-]?CODE\s*[:=]\s*-?[1-9]\d*` +
+			`|\bexit(?:ed)?(?:\s+with)?\s+(?:code|status)\s*[:=]?\s*-?[1-9]\d*\b` +
+			`|\b(?:fail(?:ed|s|ures?)?|errors)\s+[1-9]\d*\b` +
+			`|\b[1-9]\d*\s+(?:tests?\s+)?(?:fail(?:ed|s|ures?)|errors?)\b)`,
 	)
-	reBenignZeroEq      = regexp.MustCompile(`(?i)\b(?:errors?|warnings?|fails?|failed|failures?|fatals?|panics?|exceptions?)\s*=\s*(?:0x0+|0|none|false|ok|null|nil|clean|n/a)(?:$|[\s,;)\]}])`)
-	reBenignZeroColon   = regexp.MustCompile(`(?i)\b(?:errors?|warnings?|fails?|failed|failures?|fatals?|panics?|exceptions?)\s*:\s*(?:0x0+|0|none|false|ok|null|nil|clean|n/a)(?:$|\s*[,;)\]}])`)
-	reCompilerCmd       = regexp.MustCompile(`^(?:ccache\s+|(?:\S*/)?(?:xtensa-\S+|riscv32-\S+|arm-none-eabi-\S+|gcc|g\+\+|clang(?:\+\+)?)(?:\s|$))`)
-	reDiffHunk          = regexp.MustCompile(`(?m)^@@\s`)
-	rePySym             = regexp.MustCompile(`^(?:\s{0,4})(?:async\s+)?(?:def|class)\s+[A-Za-z_]\w*[^\n:]*:`)
-	reCTypeSym          = regexp.MustCompile(`^\s*(?:template\s*<[^>]+>\s*)?(?:class|struct|enum(?:\s+class)?|namespace)\s+[A-Za-z_]\w*`)
-	reCFnSym            = regexp.MustCompile(`^(?:[A-Za-z_][\w:*&<>\s]*?)\s+([A-Za-z_][\w:~]*)\s*\([^;]*\)\s*(?:const|noexcept|override|final)?\s*(?:\{|;)?\s*$`)
-	reJSSym             = regexp.MustCompile(`^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:(?:function|class|interface|type|enum)\s+[A-Za-z_]\w*|const\s+[A-Za-z_]\w*\s*=\s*(?:async\s*)?\()`)
-	reRustSym           = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl|mod)\s+`)
-	reGoSym             = regexp.MustCompile(`^(?:func\s+|type\s+[A-Za-z_]\w*\s+(?:struct|interface)\b)`)
-	reKconfigInfoHeader = regexp.MustCompile(`^info:\s+INFO:\s+Symbol\s+\S+\s+defined in multiple locations\b`)
-	reKconfigNotice     = regexp.MustCompile(`^NOTE:\s+\S*Kconfig\S*:\d+:\s+(?:Deprecation notice:|Choice symbol\s+\S+.*is defined with a warning, which has no effect\b)`)
-	reKconfigPathLine   = regexp.MustCompile(`^\s+\S*Kconfig\S*:\d+\b`)
+	reBenignZeroEq        = regexp.MustCompile(`(?i)\b(?:errors?|warnings?|fails?|failed|failures?|fatals?|panics?|exceptions?)\s*=\s*(?:0x0+|0|none|false|ok|null|nil|clean|n/a)(?:$|[\s,;)\]}])`)
+	reBenignZeroColon     = regexp.MustCompile(`(?i)\b(?:errors?|warnings?|fails?|failed|failures?|fatals?|panics?|exceptions?)\s*:\s*(?:0x0+|0|none|false|ok|null|nil|clean|n/a)(?:$|\s*[,;)\]}])`)
+	reCompilerCmd         = regexp.MustCompile(`^(?:ccache\s+|(?:\S*/)?(?:xtensa-\S+|riscv32-\S+|arm-none-eabi-\S+|gcc|g\+\+|clang(?:\+\+)?)(?:\s|$))`)
+	reDiffHunk            = regexp.MustCompile(`(?m)^@@\s`)
+	rePySym               = regexp.MustCompile(`^(?:\s{0,4})(?:async\s+)?(?:def|class)\s+[A-Za-z_]\w*[^\n:]*:`)
+	reCTypeSym            = regexp.MustCompile(`^\s*(?:template\s*<[^>]+>\s*)?(?:class|struct|enum(?:\s+class)?|namespace)\s+[A-Za-z_]\w*`)
+	reCFnSym              = regexp.MustCompile(`^(?:[A-Za-z_][\w:*&<>\s]*?)\s+([A-Za-z_][\w:~]*)\s*\([^;]*\)\s*(?:const|noexcept|override|final)?\s*(?:\{|;)?\s*$`)
+	reJSSym               = regexp.MustCompile(`^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:(?:function|class|interface|type|enum)\s+[A-Za-z_]\w*|const\s+[A-Za-z_]\w*\s*=\s*(?:async\s*)?\()`)
+	reRustSym             = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl|mod)\s+`)
+	reGoSym               = regexp.MustCompile(`^(?:func\s+|type\s+[A-Za-z_]\w*\s+(?:struct|interface)\b)`)
+	reKconfigInfoHeader   = regexp.MustCompile(`^info:\s+INFO:\s+Symbol\s+\S+\s+defined in multiple locations\b`)
+	reKconfigNotice       = regexp.MustCompile(`^NOTE:\s+\S*Kconfig\S*:\d+:\s+(?:Deprecation notice:|Choice symbol\s+\S+.*is defined with a warning, which has no effect\b)`)
+	reKconfigPathLine     = regexp.MustCompile(`^\s+\S*Kconfig\S*:\d+\b`)
+	reDiffHeaderTimestamp = regexp.MustCompile(`\s+(?:\d{4}[-/]\d{2}[-/]\d{2}\b|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b|\([^)]*\)\s*$).*$`)
 
 	mapIgnoreDirs = map[string]bool{
 		".git":               true,
@@ -201,6 +214,9 @@ func FitsPassthrough(rawBytes []byte) bool {
 
 // TrimBytes limits sanitized text, preserving both ends and middle diagnostics for logs.
 func TrimBytes(rawBytes []byte, maxBytes int, logMode bool) string {
+	if maxBytes <= 0 {
+		return ""
+	}
 	if len(rawBytes) <= maxBytes {
 		return DecodeUTF8Replace(rawBytes)
 	}
@@ -213,14 +229,26 @@ func TrimBytes(rawBytes []byte, maxBytes int, logMode bool) string {
 }
 
 func isPassingTestLine(trimmed string) bool {
-	if trimmed == "" || !rePassingTest.MatchString(trimmed) {
+	if trimmed == "" || len(trimmed) > 4096 || !rePassingTest.MatchString(trimmed) {
 		return false
 	}
-	return !rePassSummaryWithFail.MatchString(trimmed) && !reNotPassingOk.MatchString(trimmed) && !reDiagnostic.MatchString(trimmed)
+	if rePassSummaryWithFail.MatchString(trimmed) || reNotPassingOk.MatchString(trimmed) || reDiagnostic.MatchString(trimmed) {
+		return false
+	}
+	if reTrailingFailed.MatchString(reZeroCountFail.ReplaceAllString(trimmed, "")) {
+		return false
+	}
+	return true
 }
 
 func stripBenignZeroSignals(s string) string {
-	cleaned := reBenignZeroEq.ReplaceAllString(s, "")
+	cleaned := s
+	if strings.ContainsRune(cleaned, '=') {
+		cleaned = reBenignZeroEq.ReplaceAllString(cleaned, "")
+	}
+	if !strings.ContainsRune(cleaned, ':') {
+		return cleaned
+	}
 	for {
 		next := strings.TrimSpace(reBenignZeroColon.ReplaceAllString(cleaned, ""))
 		if next == cleaned {
@@ -812,6 +840,8 @@ func parseGitDiffHeaderPaths(header string) ([]string, bool) {
 					return nil, false
 				}
 				path = decoded
+			} else {
+				path = decodeGitDiffPath(path)
 			}
 			return []string{path}, true
 		}
@@ -836,7 +866,7 @@ func decodeDiffMetadataPath(raw, stripPrefix string) string {
 		return ""
 	}
 	if strings.HasPrefix(p, `"`) {
-		if decoded, tail, ok := consumeQuotedGitString(p); ok && (tail == "" || strings.HasPrefix(tail, "\t")) {
+		if decoded, tail, ok := consumeQuotedGitString(p); ok && (tail == "" || strings.HasPrefix(tail, "\t") || strings.HasPrefix(tail, " ")) {
 			p = decoded
 		}
 	} else if idx := strings.IndexByte(p, '\t'); idx >= 0 {
@@ -884,6 +914,8 @@ func diffSectionMetadataPaths(part string) []string {
 			if p := decodeDiffMetadataPath(line[8:], ""); p != "" {
 				paths = append(paths, p)
 			}
+		case isBinaryDifferLine(line):
+			paths = append(paths, extractBinaryDifferPaths(line)...)
 		}
 	}
 	return paths
@@ -925,6 +957,432 @@ func splitDiffParts(text string) []string {
 	return parts
 }
 
+func hasBareCR(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\r' && (i+1 >= len(s) || s[i+1] != '\n') {
+			return true
+		}
+	}
+	return false
+}
+
+// expandBareCR converts bare carriage returns (not part of CRLF) into newlines
+// on a working copy so diff headers hidden before or after '\r' cannot evade inspection.
+func expandBareCR(text string) string {
+	var out strings.Builder
+	out.Grow(len(text))
+	for i := 0; i < len(text); i++ {
+		if text[i] == '\r' && (i+1 >= len(text) || text[i+1] != '\n') {
+			out.WriteByte('\n')
+			continue
+		}
+		out.WriteByte(text[i])
+	}
+	return out.String()
+}
+
+func splitLinesPreservingEndings(text string) []string {
+	var lines []string
+	for line := range strings.Lines(text) {
+		lines = append(lines, line)
+	}
+	return lines
+}
+
+func isPlainDiffCmdHeader(line string) bool {
+	return strings.HasPrefix(line, "diff ") && !isGitDiffHeader(line)
+}
+
+func isBinaryDifferLine(line string) bool {
+	trimmed := strings.TrimRight(line, "\r\n")
+	return (strings.HasPrefix(trimmed, "Binary files ") || strings.HasPrefix(trimmed, "Files ")) &&
+		strings.HasSuffix(trimmed, " differ")
+}
+
+func extractPathCandidates(raw, stripPrefix string) []string {
+	var paths []string
+	if p := decodeDiffMetadataPath(raw, stripPrefix); p != "" {
+		paths = append(paths, p)
+	}
+	trimmed := strings.TrimRight(raw, "\r\n")
+	if trimmed != "" && !strings.HasPrefix(trimmed, `"`) {
+		if stripped := strings.TrimSpace(reDiffHeaderTimestamp.ReplaceAllString(trimmed, "")); stripped != "" && stripped != trimmed && stripped != "/dev/null" {
+			if stripPrefix != "" {
+				stripped = strings.TrimPrefix(stripped, stripPrefix)
+			}
+			if stripped != "" {
+				paths = append(paths, stripped)
+			}
+		}
+		if tok, rest, ok := strings.Cut(trimmed, " "); ok && tok != "" && tok != "/dev/null" && !strings.Contains(rest, "/") {
+			if stripPrefix != "" {
+				tok = strings.TrimPrefix(tok, stripPrefix)
+			}
+			if tok != "" {
+				paths = append(paths, tok)
+			}
+		}
+	}
+	return paths
+}
+
+func extractBinaryDifferPaths(line string) []string {
+	body := strings.TrimRight(line, "\r\n")
+	body = strings.TrimPrefix(body, "Binary files ")
+	body = strings.TrimPrefix(body, "Files ")
+	body = strings.TrimSuffix(body, " differ")
+	var paths []string
+	const sep = " and "
+	for pos := 0; ; {
+		idx := strings.Index(body[pos:], sep)
+		if idx < 0 {
+			break
+		}
+		splitAt := pos + idx
+		left := body[:splitAt]
+		right := body[splitAt+len(sep):]
+		if p := decodeDiffMetadataPath(left, "a/"); p != "" {
+			paths = append(paths, p)
+		}
+		if p := decodeDiffMetadataPath(right, "b/"); p != "" {
+			paths = append(paths, p)
+		}
+		pos = splitAt + len(sep)
+	}
+	return paths
+}
+
+func isContextDiffHeaderStart(lines []string, i int) bool {
+	if i+2 >= len(lines) {
+		return false
+	}
+	return strings.HasPrefix(lines[i], "*** ") &&
+		!strings.HasPrefix(lines[i], "****") &&
+		strings.HasPrefix(lines[i+1], "--- ") &&
+		strings.HasPrefix(lines[i+2], "***************")
+}
+
+func parseHunkCount(spec string) (int, bool) {
+	if spec == "" {
+		return 0, false
+	}
+	if _, countStr, hasComma := strings.Cut(spec, ","); hasComma {
+		n, err := strconv.Atoi(countStr)
+		if err != nil || n < 0 {
+			return 0, false
+		}
+		return n, true
+	}
+	if _, err := strconv.Atoi(spec); err != nil {
+		return 0, false
+	}
+	return 1, true
+}
+
+func parseHunkHeaderCounts(line string) (parentRem []int, newRem int, ok bool) {
+	trimmed := strings.TrimRight(line, "\r\n")
+	var body string
+	switch {
+	case strings.HasPrefix(trimmed, "@@@ "):
+		rest := trimmed[4:]
+		end := strings.Index(rest, " @@@")
+		if end < 0 {
+			return nil, 0, false
+		}
+		body = rest[:end]
+	case strings.HasPrefix(trimmed, "@@ "):
+		rest := trimmed[3:]
+		end := strings.Index(rest, " @@")
+		if end < 0 {
+			return nil, 0, false
+		}
+		body = rest[:end]
+	default:
+		return nil, 0, false
+	}
+	fields := strings.Fields(body)
+	if len(fields) < 2 {
+		return nil, 0, false
+	}
+	hasNew := false
+	for _, f := range fields {
+		switch f[0] {
+		case '-':
+			n, valid := parseHunkCount(f[1:])
+			if !valid {
+				return nil, 0, false
+			}
+			parentRem = append(parentRem, n)
+		case '+':
+			n, valid := parseHunkCount(f[1:])
+			if !valid {
+				return nil, 0, false
+			}
+			newRem = n
+			hasNew = true
+		default:
+			return nil, 0, false
+		}
+	}
+	if len(parentRem) == 0 || !hasNew {
+		return nil, 0, false
+	}
+	return parentRem, newRem, true
+}
+
+func hunkStillActive(parentRem []int, newRem int) bool {
+	if newRem > 0 {
+		return true
+	}
+	for _, r := range parentRem {
+		if r > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+func advanceHunkLine(line string, parentRem []int, newRem int) ([]int, int, bool) {
+	if len(parentRem) == 0 {
+		return parentRem, newRem, false
+	}
+	trimmed := strings.TrimRight(line, "\r\n")
+	if strings.HasPrefix(trimmed, `\`) {
+		return parentRem, newRem, hunkStillActive(parentRem, newRem)
+	}
+	numParents := len(parentRem)
+	if len(trimmed) < numParents {
+		// An empty line in a stripped diff acts as a blank context line.
+		if trimmed == "" {
+			for k := range parentRem {
+				if parentRem[k] > 0 {
+					parentRem[k]--
+				}
+			}
+			if newRem > 0 {
+				newRem--
+			}
+			return parentRem, newRem, hunkStillActive(parentRem, newRem)
+		}
+		return parentRem, newRem, false
+	}
+	hasMinus := false
+	for k := 0; k < numParents; k++ {
+		switch trimmed[k] {
+		case ' ', '+':
+		case '-':
+			hasMinus = true
+		default:
+			return parentRem, newRem, false
+		}
+	}
+	for k := 0; k < numParents; k++ {
+		if (trimmed[k] == ' ' || trimmed[k] == '-') && parentRem[k] > 0 {
+			parentRem[k]--
+		}
+	}
+	if !hasMinus && newRem > 0 {
+		newRem--
+	}
+	return parentRem, newRem, hunkStillActive(parentRem, newRem)
+}
+
+func isEmbeddedUnframedStart(lines []string, i int, inHunk bool) bool {
+	line := lines[i]
+	if isPlainDiffCmdHeader(line) || isBinaryDifferLine(line) || strings.HasPrefix(line, "GIT binary patch") || isContextDiffHeaderStart(lines, i) {
+		return true
+	}
+	if strings.HasPrefix(line, "--- ") && i+1 < len(lines) && strings.HasPrefix(lines[i+1], "+++ ") {
+		if !inHunk {
+			return true
+		}
+		if i+2 < len(lines) && (strings.HasPrefix(lines[i+2], "@@ ") || strings.HasPrefix(lines[i+2], "@@@")) {
+			return true
+		}
+		for _, p := range extractUnframedDiffPaths(lines[i : i+2]) {
+			if IsSensitivePath(p) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func splitGitPartEmbeddedUnframed(part string) (gitPart, trailing string, hasEmbedded bool) {
+	lines := splitLinesPreservingEndings(part)
+	if len(lines) <= 1 {
+		return part, "", false
+	}
+	seenHunk := false
+	inHunk := false
+	var parentRem []int
+	newRem := 0
+	for i := 1; i < len(lines); i++ {
+		line := lines[i]
+		if !seenHunk {
+			if strings.HasPrefix(line, "@@ ") || strings.HasPrefix(line, "@@@") {
+				seenHunk = true
+				if pRem, nRem, ok := parseHunkHeaderCounts(line); ok {
+					parentRem, newRem = pRem, nRem
+					inHunk = hunkStillActive(parentRem, newRem)
+				} else {
+					inHunk = true
+				}
+				continue
+			}
+			if isPlainDiffCmdHeader(line) || isContextDiffHeaderStart(lines, i) {
+				return strings.Join(lines[:i], ""), strings.Join(lines[i:], ""), true
+			}
+			continue
+		}
+		if isEmbeddedUnframedStart(lines, i, inHunk) {
+			return strings.Join(lines[:i], ""), strings.Join(lines[i:], ""), true
+		}
+		if strings.HasPrefix(line, "@@ ") || strings.HasPrefix(line, "@@@") {
+			if pRem, nRem, ok := parseHunkHeaderCounts(line); ok {
+				parentRem, newRem = pRem, nRem
+				inHunk = hunkStillActive(parentRem, newRem)
+			} else {
+				inHunk = true
+			}
+			continue
+		}
+		if inHunk {
+			parentRem, newRem, inHunk = advanceHunkLine(line, parentRem, newRem)
+		}
+	}
+	return part, "", false
+}
+
+func extractUnframedDiffPaths(lines []string) []string {
+	var paths []string
+	for _, line := range lines {
+		switch {
+		case isPlainDiffCmdHeader(line):
+			trimmed := strings.TrimRight(line, "\r\n")
+			_, words, ok := splitShellWords(trimmed)
+			if !ok {
+				words = strings.Fields(trimmed)
+			}
+			if len(words) > 1 {
+				for _, w := range words[1:] {
+					if !strings.HasPrefix(w, "-") && w != "" {
+						paths = append(paths, w)
+					}
+				}
+			}
+		case strings.HasPrefix(line, "*** ") && !strings.HasPrefix(line, "****"):
+			paths = append(paths, extractPathCandidates(line[4:], "a/")...)
+		case strings.HasPrefix(line, "--- "):
+			paths = append(paths, extractPathCandidates(line[4:], "a/")...)
+			paths = append(paths, extractPathCandidates(line[4:], "b/")...)
+		case strings.HasPrefix(line, "+++ "):
+			paths = append(paths, extractPathCandidates(line[4:], "b/")...)
+		case strings.HasPrefix(line, "rename from "):
+			paths = append(paths, extractPathCandidates(line[12:], "")...)
+		case strings.HasPrefix(line, "rename to "):
+			paths = append(paths, extractPathCandidates(line[10:], "")...)
+		case strings.HasPrefix(line, "copy from "):
+			paths = append(paths, extractPathCandidates(line[10:], "")...)
+		case strings.HasPrefix(line, "copy to "):
+			paths = append(paths, extractPathCandidates(line[8:], "")...)
+		case isBinaryDifferLine(line):
+			paths = append(paths, extractBinaryDifferPaths(line)...)
+		}
+	}
+	return paths
+}
+
+func sanitizeUnframedDiffPart(part string) (string, bool) {
+	lines := splitLinesPreservingEndings(part)
+	if len(lines) == 0 {
+		return part, false
+	}
+	var blocks [][]string
+	var cur []string
+	curHasFileHeader := false
+	curHasBody := false
+	flush := func() {
+		if len(cur) > 0 {
+			blocks = append(blocks, cur)
+			cur = nil
+			curHasFileHeader = false
+			curHasBody = false
+		}
+	}
+	for i, line := range lines {
+		startsPlainDiff := isPlainDiffCmdHeader(line)
+		startsUnifiedPair := strings.HasPrefix(line, "--- ") && i+1 < len(lines) && strings.HasPrefix(lines[i+1], "+++ ")
+		startsContextPair := isContextDiffHeaderStart(lines, i)
+		startsBinary := isBinaryDifferLine(line)
+		if len(cur) > 0 && (startsPlainDiff || startsBinary || ((startsUnifiedPair || startsContextPair) && (curHasFileHeader || curHasBody))) {
+			flush()
+		}
+		cur = append(cur, line)
+		if startsUnifiedPair || startsContextPair {
+			curHasFileHeader = true
+		}
+		if strings.HasPrefix(line, "@@ ") || strings.HasPrefix(line, "@@@") || startsBinary || strings.HasPrefix(line, "GIT binary patch") || strings.HasPrefix(line, "***************") {
+			curHasBody = true
+		}
+	}
+	flush()
+
+	withheld := false
+	var out strings.Builder
+	for _, block := range blocks {
+		hasMinus, hasPlus, hasContext, hasPatch := false, false, false, false
+		for i, ln := range block {
+			switch {
+			case isPlainDiffCmdHeader(ln), isBinaryDifferLine(ln),
+				strings.HasPrefix(ln, "@@ "), strings.HasPrefix(ln, "@@@"),
+				strings.HasPrefix(ln, "GIT binary patch"):
+				hasPatch = true
+			case isContextDiffHeaderStart(block, i):
+				hasContext = true
+			case strings.HasPrefix(ln, "--- "):
+				hasMinus = true
+			case strings.HasPrefix(ln, "+++ "):
+				hasPlus = true
+			}
+		}
+		if (hasMinus && hasPlus) || hasContext {
+			hasPatch = true
+		}
+		if !hasPatch {
+			for _, ln := range block {
+				out.WriteString(ln)
+			}
+			continue
+		}
+		paths := extractUnframedDiffPaths(block)
+		sensitive := false
+		for _, p := range paths {
+			if IsSensitivePath(p) {
+				sensitive = true
+				break
+			}
+		}
+		if sensitive {
+			withheld = true
+			out.WriteString(data.Tr("[WARNUNG: sensible Datei lokal vor Cloud-Upload entfernt]\n", "[WARNING: sensitive file removed locally before cloud upload]\n"))
+			continue
+		}
+		if len(paths) == 0 {
+			withheld = true
+			out.WriteString(data.Tr("[WARNUNG: Diff-Datei mit unbekanntem Format lokal entfernt]\n", "[WARNING: diff file with unknown format removed locally]\n"))
+			continue
+		}
+		for _, ln := range block {
+			out.WriteString(ln)
+		}
+	}
+	if !withheld {
+		return part, false
+	}
+	return out.String(), true
+}
+
 // PrestripDiff withholds sensitive or unidentifiable Git file changes.
 // Preserve all other hunks, including lockfiles and generated content. The
 // caller handles over-budget diffs explicitly instead of sampling a patch.
@@ -934,11 +1392,20 @@ func PrestripDiff(rawBytes []byte) ([]byte, bool) {
 		// Color codes can hide the file headers used to withhold sensitive paths.
 		text = reANSICSI.ReplaceAllString(text, "")
 	}
+	if hasBareCR(text) {
+		// Carriage-return overwrites can hide diff headers before or after '\r'.
+		text = expandBareCR(text)
+	}
 	parts := splitDiffParts(text)
 	withheld := false
 	for i, part := range parts {
 		first, _, _ := strings.Cut(part, "\n")
 		if !isGitDiffHeader(first) {
+			cleanedPart, partWithheld := sanitizeUnframedDiffPart(part)
+			if partWithheld {
+				withheld = true
+				parts[i] = cleanedPart
+			}
 			continue
 		}
 		paths, known := parseGitDiffHeaderPaths(strings.TrimSpace(first))
@@ -965,12 +1432,29 @@ func PrestripDiff(rawBytes []byte) ([]byte, bool) {
 		if sensitive {
 			withheld = true
 			parts[i] = data.Tr("[WARNUNG: sensible Datei lokal vor Cloud-Upload entfernt]\n", "[WARNING: sensitive file removed locally before cloud upload]\n")
+			continue
+		}
+		if gitPart, trailing, hasEmbedded := splitGitPartEmbeddedUnframed(part); hasEmbedded {
+			cleanedTrailing, trailingWithheld := sanitizeUnframedDiffPart(trailing)
+			if trailingWithheld {
+				withheld = true
+				parts[i] = gitPart + cleanedTrailing
+			}
 		}
 	}
 	if !withheld {
 		return rawBytes, false
 	}
 	return []byte(strings.Join(parts, "")), true
+}
+
+func containsAnyGitDiffHeader(raw []byte) bool {
+	for line := range bytes.Lines(raw) {
+		if isGitDiffHeader(string(line)) {
+			return true
+		}
+	}
+	return false
 }
 
 // HasRemainingDiffHunks returns true if the diff still contains @@ hunk headers.
@@ -1207,20 +1691,28 @@ func looksLikeFilePath(tok string) bool {
 // BuildLogPayload parses `log [-q "Frage"] [<datei...>]` or reads piped stdin cleanly without blocking on a TTY.
 func BuildLogPayload(rest []string, stdinIsTTY bool, stdin io.Reader) (rawBytes []byte, customQuery string, inferredCWD string, exitCode int, err error) {
 	var pos []string
+	afterDoubleDash := false
 	for i := 0; i < len(rest); {
 		arg := rest[i]
-		if arg == "-q" || arg == "--query" {
-			if i+1 >= len(rest) {
-				return nil, "", "", 2, fmt.Errorf(data.Tr("Option %s erwartet eine Frage", "Option %s expects a question"), arg)
+		if !afterDoubleDash {
+			if arg == "--" {
+				afterDoubleDash = true
+				i++
+				continue
 			}
-			customQuery = strings.TrimSpace(rest[i+1])
-			i += 2
-			continue
-		}
-		if strings.HasPrefix(arg, "--query=") {
-			customQuery = strings.TrimSpace(strings.SplitN(arg, "=", 2)[1])
-			i++
-			continue
+			if arg == "-q" || arg == "--query" {
+				if i+1 >= len(rest) {
+					return nil, "", "", 2, fmt.Errorf(data.Tr("Option %s erwartet eine Frage", "Option %s expects a question"), arg)
+				}
+				customQuery = strings.TrimSpace(rest[i+1])
+				i += 2
+				continue
+			}
+			if strings.HasPrefix(arg, "--query=") {
+				customQuery = strings.TrimSpace(strings.SplitN(arg, "=", 2)[1])
+				i++
+				continue
+			}
 		}
 		pos = append(pos, arg)
 		i++
@@ -1228,7 +1720,7 @@ func BuildLogPayload(rest []string, stdinIsTTY bool, stdin io.Reader) (rawBytes 
 
 	var files []string
 	if len(pos) > 0 {
-		if customQuery != "" {
+		if customQuery != "" || afterDoubleDash {
 			files = pos
 		} else {
 			var queryTokens []string
@@ -1428,43 +1920,51 @@ func RunMapMode(rest []string, stdout, stderr io.Writer) int {
 	t0 := time.Now()
 	maxLines := 300
 	var targets []string
+	afterDoubleDash := false
 	for i := 0; i < len(rest); {
 		arg := rest[i]
-		if arg == "-h" || arg == "--help" {
-			fmt.Fprintln(stdout, UsageTextForLang())
-			return 0
-		}
-		if arg == "--max-lines" {
-			if i+1 >= len(rest) {
-				fmt.Fprintln(stderr, data.Tr("[ctx] Option --max-lines erwartet eine Zahl", "[ctx] Option --max-lines expects a number"))
-				return 1
+		if !afterDoubleDash {
+			if arg == "--" {
+				afterDoubleDash = true
+				i++
+				continue
 			}
-			v, err := strconv.Atoi(rest[i+1])
-			if err != nil {
-				fmt.Fprintln(stderr, data.Tr("[ctx] Ungültiger Wert für --max-lines", "[ctx] Invalid value for --max-lines"))
-				return 1
+			if arg == "-h" || arg == "--help" {
+				fmt.Fprintln(stdout, UsageTextForLang())
+				return 0
 			}
-			if v < 1 {
-				fmt.Fprintln(stderr, data.Tr("[ctx] --max-lines muss positiv sein", "[ctx] --max-lines must be positive"))
-				return 1
+			if arg == "--max-lines" {
+				if i+1 >= len(rest) {
+					fmt.Fprintln(stderr, data.Tr("[ctx] Option --max-lines erwartet eine Zahl", "[ctx] Option --max-lines expects a number"))
+					return 1
+				}
+				v, err := strconv.Atoi(rest[i+1])
+				if err != nil {
+					fmt.Fprintln(stderr, data.Tr("[ctx] Ungültiger Wert für --max-lines", "[ctx] Invalid value for --max-lines"))
+					return 1
+				}
+				if v < 1 {
+					fmt.Fprintln(stderr, data.Tr("[ctx] --max-lines muss positiv sein", "[ctx] --max-lines must be positive"))
+					return 1
+				}
+				maxLines = v
+				i += 2
+				continue
 			}
-			maxLines = v
-			i += 2
-			continue
-		}
-		if strings.HasPrefix(arg, "--max-lines=") {
-			v, err := strconv.Atoi(strings.SplitN(arg, "=", 2)[1])
-			if err != nil {
-				fmt.Fprintln(stderr, data.Tr("[ctx] Ungültiger Wert für --max-lines", "[ctx] Invalid value for --max-lines"))
-				return 1
+			if strings.HasPrefix(arg, "--max-lines=") {
+				v, err := strconv.Atoi(strings.SplitN(arg, "=", 2)[1])
+				if err != nil {
+					fmt.Fprintln(stderr, data.Tr("[ctx] Ungültiger Wert für --max-lines", "[ctx] Invalid value for --max-lines"))
+					return 1
+				}
+				if v < 1 {
+					fmt.Fprintln(stderr, data.Tr("[ctx] --max-lines muss positiv sein", "[ctx] --max-lines must be positive"))
+					return 1
+				}
+				maxLines = v
+				i++
+				continue
 			}
-			if v < 1 {
-				fmt.Fprintln(stderr, data.Tr("[ctx] --max-lines muss positiv sein", "[ctx] --max-lines must be positive"))
-				return 1
-			}
-			maxLines = v
-			i++
-			continue
 		}
 		targets = append(targets, arg)
 		i++

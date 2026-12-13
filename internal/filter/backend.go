@@ -1061,6 +1061,11 @@ func InvokeWithFallback(
 			ClearUnfixableRepairCache()
 			return &res, ""
 		}
+		if ctx.Err() != nil {
+			desc := describeBackendErr(att.label, err)
+			errMsgs = append(errMsgs, desc)
+			break
+		}
 
 		isQ, qReason := IsQuotaExhaustedError(err)
 		errTag := RedactSecrets(fmt.Sprintf("%T: %v", err, err))

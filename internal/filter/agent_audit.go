@@ -3,7 +3,9 @@ package filter
 import (
 	"bufio"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -25,7 +27,6 @@ var (
 	reShowingLines    = regexp.MustCompile(`Showing lines (\d+)-(\d+) of (\d+)`)
 	reRohLogHint      = regexp.MustCompile(`\[(?:Roh|Raw)-Log:\s*([^\]\r\n]+)\]`)
 	reEnvAssign       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
-	reHeredocDelim    = regexp.MustCompile(`<<-?\s*['"]?([A-Za-z_][A-Za-z0-9_]*)['"]?`)
 	reSanitizerScript = regexp.MustCompile(`^run-sanitizer(?:-fuzz)?-tests\.sh$`)
 	reBrowserScript   = regexp.MustCompile(`^run-browser(?:-render)?-tests\S*$`)
 	reNiceNumFlag     = regexp.MustCompile(`^-\d+$`)
@@ -154,16 +155,101 @@ func splitShellBy(s string, splitLists, splitPipes bool) []string {
 	return segs
 }
 
-func stripHeredocBodies(cmdLine string) string {
+type heredocDelim struct {
+	delim       string
+	allowIndent bool
+}
+
+func extractUnquotedHeredocDelims(ln string) []heredocDelim {
+	var delims []heredocDelim
+	inSingle := false
+	inDouble := false
+	escaped := false
+	for i := 0; i < len(ln); i++ {
+		ch := ln[i]
+		if escaped {
+			escaped = false
+			continue
+		}
+		if ch == '\\' && !inSingle {
+			escaped = true
+			continue
+		}
+		if ch == '\'' && !inDouble {
+			inSingle = !inSingle
+			continue
+		}
+		if ch == '"' && !inSingle {
+			inDouble = !inDouble
+			continue
+		}
+		if inSingle || inDouble {
+			continue
+		}
+		if ch == '#' && (i == 0 || ln[i-1] == ' ' || ln[i-1] == '\t') {
+			break
+		}
+		if ch == '<' && i+1 < len(ln) && ln[i+1] == '<' {
+			if i+2 < len(ln) && ln[i+2] == '<' {
+				i += 2
+				continue
+			}
+			j := i + 2
+			allowIndent := false
+			if j < len(ln) && ln[j] == '-' {
+				allowIndent = true
+				j++
+			}
+			for j < len(ln) && (ln[j] == ' ' || ln[j] == '\t') {
+				j++
+			}
+			var word strings.Builder
+			wSingle, wDouble, wEsc := false, false, false
+			for j < len(ln) {
+				c := ln[j]
+				if wEsc {
+					word.WriteByte(c)
+					wEsc = false
+					j++
+					continue
+				}
+				if c == '\\' && !wSingle {
+					wEsc = true
+					j++
+					continue
+				}
+				if c == '\'' && !wDouble {
+					wSingle = !wSingle
+					j++
+					continue
+				}
+				if c == '"' && !wSingle {
+					wDouble = !wDouble
+					j++
+					continue
+				}
+				if !wSingle && !wDouble && (c == ' ' || c == '\t' || c == ';' || c == '|' || c == '&' || c == '>' || c == '<' || c == '(' || c == ')') {
+					break
+				}
+				word.WriteByte(c)
+				j++
+			}
+			if d := word.String(); d != "" {
+				delims = append(delims, heredocDelim{delim: d, allowIndent: allowIndent})
+			}
+			i = j - 1
+		}
+	}
+	return delims
+}
+
+func stripHeredocBodiesFiltered(cmdLine string, keepBody func(headerLine string) bool) string {
 	if !strings.Contains(cmdLine, "\n") || !strings.Contains(cmdLine, "<<") {
 		return cmdLine
 	}
 	lines := strings.Split(strings.ReplaceAll(cmdLine, "\r\n", "\n"), "\n")
 	var out []string
-	var activeDelims []struct {
-		delim       string
-		allowIndent bool
-	}
+	var activeDelims []heredocDelim
 	for _, ln := range lines {
 		if len(activeDelims) > 0 {
 			cur := activeDelims[0]
@@ -177,17 +263,16 @@ func stripHeredocBodies(cmdLine string) string {
 			continue
 		}
 		out = append(out, ln)
-		for _, m := range reHeredocDelim.FindAllStringSubmatch(ln, -1) {
-			if len(m) == 2 && m[1] != "" {
-				allowIndent := strings.Contains(m[0], "<<-")
-				activeDelims = append(activeDelims, struct {
-					delim       string
-					allowIndent bool
-				}{delim: m[1], allowIndent: allowIndent})
-			}
+		if keepBody != nil && keepBody(ln) {
+			continue
 		}
+		activeDelims = append(activeDelims, extractUnquotedHeredocDelims(ln)...)
 	}
 	return strings.Join(out, "\n")
+}
+
+func stripHeredocBodies(cmdLine string) string {
+	return stripHeredocBodiesFiltered(cmdLine, nil)
 }
 
 func splitCommandLists(cmdLine string) []string {
@@ -728,7 +813,7 @@ func detectUnwrappedHeavyPattern(seg string) string {
 	if seg == "" || isSelfCtxFilterCommand(seg) {
 		return ""
 	}
-	if reHookGuarded.MatchString(seg) {
+	if IsHookGuardedCommand([]string{seg}) {
 		return ""
 	}
 	_, unquoted, ok := splitShellWords(seg)
@@ -943,6 +1028,52 @@ func respHasCtxExecutionMarker(content string) bool {
 	return false
 }
 
+// readJSONLLineBounded reads one newline-delimited record up to maxBytes.
+// Individual lines exceeding maxBytes are drained and skipped instead of
+// aborting the session scan or misreporting a permission error.
+func readJSONLLineBounded(r *bufio.Reader, maxBytes int) (line []byte, skipped bool, err error) {
+	var buf []byte
+	for {
+		frag, readErr := r.ReadSlice('\n')
+		if readErr == nil {
+			if skipped {
+				return nil, true, nil
+			}
+			if len(buf)+len(frag) > maxBytes {
+				return nil, true, nil
+			}
+			if len(buf) == 0 {
+				return frag, false, nil
+			}
+			return append(buf, frag...), false, nil
+		}
+		if errors.Is(readErr, bufio.ErrBufferFull) {
+			if !skipped {
+				if len(buf)+len(frag) > maxBytes {
+					skipped = true
+					buf = nil
+				} else {
+					buf = append(buf, frag...)
+				}
+			}
+			continue
+		}
+		if errors.Is(readErr, io.EOF) {
+			if skipped {
+				return nil, true, io.EOF
+			}
+			if len(buf)+len(frag) > maxBytes {
+				return nil, true, io.EOF
+			}
+			if len(buf) > 0 || len(frag) > 0 {
+				return append(buf, frag...), false, io.EOF
+			}
+			return nil, false, io.EOF
+		}
+		return nil, false, readErr
+	}
+}
+
 // BuildAgentUsageAudit scans recent Antigravity transcripts. An explicit
 // transcript directory also enables Codex and Claude Code shell events.
 func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
@@ -1017,40 +1148,44 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 		selfFilePaths := 0
 		otherFilePaths := 0
 
-		scanner := bufio.NewScanner(f)
-		scanner.Buffer(make([]byte, 64*1024), 4*1024*1024)
-		for scanner.Scan() {
-			var rec transcriptLine
-			if source.shellOnly {
-				rec = decodeShellEvent(scanner.Bytes(), cutoff)
-				if len(rec.ToolCalls) == 0 {
-					continue
+		reader := bufio.NewReaderSize(f, 64*1024)
+		for {
+			lineBytes, skipped, readErr := readJSONLLineBounded(reader, 4*1024*1024)
+			if len(lineBytes) > 0 && !skipped {
+				var rec transcriptLine
+				if source.shellOnly {
+					rec = decodeShellEvent(lineBytes, cutoff)
+					if len(rec.ToolCalls) > 0 {
+						recs = append(recs, rec)
+					}
+				} else if json.Unmarshal(lineBytes, &rec) == nil {
+					recs = append(recs, rec)
+					for _, tc := range rec.ToolCalls {
+						switch tc.Name {
+						case "read_file", "view_file", "edit_file", "write_file", "replace_file_content", "multi_replace_file_content":
+							p := unquoteTranscriptArg(tc.Args, "Path")
+							if p == "" {
+								p = unquoteTranscriptArg(tc.Args, "TargetFile")
+							}
+							if p == "" {
+								p = unquoteTranscriptArg(tc.Args, "AbsolutePath")
+							}
+							if isSelfWorkspaceCWD(p) {
+								selfFilePaths++
+							} else if isOtherRepoFilePath(p) {
+								otherFilePaths++
+							}
+						}
+					}
 				}
-			} else if json.Unmarshal(scanner.Bytes(), &rec) != nil {
-				continue
 			}
-			recs = append(recs, rec)
-			for _, tc := range rec.ToolCalls {
-				switch tc.Name {
-				case "read_file", "view_file", "edit_file", "write_file", "replace_file_content", "multi_replace_file_content":
-					p := unquoteTranscriptArg(tc.Args, "Path")
-					if p == "" {
-						p = unquoteTranscriptArg(tc.Args, "TargetFile")
-					}
-					if p == "" {
-						p = unquoteTranscriptArg(tc.Args, "AbsolutePath")
-					}
-					if isSelfWorkspaceCWD(p) {
-						selfFilePaths++
-					} else if isOtherRepoFilePath(p) {
-						otherFilePaths++
-					}
+			if readErr != nil {
+				if !errors.Is(readErr, io.EOF) && out.Readable {
+					out.Readable = false
+					out.UnreadablePath = tPath
 				}
+				break
 			}
-		}
-		if scanner.Err() != nil && out.Readable {
-			out.Readable = false
-			out.UnreadablePath = tPath
 		}
 		_ = f.Close()
 		if source.shellOnly && len(recs) == 0 {

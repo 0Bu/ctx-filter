@@ -74,7 +74,7 @@ func RecordQuotaCooldown(provider, reason string) {
 		Provider: provider,
 		TS:       math.Round(now*1000) / 1000,
 		Until:    math.Round((now+ttl)*1000) / 1000,
-		Reason:   reason,
+		Reason:   RedactSecrets(reason),
 	})
 	if err != nil {
 		return

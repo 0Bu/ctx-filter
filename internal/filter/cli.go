@@ -193,6 +193,20 @@ func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
 			var cleanedTail []string
 			for j := 1; j < len(rest); {
 				tok := rest[j]
+				if tok == "--" {
+					cleanedTail = append(cleanedTail, rest[j:]...)
+					break
+				}
+				if (modeHead == "log" || modeHead == "read") && (tok == "-q" || tok == "--query") {
+					cleanedTail = append(cleanedTail, tok)
+					if j+1 < len(rest) {
+						cleanedTail = append(cleanedTail, rest[j+1])
+						j += 2
+					} else {
+						j++
+					}
+					continue
+				}
 				if tok == "-b" || tok == "--backend" {
 					if j+1 >= len(rest) {
 						return "", false, nil, errors.New(data.Tr("Option --backend erwartet 'openai', 'flex', 'luna' oder 'openrouter'", "Option --backend expects 'openai', 'flex', 'luna', or 'openrouter'"))
@@ -215,6 +229,10 @@ func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
 					allowFallback = false
 					j++
 					continue
+				}
+				if modeHead == "ask" {
+					cleanedTail = append(cleanedTail, rest[j:]...)
+					break
 				}
 				cleanedTail = append(cleanedTail, tok)
 				j++
@@ -305,12 +323,15 @@ func runHygieneGitDiff(ctx context.Context, args []string, stderr io.Writer) ([]
 }
 
 // A patch can contain a mix of text hunks and metadata-only changes. Do
-// not let one valid file mask a later empty header or unreviewable binary.
+// not let one valid file mask a later empty header, unframed patch, or binary.
 func containsGitPatch(raw []byte) bool {
+	lines := splitLinesPreservingEndings(string(raw))
 	inFile, hasChange := false, false
-	for line := range bytes.Lines(raw) {
-		text := string(line)
-		if strings.ContainsAny(text, "\x00\x1b") {
+	seenHunk, inHunk := false, false
+	var parentRem []int
+	newRem := 0
+	for i, text := range lines {
+		if strings.ContainsAny(text, "\x00\x1b") || hasBareCR(text) {
 			return false
 		}
 		if isGitDiffHeader(text) {
@@ -318,18 +339,44 @@ func containsGitPatch(raw []byte) bool {
 				return false
 			}
 			inFile, hasChange = true, false
+			seenHunk, inHunk = false, false
+			parentRem, newRem = nil, 0
 			continue
 		}
 		if !inFile {
+			switch {
+			case strings.HasPrefix(text, "--- "), strings.HasPrefix(text, "+++ "),
+				strings.HasPrefix(text, "@@ "), strings.HasPrefix(text, "@@@"),
+				isBinaryDifferLine(text), strings.HasPrefix(text, "GIT binary patch"),
+				isPlainDiffCmdHeader(text), isContextDiffHeaderStart(lines, i):
+				return false
+			}
 			continue
 		}
-		switch {
-		case strings.HasPrefix(text, "Binary files "), strings.HasPrefix(text, "GIT binary patch"):
+		if isBinaryDifferLine(text) || strings.HasPrefix(text, "GIT binary patch") ||
+			isPlainDiffCmdHeader(text) || isContextDiffHeaderStart(lines, i) {
 			return false
-		case strings.HasPrefix(text, "@@ "), strings.HasPrefix(text, "@@@"),
-			strings.HasPrefix(text, "new file mode "), strings.HasPrefix(text, "deleted file mode "),
+		}
+		if seenHunk && isEmbeddedUnframedStart(lines, i, inHunk) {
+			return false
+		}
+		switch {
+		case strings.HasPrefix(text, "@@ "), strings.HasPrefix(text, "@@@"):
+			hasChange = true
+			seenHunk = true
+			if pRem, nRem, ok := parseHunkHeaderCounts(text); ok {
+				parentRem, newRem = pRem, nRem
+				inHunk = hunkStillActive(parentRem, newRem)
+			} else {
+				inHunk = true
+			}
+		case strings.HasPrefix(text, "new file mode "), strings.HasPrefix(text, "deleted file mode "),
 			strings.HasPrefix(text, "new mode "), strings.HasPrefix(text, "rename to "), strings.HasPrefix(text, "copy to "):
 			hasChange = true
+		default:
+			if inHunk {
+				parentRem, newRem, inHunk = advanceHunkLine(text, parentRem, newRem)
+			}
 		}
 	}
 	return inFile && hasChange
@@ -792,6 +839,16 @@ func RunCLI(
 			)
 			return 2
 		}
+		if IsRecursiveCtxCommand(rest) {
+			fmt.Fprintln(
+				stderr,
+				data.Tr(
+					"[ctx] Sicherheits-/Hook-Regel: ctx nicht rekursiv über ctx run wrappen.",
+					"[ctx] Security/hook rule: do not wrap ctx recursively inside ctx run.",
+				),
+			)
+			return 2
+		}
 		tRun := time.Now()
 		var cmd *exec.Cmd
 		if len(rest) == 1 {
@@ -1145,9 +1202,9 @@ func RunCLI(
 			"Erstelle eine präzise Conventional-Commit-Message (1 Titelzeile + max. 5 Bullet-Points) für diesen Diff.",
 			"Draft a concise Conventional Commit message (1 subject line + max 5 bullet points) for this diff.",
 		)
-		rawBytes, err = runGitDiff(ctx, []string{"--staged"}, stderr)
+		rawBytes, err = runGitDiff(ctx, []string{"--staged", "--no-ext-diff", "--no-color"}, stderr)
 		if err == nil && len(bytes.TrimSpace(rawBytes)) == 0 {
-			rawBytes, err = runGitDiff(ctx, nil, stderr)
+			rawBytes, err = runGitDiff(ctx, []string{"--no-ext-diff", "--no-color"}, stderr)
 		}
 		if err != nil {
 			fmt.Fprintf(stderr, "[ctx] %v\n", err)
@@ -1158,12 +1215,23 @@ func RunCLI(
 			return 0
 		}
 		origLen := len(rawBytes)
-		rawBytes, _ = PrestripDiff(rawBytes)
+		var withheld bool
+		rawBytes, withheld = PrestripDiff(rawBytes)
+		if withheld && !containsAnyGitDiffHeader(rawBytes) && !HasRemainingDiffHunks(rawBytes) {
+			fmt.Fprintln(stderr, data.Tr(
+				"[ctx] Commit-Entwurf abgebrochen: alle Änderungen im Diff stammen aus sensiblen oder nicht zuordenbaren Dateien.",
+				"[ctx] Commit draft aborted: all diff changes were withheld as sensitive or unattributable.",
+			))
+			return 1
+		}
 		if origLen > len(rawBytes) {
 			prestripSavedTokens = (origLen - len(rawBytes)) / 4
 		}
 
 	case "ask":
+		if len(rest) > 0 && rest[0] == "--" {
+			rest = rest[1:]
+		}
 		taskPrompt = strings.TrimSpace(strings.Join(rest, " "))
 		if taskPrompt == "" {
 			taskPrompt = data.Tr("Fasse den Inhalt kompakt zusammen.", "Summarize the content compactly.")
@@ -1187,20 +1255,21 @@ func RunCLI(
 			fmt.Fprintln(stderr, data.Tr("[ctx] Binärdaten im log-Modus nicht unterstützt.", "[ctx] Binary data not supported in log mode."))
 			return 1
 		}
-		report.capture(rawBytes)
-		if report == nil && logCaptureTruncated(rawBytes) {
+		orig := rawBytes
+		captureTruncated := logCaptureTruncated(orig)
+		cleaned := safeText(orig)
+		report.captureCleaned(cleaned, captureTruncated)
+		if report == nil && captureTruncated {
 			fmt.Fprintln(stderr, data.Tr("[ctx] Log-Erfassung unvollständig. Teile der Mitte fehlen.", "[ctx] Log capture truncated. Part of the middle is missing."))
 		}
-		if len(bytes.TrimSpace(rawBytes)) == 0 {
+		if len(bytes.TrimSpace(orig)) == 0 {
 			if mode == "log" && report == nil {
 				fmt.Fprintln(stdout, data.Tr("Keine Log-Eingabe vorhanden.", "No log input provided."))
 				return 0
 			}
-			return report.write(stdout, "pass-direct", string(rawBytes), exitCode)
+			return report.write(stdout, "pass-direct", string(orig), exitCode)
 		}
-		orig := rawBytes
-		cleaned := safeText(orig)
-		if !explicitQuery && (FitsPassthrough(orig) || isJSONStream(orig)) {
+		if !explicitQuery && !captureTruncated && (FitsPassthrough(orig) || isJSONStream(orig)) {
 			RecordLocalStatsWithSlug(mode, len(orig), len(cleaned), time.Since(started).Seconds(), "pass-direct", inferredCWD, runCmdSlug, stderr)
 			return report.write(stdout, "pass-direct", cleaned, exitCode)
 		}

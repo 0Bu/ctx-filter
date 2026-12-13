@@ -66,7 +66,7 @@ SECRET_PATH_RE = re.compile(
     r"\.zprofile|"
     r"\.netrc|"
     r"\.git-credentials|"
-    r"(?:id_rsa|id_ed25519)(?:\.[^/\s'\"`]+)?"
+    r"(?:id_rsa|id_ed25519|id_ecdsa|id_dsa)(?:\.[^/\s'\"`]+)?"
     r")$",
     re.IGNORECASE,
 )
@@ -180,7 +180,7 @@ def _contains_pr_gate_command(text: str) -> bool:
                 while j < len(tokens) and (j, seen_pr) not in visited_gh:
                     visited_gh.add((j, seen_pr))
                     tok = tokens[j]
-                    if tok in {"-R", "--repo"}:
+                    if tok in {"-R", "--repo", "--hostname"}:
                         j += 2
                         continue
                     if tok.startswith("-"):
@@ -254,8 +254,15 @@ def handle_safety_guards(payload: dict) -> tuple[str, bool]:
         for chunk in _SHELL_CHUNK_SPLIT_RE.split(cmd):
             for raw_tok in chunk.split():
                 tok = raw_tok.strip("'\"`,;")
-                if "=" in tok and not tok.startswith("-"):
-                    tok = tok.split("=", 1)[1].strip("'\"")
+                if "=" in tok:
+                    rhs = tok.split("=", 1)[1].strip("'\"")
+                    if rhs and is_secret_path(rhs):
+                        return (
+                            f"deny:Blocked shell reference to secret/credential file '{rhs}' by safety-guards.",
+                            is_claude,
+                        )
+                    if not tok.startswith("-"):
+                        tok = rhs
                 if tok and is_secret_path(tok):
                     return (
                         f"deny:Blocked shell reference to secret/credential file '{tok}' by safety-guards.",
@@ -463,11 +470,28 @@ def run_self_test() -> int:
         runner=fail_runner,
     )
     assert chained_verdict.startswith("deny:") and "missing doc entry" in chained_verdict
+    assert handle_safety_guards(
+        {"tool_name": "Read", "tool_input": {"file_path": "/tmp/id_ecdsa"}}
+    )[0].startswith("deny:")
+    assert handle_safety_guards(
+        {"tool_name": "Read", "tool_input": {"file_path": "/tmp/id_dsa"}}
+    )[0].startswith("deny:")
+    assert handle_safety_guards(
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": "tool --config=.env"}}}
+    )[0].startswith("deny:")
+    assert handle_safety_guards(
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": "tool --key=/tmp/server.pem"}}}
+    )[0].startswith("deny:")
     pr_verdict, is_claude = handle_pre_push(
         {"tool_name": "Bash", "tool_input": {"command": "gh pr create --fill"}},
         runner=fail_runner,
     )
     assert pr_verdict.startswith("deny:") and is_claude
+    host_pr_verdict, _ = handle_pre_push(
+        {"toolCall": {"name": "run_command", "args": {"CommandLine": "gh --hostname enterprise.local pr merge 1"}}},
+        runner=fail_runner,
+    )
+    assert host_pr_verdict.startswith("deny:")
 
     # 3. post-format test inside temporary directory
     with tempfile.TemporaryDirectory() as tmp:
