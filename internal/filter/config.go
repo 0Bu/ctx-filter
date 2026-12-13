@@ -205,6 +205,15 @@ func getEnvTrim(key string) string {
 	return strings.TrimSpace(os.Getenv(key))
 }
 
+func envFlagTrue(key string) bool {
+	switch strings.ToLower(getEnvTrim(key)) {
+	case "1", "true", "yes", "on":
+		return true
+	default:
+		return false
+	}
+}
+
 // ConfigRootDir returns the root directory for ctx-filter data and primary stats.
 func ConfigRootDir() string {
 	if override := getEnvTrim("CTX_FILTER_CONFIG_DIR"); override != "" {

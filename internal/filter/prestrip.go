@@ -88,26 +88,33 @@ var (
 	reGHBoilerplateStep = regexp.MustCompile(`^(?:Set up job|Complete job|Post Run actions/checkout)\b`)
 	// Explicit diagnostics take priority even when a line starts with a
 	// progress prefix. A source file named error.c is not itself a diagnostic.
-	reDiagnostic = regexp.MustCompile(`(?i)##\[(?:error|warning)\]|\b(?:fatal|error|warning|failed|panic|exception)(?:\s+\w+\d+)?:|:\d+:\d+:\s|:\d+:\s*(?:note|remark):|(?-i:\b[A-Z][A-Za-z0-9_]*(?:Error|Exception):)`)
-	reLogSignal  = regexp.MustCompile(
-		`(?i)(?::\d+:\d*:\s*(?:error|warning|note):|\b(?:error|warning|failed|failure|fatal|panic|` +
+	reDiagnostic = regexp.MustCompile(
+		`(?i)##\[(?:error|warning)\]` +
+			`|\b(?:fatal|error|warning|failed|panic|exception)(?:\s+\w+\d+|\[[A-Za-z0-9_]+\])?:` +
+			`|:\d+:\d+:(?:\s|$)` +
+			`|:\d+:\s*(?:note|remark):` +
+			`|(?-i:\b[A-Z][A-Za-z0-9_]*(?:Error|Exception):)` +
+			`|(?-i:^(?:E\s+)?(?:[A-Za-z_][A-Za-z0-9_.]*\.)?[A-Z][A-Za-z0-9_]*(?:Error|Exception)$)`,
+	)
+	reLogSignal = regexp.MustCompile(
+		`(?i)(?::\d+:\d*:\s*(?:error|warning|note):|\b(?:error|warning|failed|failure|fatal|panic(?:ked|s)?|` +
 			`assert(?:ion)?|exception|traceback|undefined reference|multiple definition|` +
 			`cannot find|no such file|segmentation fault|coredump|ninja: build stopped|fail)(?:$|[^\w./]|\.(?:\s|$))` +
 			`|---\s+FAIL:|\bErrors?:\s*[1-9]|\bWarnings?:\s*[1-9]|EXIT[ _-]?CODE\s*[:=]\s*[1-9])`,
 	)
-	reBenignZeroSignalKV = regexp.MustCompile(`(?i)\b(?:errors?|warnings?|fails?|failed|failures?|fatals?|panics?|exceptions?)\s*[:=]\s*(?:0x0+|0|none|false|ok|null|nil|clean|n/a)(?:$|[\s,;)\]}])`)
-	reCompilerCmd        = regexp.MustCompile(`^(?:ccache\s+|(?:\S*/)?(?:xtensa-\S+|riscv32-\S+|arm-none-eabi-\S+|gcc|g\+\+|clang(?:\+\+)?)(?:\s|$))`)
-	reDiffHeader         = regexp.MustCompile(`^diff --git "?a/(.+?)"? "?b/(.+?)"?$`)
-	reDiffHunk           = regexp.MustCompile(`(?m)^@@\s`)
-	rePySym              = regexp.MustCompile(`^(?:\s{0,4})(?:async\s+)?(?:def|class)\s+[A-Za-z_]\w*[^\n:]*:`)
-	reCTypeSym           = regexp.MustCompile(`^\s*(?:template\s*<[^>]+>\s*)?(?:class|struct|enum(?:\s+class)?|namespace)\s+[A-Za-z_]\w*`)
-	reCFnSym             = regexp.MustCompile(`^(?:[A-Za-z_][\w:*&<>\s]*?)\s+([A-Za-z_][\w:~]*)\s*\([^;]*\)\s*(?:const|noexcept|override|final)?\s*(?:\{|;)?\s*$`)
-	reJSSym              = regexp.MustCompile(`^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:(?:function|class|interface|type|enum)\s+[A-Za-z_]\w*|const\s+[A-Za-z_]\w*\s*=\s*(?:async\s*)?\()`)
-	reRustSym            = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl|mod)\s+`)
-	reGoSym              = regexp.MustCompile(`^(?:func\s+|type\s+[A-Za-z_]\w*\s+(?:struct|interface)\b)`)
-	reKconfigInfoHeader  = regexp.MustCompile(`^info:\s+INFO:\s+Symbol\s+\S+\s+defined in multiple locations\b`)
-	reKconfigNotice      = regexp.MustCompile(`^NOTE:\s+\S*Kconfig\S*:\d+:\s+(?:Deprecation notice:|Choice symbol\s+\S+.*is defined with a warning, which has no effect\b)`)
-	reKconfigPathLine    = regexp.MustCompile(`^\s+\S*Kconfig\S*:\d+\b`)
+	reBenignZeroEq      = regexp.MustCompile(`(?i)\b(?:errors?|warnings?|fails?|failed|failures?|fatals?|panics?|exceptions?)\s*=\s*(?:0x0+|0|none|false|ok|null|nil|clean|n/a)(?:$|[\s,;)\]}])`)
+	reBenignZeroColon   = regexp.MustCompile(`(?i)\b(?:errors?|warnings?|fails?|failed|failures?|fatals?|panics?|exceptions?)\s*:\s*(?:0x0+|0|none|false|ok|null|nil|clean|n/a)(?:$|\s*[,;)\]}])`)
+	reCompilerCmd       = regexp.MustCompile(`^(?:ccache\s+|(?:\S*/)?(?:xtensa-\S+|riscv32-\S+|arm-none-eabi-\S+|gcc|g\+\+|clang(?:\+\+)?)(?:\s|$))`)
+	reDiffHunk          = regexp.MustCompile(`(?m)^@@\s`)
+	rePySym             = regexp.MustCompile(`^(?:\s{0,4})(?:async\s+)?(?:def|class)\s+[A-Za-z_]\w*[^\n:]*:`)
+	reCTypeSym          = regexp.MustCompile(`^\s*(?:template\s*<[^>]+>\s*)?(?:class|struct|enum(?:\s+class)?|namespace)\s+[A-Za-z_]\w*`)
+	reCFnSym            = regexp.MustCompile(`^(?:[A-Za-z_][\w:*&<>\s]*?)\s+([A-Za-z_][\w:~]*)\s*\([^;]*\)\s*(?:const|noexcept|override|final)?\s*(?:\{|;)?\s*$`)
+	reJSSym             = regexp.MustCompile(`^(?:export\s+)?(?:default\s+)?(?:async\s+)?(?:(?:function|class|interface|type|enum)\s+[A-Za-z_]\w*|const\s+[A-Za-z_]\w*\s*=\s*(?:async\s*)?\()`)
+	reRustSym           = regexp.MustCompile(`^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?(?:fn|struct|enum|trait|impl|mod)\s+`)
+	reGoSym             = regexp.MustCompile(`^(?:func\s+|type\s+[A-Za-z_]\w*\s+(?:struct|interface)\b)`)
+	reKconfigInfoHeader = regexp.MustCompile(`^info:\s+INFO:\s+Symbol\s+\S+\s+defined in multiple locations\b`)
+	reKconfigNotice     = regexp.MustCompile(`^NOTE:\s+\S*Kconfig\S*:\d+:\s+(?:Deprecation notice:|Choice symbol\s+\S+.*is defined with a warning, which has no effect\b)`)
+	reKconfigPathLine   = regexp.MustCompile(`^\s+\S*Kconfig\S*:\d+\b`)
 
 	mapIgnoreDirs = map[string]bool{
 		".git":               true,
@@ -212,11 +219,22 @@ func isPassingTestLine(trimmed string) bool {
 	return !rePassSummaryWithFail.MatchString(trimmed) && !reNotPassingOk.MatchString(trimmed) && !reDiagnostic.MatchString(trimmed)
 }
 
+func stripBenignZeroSignals(s string) string {
+	cleaned := reBenignZeroEq.ReplaceAllString(s, "")
+	for {
+		next := strings.TrimSpace(reBenignZeroColon.ReplaceAllString(cleaned, ""))
+		if next == cleaned {
+			return cleaned
+		}
+		cleaned = next
+	}
+}
+
 func isRealLogSignal(trimmed string) bool {
 	if trimmed == "" || isPassingTestLine(trimmed) {
 		return false
 	}
-	cleaned := reBenignZeroSignalKV.ReplaceAllString(trimmed, "")
+	cleaned := stripBenignZeroSignals(trimmed)
 	return reLogSignal.MatchString(cleaned) || reDiagnostic.MatchString(cleaned)
 }
 
@@ -687,30 +705,188 @@ func isGitDiffHeader(line string) bool {
 		strings.HasPrefix(line, "diff --combined ")
 }
 
-func gitDiffPaths(header string) (string, string, bool) {
-	if m := reDiffHeader.FindStringSubmatch(header); len(m) == 3 {
-		return decodeGitDiffPath(m[1]), decodeGitDiffPath(m[2]), true
+func consumeQuotedGitString(s string) (decoded, rest string, ok bool) {
+	if len(s) < 2 || s[0] != '"' {
+		return "", "", false
+	}
+	escaped := false
+	for i := 1; i < len(s); i++ {
+		if escaped {
+			escaped = false
+			continue
+		}
+		if s[i] == '\\' {
+			escaped = true
+			continue
+		}
+		if s[i] == '"' {
+			unq, err := strconv.Unquote(s[:i+1])
+			if err != nil {
+				return "", "", false
+			}
+			return unq, s[i+1:], true
+		}
+	}
+	return "", "", false
+}
+
+func parseGitDiffBPath(raw string) (string, bool) {
+	if strings.HasPrefix(raw, `"`) {
+		decoded, rest, ok := consumeQuotedGitString(raw)
+		if !ok || rest != "" {
+			return "", false
+		}
+		p, hasPrefix := strings.CutPrefix(decoded, "b/")
+		return p, hasPrefix && p != ""
+	}
+	p, hasPrefix := strings.CutPrefix(raw, "b/")
+	if !hasPrefix || p == "" {
+		return "", false
+	}
+	return decodeGitDiffPath(p), true
+}
+
+func parseGitDiffHeaderPaths(header string) ([]string, bool) {
+	if rest, ok := strings.CutPrefix(header, "diff --git "); ok {
+		rest = strings.TrimSpace(rest)
+		if rest == "" {
+			return nil, false
+		}
+		if strings.HasPrefix(rest, `"`) {
+			decodedA, tail, ok := consumeQuotedGitString(rest)
+			if !ok || !strings.HasPrefix(tail, " ") {
+				return nil, false
+			}
+			aPath, hasA := strings.CutPrefix(decodedA, "a/")
+			bPath, okB := parseGitDiffBPath(strings.TrimLeft(tail, " "))
+			if !hasA || aPath == "" || !okB {
+				return nil, false
+			}
+			return []string{aPath, bPath}, true
+		}
+		if !strings.HasPrefix(rest, "a/") {
+			return nil, false
+		}
+		afterA := rest[2:]
+		type pair struct{ a, b string }
+		var pairs []pair
+		for i := 0; i < len(afterA); i++ {
+			if afterA[i] != ' ' {
+				continue
+			}
+			candA := afterA[:i]
+			if candA == "" {
+				continue
+			}
+			candBRaw := afterA[i+1:]
+			if !strings.HasPrefix(candBRaw, "b/") && !strings.HasPrefix(candBRaw, `"b/`) {
+				continue
+			}
+			if candB, ok := parseGitDiffBPath(candBRaw); ok {
+				pairs = append(pairs, pair{a: decodeGitDiffPath(candA), b: candB})
+			}
+		}
+		if len(pairs) == 0 {
+			return nil, false
+		}
+		for _, p := range pairs {
+			if p.a == p.b {
+				return []string{p.a}, true
+			}
+		}
+		out := make([]string, 0, len(pairs)*2)
+		for _, p := range pairs {
+			out = append(out, p.a, p.b)
+		}
+		return out, true
 	}
 	for _, prefix := range []string{"diff --cc ", "diff --combined "} {
 		if path, ok := strings.CutPrefix(header, prefix); ok {
 			path = strings.TrimSpace(path)
 			if path == "" {
-				return "", "", false
+				return nil, false
 			}
 			if strings.HasPrefix(path, `"`) {
-				if len(path) < 2 || !strings.HasSuffix(path, `"`) {
-					return "", "", false
-				}
-				decoded, err := strconv.Unquote(path)
-				if err != nil || decoded == "" {
-					return "", "", false
+				decoded, tail, ok := consumeQuotedGitString(path)
+				if !ok || tail != "" || decoded == "" {
+					return nil, false
 				}
 				path = decoded
 			}
-			return path, path, true
+			return []string{path}, true
 		}
 	}
-	return "", "", false
+	return nil, false
+}
+
+func gitDiffPaths(header string) (string, string, bool) {
+	paths, ok := parseGitDiffHeaderPaths(header)
+	if !ok || len(paths) == 0 {
+		return "", "", false
+	}
+	if len(paths) == 1 {
+		return paths[0], paths[0], true
+	}
+	return paths[0], paths[1], true
+}
+
+func decodeDiffMetadataPath(raw, stripPrefix string) string {
+	p := strings.TrimRight(raw, "\r\n")
+	if p == "" || p == "/dev/null" {
+		return ""
+	}
+	if strings.HasPrefix(p, `"`) {
+		if decoded, tail, ok := consumeQuotedGitString(p); ok && (tail == "" || strings.HasPrefix(tail, "\t")) {
+			p = decoded
+		}
+	} else if idx := strings.IndexByte(p, '\t'); idx >= 0 {
+		p = p[:idx]
+	}
+	if stripPrefix != "" {
+		p = strings.TrimPrefix(p, stripPrefix)
+	}
+	return p
+}
+
+func diffSectionMetadataPaths(part string) []string {
+	var paths []string
+	firstLine := true
+	for line := range strings.Lines(part) {
+		if firstLine {
+			firstLine = false
+			continue
+		}
+		if strings.HasPrefix(line, "@@ ") || strings.HasPrefix(line, "@@@") {
+			break
+		}
+		switch {
+		case strings.HasPrefix(line, "--- "):
+			if p := decodeDiffMetadataPath(line[4:], "a/"); p != "" {
+				paths = append(paths, p)
+			}
+		case strings.HasPrefix(line, "+++ "):
+			if p := decodeDiffMetadataPath(line[4:], "b/"); p != "" {
+				paths = append(paths, p)
+			}
+		case strings.HasPrefix(line, "rename from "):
+			if p := decodeDiffMetadataPath(line[12:], ""); p != "" {
+				paths = append(paths, p)
+			}
+		case strings.HasPrefix(line, "rename to "):
+			if p := decodeDiffMetadataPath(line[10:], ""); p != "" {
+				paths = append(paths, p)
+			}
+		case strings.HasPrefix(line, "copy from "):
+			if p := decodeDiffMetadataPath(line[10:], ""); p != "" {
+				paths = append(paths, p)
+			}
+		case strings.HasPrefix(line, "copy to "):
+			if p := decodeDiffMetadataPath(line[8:], ""); p != "" {
+				paths = append(paths, p)
+			}
+		}
+	}
+	return paths
 }
 
 func decodeGitDiffPath(path string) string {
@@ -765,12 +941,28 @@ func PrestripDiff(rawBytes []byte) ([]byte, bool) {
 		if !isGitDiffHeader(first) {
 			continue
 		}
-		aPath, bPath, known := gitDiffPaths(strings.TrimSpace(first))
-		switch {
-		case !known:
+		paths, known := parseGitDiffHeaderPaths(strings.TrimSpace(first))
+		if !known {
 			withheld = true
 			parts[i] = data.Tr("[WARNUNG: Diff-Datei mit unbekanntem Format lokal entfernt]\n", "[WARNING: diff file with unknown format removed locally]\n")
-		case IsSensitivePath(aPath) || IsSensitivePath(bPath):
+			continue
+		}
+		sensitive := false
+		for _, p := range paths {
+			if IsSensitivePath(p) {
+				sensitive = true
+				break
+			}
+		}
+		if !sensitive {
+			for _, p := range diffSectionMetadataPaths(part) {
+				if IsSensitivePath(p) {
+					sensitive = true
+					break
+				}
+			}
+		}
+		if sensitive {
 			withheld = true
 			parts[i] = data.Tr("[WARNUNG: sensible Datei lokal vor Cloud-Upload entfernt]\n", "[WARNING: sensitive file removed locally before cloud upload]\n")
 		}
@@ -868,30 +1060,35 @@ func readFilterFile(path string, limit int, logMode bool) ([]byte, int64, error)
 	return joinTextSample(head, tail, size), size, nil
 }
 
-// BuildReadPayload parses `read [-q <question>] <files...> [trailing question]`.
-func BuildReadPayload(rest []string, maxBytes int) ([]byte, string, bool, error) {
-	question := ""
-	var candidates []string
+func parseReadArgs(rest []string) (candidates []string, question string, err error) {
+	afterDoubleDash := false
 	for i := 0; i < len(rest); {
 		arg := rest[i]
-		if arg == "-q" || arg == "--query" {
-			if i+1 >= len(rest) {
-				return nil, "", false, fmt.Errorf(data.Tr("Option %s erwartet eine Frage", "Option %s expects a question"), arg)
+		if !afterDoubleDash {
+			if arg == "--" {
+				afterDoubleDash = true
+				i++
+				continue
 			}
-			question = strings.TrimSpace(rest[i+1])
-			i += 2
-			continue
-		}
-		if strings.HasPrefix(arg, "--query=") {
-			question = strings.TrimSpace(strings.SplitN(arg, "=", 2)[1])
-			i++
-			continue
+			if arg == "-q" || arg == "--query" {
+				if i+1 >= len(rest) {
+					return nil, "", fmt.Errorf(data.Tr("Option %s erwartet eine Frage", "Option %s expects a question"), arg)
+				}
+				question = strings.TrimSpace(rest[i+1])
+				i += 2
+				continue
+			}
+			if strings.HasPrefix(arg, "--query=") {
+				question = strings.TrimSpace(strings.SplitN(arg, "=", 2)[1])
+				i++
+				continue
+			}
 		}
 		candidates = append(candidates, arg)
 		i++
 	}
 
-	if question == "" && len(candidates) >= 2 && !fileExists(candidates[len(candidates)-1]) {
+	if !afterDoubleDash && question == "" && len(candidates) >= 2 && !fileExists(candidates[len(candidates)-1]) {
 		anyPrevExists := false
 		for _, p := range candidates[:len(candidates)-1] {
 			if fileExists(p) {
@@ -902,7 +1099,7 @@ func BuildReadPayload(rest []string, maxBytes int) ([]byte, string, bool, error)
 		if anyPrevExists {
 			last := candidates[len(candidates)-1]
 			if looksLikeFilePath(last) || (!strings.ContainsAny(last, " \t?") && filepath.Ext(last) != "") {
-				return nil, "", false, fmt.Errorf(data.Tr("Datei nicht gefunden: %s", "File not found: %s"), last)
+				return nil, "", fmt.Errorf(data.Tr("Datei nicht gefunden: %s", "File not found: %s"), last)
 			}
 			question = strings.TrimSpace(last)
 			candidates = candidates[:len(candidates)-1]
@@ -910,18 +1107,33 @@ func BuildReadPayload(rest []string, maxBytes int) ([]byte, string, bool, error)
 	}
 
 	if len(candidates) == 0 {
-		return nil, "", false, errors.New(data.Tr(`Usage: ctx read [-q "Frage"] <datei1> [datei2...]`, `Usage: ctx read [-q "question"] <file1> [file2...]`))
+		return nil, "", errors.New(data.Tr(`Usage: ctx read [-q "Frage"] <datei1> [datei2...]`, `Usage: ctx read [-q "question"] <file1> [file2...]`))
+	}
+	return candidates, question, nil
+}
+
+// BuildReadPayload parses `read [-q <question>] <files...> [trailing question]`.
+func BuildReadPayload(rest []string, maxBytes int) ([]byte, string, bool, error) {
+	candidates, question, err := parseReadArgs(rest)
+	if err != nil {
+		return nil, "", false, err
 	}
 
-	perFileLimit := maxBytes / len(candidates)
-	if perFileLimit < 256 {
+	perFileSlot := maxBytes / len(candidates)
+	if perFileSlot < 256 {
 		return nil, "", false, errors.New(data.Tr("Zu viele Dateien für das Eingabelimit", "Too many files for input limit"))
 	}
+	const bannerReserve = 64
 	chunks := make([]string, 0, len(candidates))
 	var singleRaw []byte
 	var singleComplete bool
 
 	for _, path := range candidates {
+		headerReserve := len(path) + 64
+		perFileLimit := perFileSlot - headerReserve - bannerReserve
+		if perFileLimit < 64 {
+			perFileLimit = max(64, perFileSlot-headerReserve)
+		}
 		dataBytes, size, err := readFilterFile(path, perFileLimit, false)
 		if err != nil {
 			return nil, "", false, err
@@ -944,10 +1156,11 @@ func BuildReadPayload(rest []string, maxBytes int) ([]byte, string, bool, error)
 
 		enc := []byte(numbered)
 		if size <= int64(perFileLimit) && len(enc) > perFileLimit {
-			half := perFileLimit / 2
+			avail := max(2, perFileLimit-bannerReserve)
+			half := avail / 2
 			headS := strings.ToValidUTF8(string(enc[:half]), "")
 			tailS := strings.ToValidUTF8(string(enc[len(enc)-half:]), "")
-			numbered = fmt.Sprintf(data.Tr("%s\n\n[... %s Bytes gekürzt ...]\n\n%s", "%s\n\n[... %s bytes trimmed ...]\n\n%s"), headS, formatCommaInt64(int64(len(enc)-perFileLimit)), tailS)
+			numbered = fmt.Sprintf(data.Tr("%s\n\n[... %s Bytes gekürzt ...]\n\n%s", "%s\n\n[... %s bytes trimmed ...]\n\n%s"), headS, formatCommaInt64(int64(len(enc)-avail)), tailS)
 		}
 		description := data.Trf("%d Zeilen, %s Bytes", "%d lines, %s bytes", len(lines), formatCommaInt64(size))
 		if size > int64(perFileLimit) {

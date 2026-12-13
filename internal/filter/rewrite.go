@@ -315,7 +315,7 @@ func stripTrailingMergeStderr(cmdLine string) (string, bool) {
 // chained/piped/redirected commands, already-wrapped invocations, hook-guarded commands,
 // key/signing references, and inside ctx-filter.
 func RewriteCommand(cmdLine, cwd, ctxBin string) (string, bool) {
-	return rewriteCommand(cmdLine, cwd, ctxBin, getEnvTrim("CTX_FILTER_LOCAL_ONLY") == "1")
+	return rewriteCommand(cmdLine, cwd, ctxBin, envFlagTrue("CTX_FILTER_LOCAL_ONLY"))
 }
 
 func rewriteCommand(cmdLine, cwd, ctxBin string, localOnly bool) (string, bool) {
@@ -417,6 +417,8 @@ func runRewriteCLI(rest []string, stdout, stderr io.Writer, localOnly bool) int 
 			return 0
 		case a == "--check":
 			checkOnly = true
+		case a == "--local-only":
+			localOnly = true
 		case a == "--cwd" && i+1 < len(rest):
 			cwd = rest[i+1]
 			i++
@@ -601,7 +603,7 @@ func countFileLinesBounded(path string, capLines int, capBytes int64) (lines int
 // size/line limits and should be steered toward `ctx map`, `ctx read`, `ctx log`, or `ctx tee search`.
 // Always fails open ("") on errors, missing/binary/sensitive/excluded files, or bounded slices.
 func EvaluateReadFileGuard(args map[string]any, cwd, ctxBin string) string {
-	return evaluateReadFileGuard(args, cwd, ctxBin, getEnvTrim("CTX_FILTER_LOCAL_ONLY") == "1")
+	return evaluateReadFileGuard(args, cwd, ctxBin, envFlagTrue("CTX_FILTER_LOCAL_ONLY"))
 }
 
 func evaluateReadFileGuard(args map[string]any, cwd, ctxBin string, localOnly bool) string {
@@ -747,7 +749,7 @@ func evaluateReadFileGuard(args map[string]any, cwd, ctxBin string, localOnly bo
 // RunHookCLI implements `ctx hook <pre-tool|antigravity|claude>` reading PreToolUse JSON on stdin.
 // Always fails open (`{"decision":"allow"}` / `{}`) so invalid or non-shell payloads never block a tool call.
 func RunHookCLI(rest []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	return runHookCLI(rest, stdin, stdout, stderr, getEnvTrim("CTX_FILTER_LOCAL_ONLY") == "1")
+	return runHookCLI(rest, stdin, stdout, stderr, envFlagTrue("CTX_FILTER_LOCAL_ONLY"))
 }
 
 func runHookCLI(rest []string, stdin io.Reader, stdout, stderr io.Writer, localOnly bool) int {
@@ -765,6 +767,8 @@ func runHookCLI(rest []string, stdin io.Reader, stdout, stderr io.Writer, localO
 			format = "antigravity"
 		case a == "claude":
 			format = "claude"
+		case a == "--local-only":
+			localOnly = true
 		case a == "--bin" && i+1 < len(rest):
 			ctxBin = rest[i+1]
 			i++

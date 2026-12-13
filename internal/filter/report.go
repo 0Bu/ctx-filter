@@ -30,15 +30,6 @@ func isJSONStream(b []byte) bool {
 	return true
 }
 
-func hasReadQuery(args []string) bool {
-	for _, a := range args {
-		if a == "-q" || a == "--query" || strings.HasPrefix(a, "--query=") || !fileExists(a) {
-			return true
-		}
-	}
-	return false
-}
-
 type logEvidence struct {
 	Line int    `json:"line"`
 	Text string `json:"text"`

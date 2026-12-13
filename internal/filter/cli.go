@@ -150,7 +150,7 @@ func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
 	}
 
 	allowFallback := getEnvTrim("CTX_FILTER_FALLBACK") == "1"
-	localOnly := getEnvTrim("CTX_FILTER_LOCAL_ONLY") == "1"
+	localOnly := envFlagTrue("CTX_FILTER_LOCAL_ONLY")
 
 	var args []string
 	if len(argv) > 1 {
@@ -569,7 +569,7 @@ func runStatsCLI(ctx context.Context, rest []string, stdout, stderr io.Writer, s
 	}
 
 	if hasFlag(rest, "--audit") {
-		rep := BuildAuditReport(opts.days)
+		rep := buildAuditReport(opts.days, localOnly)
 		if hasJSON {
 			b, _ := json.Marshal(rep)
 			fmt.Fprintln(stdout, string(b))
@@ -891,6 +891,14 @@ func RunCLI(
 				if stderr != nil {
 					fmt.Fprintf(stderr, data.Tr("[ctx] TIMEOUT nach %ds (CTX_FILTER_CMD_TIMEOUT_S) — Prozessgruppe %d beendet.\n", "[ctx] TIMEOUT after %ds (CTX_FILTER_CMD_TIMEOUT_S) — process group %d terminated.\n"), timeoutS, pid)
 				}
+				if outBuf.IsBinary() {
+					if report != nil {
+						fmt.Fprintln(stderr, data.Tr("[ctx] JSON-Berichte benötigen Text.", "[ctx] JSON reports require text input."))
+						return 124
+					}
+					fmt.Fprintf(stdout, data.Tr("\n[ctx: COMMAND_TIMEOUT nach %ds — Prozessgruppe beendet | Exit-Code: 124]\n", "\n[ctx: COMMAND_TIMEOUT after %ds — process group terminated | Exit code: 124]\n"), timeoutS)
+					return 124
+				}
 				tailBytes := outBuf.Bytes()
 				tailLines := splitLinesLikePython(safeText(tailBytes))
 				if len(tailLines) > 80 {
@@ -900,28 +908,39 @@ func RunCLI(
 					tailLines = tailLines[len(tailLines)-80:]
 				}
 				if report != nil {
-					if !outBuf.IsBinary() {
-						report.capture(tailBytes)
-						writeTeeHint(stderr, BuildTeeSlug(rest), tailBytes, false, nil)
-					}
+					report.capture(tailBytes)
+					writeTeeHint(stderr, BuildTeeSlug(rest), tailBytes, false, nil)
 					return report.write(stdout, "timeout", strings.Join(tailLines, "\n"), 124)
 				}
 				if len(tailLines) > 0 && strings.TrimSpace(strings.Join(tailLines, "")) != "" {
 					fmt.Fprintln(stdout, strings.Join(tailLines, "\n"))
 				}
 				fmt.Fprintf(stdout, data.Tr("\n[ctx: COMMAND_TIMEOUT nach %ds — Prozessgruppe beendet | Exit-Code: 124]\n", "\n[ctx: COMMAND_TIMEOUT after %ds — process group terminated | Exit code: 124]\n"), timeoutS)
-				if !outBuf.IsBinary() {
-					writeTeeHint(stderr, BuildTeeSlug(rest), tailBytes, false, nil)
-				}
+				writeTeeHint(stderr, BuildTeeSlug(rest), tailBytes, false, nil)
 				return 124
 			case <-ctx.Done():
 				reapAndDrain()
 				if stderr != nil {
 					fmt.Fprintf(stderr, data.Tr("[ctx] ABGEBROCHEN (%v) — Prozessgruppe %d beendet.\n", "[ctx] CANCELLED (%v) — process group %d terminated.\n"), ctx.Err(), pid)
 				}
-				if !outBuf.IsBinary() {
-					writeTeeHint(stderr, BuildTeeSlug(rest), outBuf.Bytes(), false, nil)
+				if outBuf.IsBinary() {
+					if report != nil {
+						fmt.Fprintln(stderr, data.Tr("[ctx] JSON-Berichte benötigen Text.", "[ctx] JSON reports require text input."))
+					}
+					return 130
 				}
+				captured := outBuf.Bytes()
+				if report != nil {
+					tailLines := splitLinesLikePython(safeText(captured))
+					if len(tailLines) > 80 {
+						report.Truncated = true
+						tailLines = tailLines[len(tailLines)-80:]
+					}
+					report.capture(captured)
+					writeTeeHint(stderr, BuildTeeSlug(rest), captured, false, nil)
+					return report.write(stdout, "cancelled", strings.Join(tailLines, "\n"), 130)
+				}
+				writeTeeHint(stderr, BuildTeeSlug(rest), captured, false, nil)
 				return 130
 			}
 		}
@@ -976,6 +995,9 @@ func RunCLI(
 	case "read":
 		tRead := time.Now()
 		inferredCWD = InferCWD(rest)
+		if _, readQuery, parseErr := parseReadArgs(rest); parseErr == nil && localOnly && readQuery != "" {
+			return modelRequired()
+		}
 		var passthroughOK bool
 		rawBytes, taskPrompt, passthroughOK, err = BuildReadPayload(rest, MaxInputBytes)
 		if err != nil {
@@ -990,9 +1012,6 @@ func RunCLI(
 			RecordLocalStats("read", len(rawBytes), len(rawBytes), time.Since(tRead).Seconds(), "pass-direct", inferredCWD, stderr)
 			io.WriteString(stdout, safeText(rawBytes))
 			return 0
-		}
-		if localOnly && hasReadQuery(rest) {
-			return modelRequired()
 		}
 
 	case "hygiene":

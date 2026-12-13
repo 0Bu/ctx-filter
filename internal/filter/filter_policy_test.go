@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -298,5 +299,114 @@ func TestProviderTokenEstimateMatchesOnCacheHit(t *testing.T) {
 	entries := LoadAllStats()
 	if calls != 1 || len(entries) != 2 || entries[0].RawTokens <= int64(len(input)/4) || entries[0].RawTokens != entries[1].RawTokens {
 		t.Fatal("inconsistent stats for the same request")
+	}
+}
+
+func TestLocalOnlyEnvTruthyAndPostSubcommandFlags(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	policyMock(t, func(r *http.Request) (*http.Response, error) {
+		t.Fatalf("unexpected HTTP request to %s", r.URL.Host)
+		return nil, nil
+	})
+
+	diff := "diff --git a/a.go b/a.go\n@@ -1 +1 @@\n-old\n+new\n"
+	for _, val := range []string{"1", "true", "TRUE", "yes", "on"} {
+		t.Setenv("CTX_FILTER_LOCAL_ONLY", val)
+		if rc, _, err := policyCLI(diff, "hygiene"); rc != 2 || err == "" {
+			t.Errorf("CTX_FILTER_LOCAL_ONLY=%q did not block hygiene: rc=%d err=%q", val, rc, err)
+		}
+	}
+	t.Setenv("CTX_FILTER_LOCAL_ONLY", "")
+
+	dir := t.TempDir()
+	rc, out, err := policyCLI("", "rewrite", "--local-only", "--cwd", dir, "go test ./...")
+	if rc != 0 || !strings.Contains(out, "ctx --local-only run go test") {
+		t.Fatalf("rewrite --local-only lost policy: rc=%d out=%q err=%q", rc, out, err)
+	}
+
+	payload := `{"cwd":"/work/project","toolCall":{"name":"run_command","args":{"CommandLine":"go test ./..."}}}`
+	rc, out, err = policyCLI(payload, "hook", "pre-tool", "--local-only", "--bin", "ctx")
+	if rc != 0 || !strings.Contains(out, "ctx --local-only run go test") {
+		t.Fatalf("hook pre-tool --local-only lost policy: rc=%d out=%q err=%q", rc, out, err)
+	}
+
+	// -- separator and query rejection before disk I/O in --local-only read
+	bigPath := filepath.Join(dir, "big.txt")
+	if err := os.WriteFile(bigPath, []byte(strings.Repeat("line\n", 2000)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rc, out, err := policyCLI("", "--local-only", "read", "--", bigPath); rc != 0 || !strings.Contains(out, "2000: line") {
+		t.Fatalf("read -- failed: rc=%d err=%q", rc, err)
+	}
+	if rc, _, err := policyCLI("", "--local-only", "read", "-q", "why?", filepath.Join(dir, "nonexistent.txt")); rc != 2 || err == "" {
+		t.Fatalf("expected exit 2 on --local-only read -q nonexistent, got rc=%d err=%q", rc, err)
+	}
+
+	// --local-only stats --audit --json reflects local default backend
+	rc, out, err = policyCLI("", "--local-only", "stats", "--audit", "--json")
+	var rep AuditReport
+	if rc != 0 || json.Unmarshal([]byte(out), &rep) != nil || rep.DefaultBackend != "local" {
+		t.Fatalf("audit --local-only backend mismatch: rc=%d backend=%q err=%q", rc, rep.DefaultBackend, err)
+	}
+}
+
+func TestReadLargeFilePreservesTailWithoutDoubleTruncation(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	dir := t.TempDir()
+
+	// 1 MiB file: readFilterFile excerpts head + middle gap + tail; cli must not chop off the tail.
+	largePath := filepath.Join(dir, "large.txt")
+	content := "FIRST_MARKER\n" + strings.Repeat(strings.Repeat("a", 80)+"\n", 12_000) + "LAST_IMPORTANT_MARKER\n"
+	if err := os.WriteFile(largePath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rc, out, errOut := policyCLI("", "--local-only", "read", largePath)
+	if rc != 0 || len(out) > MaxInputBytes || !strings.Contains(out, "FIRST_MARKER") ||
+		!strings.Contains(out, "LAST_IMPORTANT_MARKER") || strings.Contains(out, "trimmed from end") || errOut != "" {
+		t.Fatalf("large read double-truncated: rc=%d len=%d hasLast=%v err=%q tail=%q",
+			rc, len(out), strings.Contains(out, "LAST_IMPORTANT_MARKER"), errOut, out[max(0, len(out)-160):])
+	}
+
+	// ~400 KiB of short lines where line-number prefixes push encoded size past MaxInputBytes.
+	numberedPath := filepath.Join(dir, "numbered.txt")
+	shortLines := "HEAD_NUM\n" + strings.Repeat("x\n", 7500) + "TAIL_NUM\n"
+	if err := os.WriteFile(numberedPath, []byte(shortLines), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	payload, _, _, err := BuildReadPayload([]string{numberedPath}, 20_000)
+	if err != nil || len(payload) > 20_000 || !strings.Contains(string(payload), "HEAD_NUM") || !strings.Contains(string(payload), "TAIL_NUM") {
+		t.Fatalf("numbered trim overflowed budget: len=%d err=%v", len(payload), err)
+	}
+}
+
+func TestReportJSONHandlesBinaryTimeoutAndCancellation(t *testing.T) {
+	const subprocess = "CTX_TEST_REPORT_JSON_CANCEL"
+	_, stateDir, _ := setupIsolatedFilterEnv(t)
+	if os.Getenv(subprocess) == "1" {
+		var out, stderr bytes.Buffer
+		rc := RunCLI(
+			[]string{"ctx", "--local-only", "run", "--report-json", "sh", "-c", `printf 'error: cancelled failure\n'; kill -INT "$PPID"; exec sleep 15`},
+			nil, false, &out, false, &stderr, nil,
+		)
+		var r logReport
+		if rc != 130 || json.Unmarshal(out.Bytes(), &r) != nil || r.ExitCode != 130 || r.Filter != "cancelled" ||
+			r.SignalCount != 1 || len(r.Evidence) != 1 || r.RawLogPath == "" || !strings.HasPrefix(r.RawLogPath, filepath.Join(stateDir, "tee")) {
+			t.Fatalf("cancel report mismatch: rc=%d out=%q stderr=%q report=%+v", rc, out.String(), stderr.String(), r)
+		}
+		return
+	}
+
+	// Binary timeout must reject JSON report cleanly instead of emitting NUL bytes and null evidence.
+	t.Setenv("CTX_FILTER_CMD_TIMEOUT_S", "0.3")
+	rc, out, errOut := policyCLI("", "--local-only", "run", "--report-json", "sh", "-c", `printf 'abc\000def'; sleep 5`)
+	if rc != 124 || out != "" || !strings.Contains(errOut, "JSON reports require text") {
+		t.Fatalf("binary timeout --report-json: rc=%d out=%q err=%q", rc, out, errOut)
+	}
+
+	// Subprocess SIGINT cancellation test for --report-json.
+	cmd := exec.Command(os.Args[0], "-test.run=^TestReportJSONHandlesBinaryTimeoutAndCancellation$")
+	cmd.Env = append(os.Environ(), subprocess+"=1")
+	if combined, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("cancel --report-json subprocess failed: %v\n%s", err, combined)
 	}
 }

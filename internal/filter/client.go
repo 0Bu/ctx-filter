@@ -26,7 +26,7 @@ func (c *DirectClient) FetchAudit(_ context.Context, days int) (data.AuditReport
 	if days <= 0 {
 		days = 7
 	}
-	return BuildAuditReport(days), nil
+	return buildAuditReport(days, c.localOnly), nil
 }
 
 func (c *DirectClient) FetchBalance(ctx context.Context) (data.Balance, error) {

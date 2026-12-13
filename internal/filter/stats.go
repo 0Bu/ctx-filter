@@ -766,7 +766,7 @@ func RecordLocalStatsWithSlug(mode string, rawBytesLen, outBytesLen int, elapsed
 
 // BuildStatsSnapshot builds the full schema_version=1 Snapshot matching data.Snapshot.
 func BuildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool, limit int) data.Snapshot {
-	return buildStatsSnapshot(ctx, withBalance, includePassDirect, limit, getEnvTrim("CTX_FILTER_LOCAL_ONLY") == "1")
+	return buildStatsSnapshot(ctx, withBalance, includePassDirect, limit, envFlagTrue("CTX_FILTER_LOCAL_ONLY"))
 }
 
 func buildStatsSnapshot(ctx context.Context, withBalance, includePassDirect bool, limit int, localOnly bool) data.Snapshot {
@@ -1348,7 +1348,7 @@ func formatOpenRouterBalanceText(c func(string, ...string) string, bal *data.Bal
 
 // RenderStats renders the plain/ANSI text statistics table for `ctx stats` and non-TTY `watch`.
 func RenderStats(useColor bool, balance *data.Balance, includePassDirect bool) string {
-	return renderStats(useColor, balance, includePassDirect, getEnvTrim("CTX_FILTER_LOCAL_ONLY") == "1")
+	return renderStats(useColor, balance, includePassDirect, envFlagTrue("CTX_FILTER_LOCAL_ONLY"))
 }
 
 func renderStats(useColor bool, balance *data.Balance, includePassDirect, localOnly bool) string {

@@ -54,6 +54,16 @@ func TestPrestripNeverTreatsDiagnosticsAsProgress(t *testing.T) {
 		"ValueError: invalid port",
 		"TypeError: cannot read properties of undefined",
 		"java.lang.NullPointerException: missing tenant",
+		"error: nil pointer dereference",
+		"panic: nil map assignment",
+		"src/app.go:42: error: nil pointer dereference",
+		"error: 0 bytes written to disk",
+		"error: none of the mirrors responded",
+		"thread 'main' panicked at src/main.rs:12:5:",
+		"thread 'main' panicked at 'index out of bounds'",
+		"error[E0382]: borrow of moved value: x",
+		"E       AssertionError",
+		"java.lang.NullPointerException",
 	} {
 		log := strings.Repeat("[1/2] Building file.c\n", 125) + diagnostic + "\rok\n"
 		got := string(PrestripBuildLog([]byte(log)))
@@ -66,9 +76,12 @@ func TestPrestripNeverTreatsDiagnosticsAsProgress(t *testing.T) {
 	}
 	for _, nonDiagnostic := range []string{
 		"PASS: test_raises_AssertionError",
+		"PASS: test_panics_on_empty",
 		"tests/test_api.py::test_value_error PASSED [ 10%]",
 		"compiling error.c",
 		"Error: 0",
+		"errors: 0 warnings: 0",
+		"failed: false, error: none",
 		"AssertionError_helper.py",
 	} {
 		if isRealLogSignal(nonDiagnostic) {
@@ -97,5 +110,46 @@ func TestPrestripDiffKeepsCompleteSingleFile(t *testing.T) {
 		if withheld || string(got) != patch {
 			t.Fatalf("expected unmodified patch for %s", path)
 		}
+	}
+}
+
+func TestPrestripDiffWithholdsSensitivePathContainingSpaceBSlash(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		patch string
+	}{
+		{
+			name: "rename with embedded b/ prefix and headers",
+			patch: "diff --git a/foo b/.env b/safe.txt\n" +
+				"--- a/foo b/.env\n+++ b/safe.txt\n@@ -1 +1 @@\n-SECRET_VAL=topsecret\n+ok\n",
+		},
+		{
+			name: "rename with embedded b/ prefix without unified headers",
+			patch: "diff --git a/foo b/wake-capture-1.txt b/safe.txt\n" +
+				"similarity index 100%\nrename from foo b/wake-capture-1.txt\nrename to safe.txt\n",
+		},
+		{
+			name: "quoted path with embedded b/ prefix",
+			patch: "diff --git \"a/foo b/.env\" b/safe.txt\n" +
+				"@@ -1 +1 @@\n-SECRET_VAL=topsecret\n+ok\n",
+		},
+		{
+			name: "mode change on symmetric path with embedded b/",
+			patch: "diff --git a/foo b/.env b/foo b/.env\n" +
+				"old mode 100644\nnew mode 100755\n",
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, withheld := PrestripDiff([]byte(tc.patch))
+			if !withheld || strings.Contains(string(got), "topsecret") || strings.Contains(string(got), "wake-capture-1") {
+				t.Fatalf("sensitive path bypassed PrestripDiff: withheld=%v got=%q", withheld, string(got))
+			}
+		})
+	}
+
+	// Symmetric non-sensitive path whose directory segment happens to end in .env must not false-positive.
+	safe := "diff --git a/foo.env b/bar.go b/foo.env b/bar.go\n--- a/foo.env b/bar.go\n+++ b/foo.env b/bar.go\n@@ -1 +1 @@\n-old\n+new\n"
+	if got, withheld := PrestripDiff([]byte(safe)); withheld || string(got) != safe {
+		t.Fatalf("unexpected withhold on non-sensitive symmetric path: withheld=%v got=%q", withheld, string(got))
 	}
 }

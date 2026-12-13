@@ -199,7 +199,10 @@ func summarizeAuditEntries(entries []RawEntry) AuditSummary {
 	return s
 }
 
-func resolveDefaultBackendLabel() string {
+func resolveDefaultBackendLabel(localOnly bool) string {
+	if localOnly {
+		return "local"
+	}
 	envBackend := strings.ToLower(getEnvTrim("CTX_FILTER_BACKEND"))
 	switch envBackend {
 	case "openrouter", "or":
@@ -266,6 +269,10 @@ func listRecentTeeFiles(limit int) []AuditTeeFile {
 
 // BuildAuditReport builds a strictly read-only trend and anomaly audit report over the last N days.
 func BuildAuditReport(days int) AuditReport {
+	return buildAuditReport(days, envFlagTrue("CTX_FILTER_LOCAL_ONLY"))
+}
+
+func buildAuditReport(days int, localOnly bool) AuditReport {
 	if days <= 0 {
 		days = 7
 	}
@@ -454,7 +461,7 @@ func BuildAuditReport(days int) AuditReport {
 		WindowDays:      days,
 		FromDate:        fromDate,
 		ToDate:          toDate,
-		DefaultBackend:  resolveDefaultBackendLabel(),
+		DefaultBackend:  resolveDefaultBackendLabel(localOnly),
 		OpenAIBadge:     OpenAIBadgeLabel(),
 		StatsReadable:   statsReadable,
 		UnreadablePaths: unreadable,
