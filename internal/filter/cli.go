@@ -253,6 +253,16 @@ func ParseGlobalOptions(argv []string) (string, bool, []string, error) {
 	return normalizeBackendName(defaultBackend), allowFallback, rest, nil
 }
 
+func marshalJSONNoEscapeHTML(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimSuffix(buf.Bytes(), []byte{'\n'}), nil
+}
+
 func runGitDiff(ctx context.Context, args []string, stderr io.Writer) ([]byte, error) {
 	gitArgs := append([]string{"-c", "diff.noprefix=false", "-c", "diff.mnemonicPrefix=false", "diff"}, args...)
 	cmd := exec.CommandContext(ctx, "git", gitArgs...)
@@ -1346,9 +1356,11 @@ func RunCLI(
 			return exitCode
 		}
 		// A quoted source cannot terminate its own field or replace the task.
-		request, _ := json.Marshal(map[string]string{"source": snippet, "task": RedactSecrets(taskPrompt)})
+		safeTask := RedactSecrets(taskPrompt)
+		request, _ := marshalJSONNoEscapeHTML(map[string]string{"source": snippet, "task": safeTask})
 		userContent = string(request)
-		overhead = (len(sysPrompt) + len(userContent) - len(snippet)) / 4
+		wrapper, _ := marshalJSONNoEscapeHTML(map[string]string{"source": "", "task": safeTask})
+		overhead = (len(sysPrompt) + len(wrapper)) / 4
 	}
 
 	emitAnswer := func(res CallResult) int {

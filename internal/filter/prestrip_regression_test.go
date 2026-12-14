@@ -153,3 +153,63 @@ func TestPrestripDiffWithholdsSensitivePathContainingSpaceBSlash(t *testing.T) {
 		t.Fatalf("unexpected withhold on non-sensitive symmetric path: withheld=%v got=%q", withheld, string(got))
 	}
 }
+
+func TestPrestripESPIDFBannerAndEmptyObjdump(t *testing.T) {
+	lines := []string{
+		`idf-docker: using espressif/idf:v6.1.1 (from .github/workflows/build.yml)`,
+		`Checking "python3" ...`,
+		`Python 3.12.3`,
+		`"python3" has been detected`,
+		`Activating ESP-IDF 6.1`,
+		`Setting IDF_PATH to '/opt/esp/idf'.`,
+		`* Checking python version ... 3.12.3`,
+		`* Checking python dependencies ... OK`,
+		`* Deactivating the current ESP-IDF environment (if any) ... OK`,
+		`* Establishing a new ESP-IDF environment ... OK`,
+		`* Identifying shell ... bash`,
+		`* Detecting outdated tools in system ... OK - no outdated tools found`,
+		`* Shell completion ... Autocompletion code generated`,
+		``,
+		`Done! You can now compile ESP-IDF projects.`,
+		`Go to the project directory and run:`,
+		``,
+		`  idf.py build`,
+		`42041670 <app::handle(std::vector<int>&)>:`,
+	}
+	for i := 0; i < 40; i++ {
+		lines = append(lines, fmt.Sprintf("%08x:\t", 0x42041670+i*4))
+	}
+	lines = append(lines,
+		"42041710:\ts32i.n\ta6, a1, 0",
+		"Setting IDF_PATH to '/bad/path': Permission denied",
+		"* Checking python version ... 3.12.3 is unsupported",
+		"main/app_main.cpp:42:5: error: invalid conversion",
+		"idf.py build",
+	)
+	got := string(PrestripBuildLog([]byte(strings.Join(lines, "\n"))))
+	for _, stripped := range []string{
+		"Activating ESP-IDF",
+		"Setting IDF_PATH to '/opt/esp/idf'.",
+		"Checking python dependencies",
+		"Done! You can now compile ESP-IDF projects.",
+		"Go to the project directory and run:",
+		"42041674:\t",
+		"42041680:\t",
+	} {
+		if strings.Contains(got, stripped) {
+			t.Fatalf("expected ESP-IDF/objdump noise %q stripped, got:\n%s", stripped, got)
+		}
+	}
+	for _, kept := range []string{
+		"42041670 <app::handle(std::vector<int>&)>:",
+		"42041710:\ts32i.n\ta6, a1, 0",
+		"Setting IDF_PATH to '/bad/path': Permission denied",
+		"* Checking python version ... 3.12.3 is unsupported",
+		"main/app_main.cpp:42:5: error: invalid conversion",
+		"idf.py build",
+	} {
+		if !strings.Contains(got, kept) {
+			t.Fatalf("expected signal/content %q preserved, got:\n%s", kept, got)
+		}
+	}
+}

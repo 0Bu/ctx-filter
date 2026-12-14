@@ -71,13 +71,20 @@ func percentileFloat64(vals []float64, q float64) float64 {
 }
 
 func postPrestripTokens(e RawEntry) int64 {
-	if e.PromptTokens > 0 {
+	rawTok := EntryRawTokens(e)
+	if e.RawIncludesPrestrip {
+		if e.PrestripSavedTokens > 0 && rawTok > e.PrestripSavedTokens {
+			return rawTok - e.PrestripSavedTokens
+		}
+		return rawTok
+	}
+	if e.PromptTokens > 0 && (rawTok <= 0 || e.PromptTokens <= rawTok) {
 		return e.PromptTokens
 	}
-	if e.RawIncludesPrestrip && e.PrestripSavedTokens > 0 && e.RawTokens > e.PrestripSavedTokens {
-		return e.RawTokens - e.PrestripSavedTokens
+	if e.PrestripSavedTokens > 0 && rawTok > e.PrestripSavedTokens {
+		return rawTok - e.PrestripSavedTokens
 	}
-	return e.RawTokens
+	return rawTok
 }
 
 func entryTierString(e RawEntry) string {

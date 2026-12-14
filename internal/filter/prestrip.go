@@ -39,6 +39,13 @@ var (
 			`|--\s+->\s+Preprocessing \.in script:\s+` +
 			`|info:\s+INFO:\s+Symbol\s+\S+\s+defined in multiple locations\b` +
 			`|--\s+Component directory\s+\S+\s+does not contain a CMakeLists\.txt file\.` +
+			`|idf-docker:\s+using\s+\S+` +
+			`|Checking "python\d*"\s+\.\.\.$` +
+			`|Python \d+\.\d+\.\d+$` +
+			`|"python\d*" has been detected$` +
+			`|Activating ESP-IDF \S+$` +
+			`|Setting IDF_PATH to '[^']*'\.?$` +
+			`|\*\s+(?:Checking python version|Checking python dependencies|Deactivating the current ESP-IDF environment|Establishing a new ESP-IDF environment|Identifying shell|Detecting outdated tools in system|Shell completion)\b.*\.\.\.\s*(?:\d+\.\d+(?:\.\d+)?|OK(?:\s+-\s+no outdated tools found)?|Autocompletion code generated)$` +
 			`|\*\s+\[new tag\]\s+)` +
 			`|^Start\s+\d+:\s+\S+$` +
 			`|^\d+/\d+\s+Test\s+#\d+:.*\s+Passed\s+\d+(?:\.\d+)?\s+sec$` +
@@ -127,6 +134,7 @@ var (
 	reKconfigInfoHeader   = regexp.MustCompile(`^info:\s+INFO:\s+Symbol\s+\S+\s+defined in multiple locations\b`)
 	reKconfigNotice       = regexp.MustCompile(`^NOTE:\s+\S*Kconfig\S*:\d+:\s+(?:Deprecation notice:|Choice symbol\s+\S+.*is defined with a warning, which has no effect\b)`)
 	reKconfigPathLine     = regexp.MustCompile(`^\s+\S*Kconfig\S*:\d+\b`)
+	reEmptyObjdumpAddr    = regexp.MustCompile("^(?:\\s*[0-9a-fA-F]{6,}:|\\s*[0-9a-fA-F]{4,}:\\t)\\s*$")
 	reDiffHeaderTimestamp = regexp.MustCompile(`\s+(?:\d{4}[-/]\d{2}[-/]\d{2}\b|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b|\([^)]*\)\s*$).*$`)
 
 	mapIgnoreDirs = map[string]bool{
@@ -653,11 +661,30 @@ func PrestripBuildLog(rawBytes []byte) []byte {
 	n := len(lines)
 	skipBlock := markPassingTestBlocks(lines)
 	for idx := 0; idx < n; idx++ {
-		if reKconfigInfoHeader.MatchString(strings.TrimSpace(lines[idx])) {
+		trimmed := strings.TrimSpace(lines[idx])
+		if reKconfigInfoHeader.MatchString(trimmed) {
 			skipBlock[idx] = true
 			for idx+1 < n && reKconfigPathLine.MatchString(lines[idx+1]) {
 				idx++
 				skipBlock[idx] = true
+			}
+			continue
+		}
+		if trimmed == "Done! You can now compile ESP-IDF projects." {
+			skipBlock[idx] = true
+			j := idx + 1
+			for j < n && strings.TrimSpace(lines[j]) == "" {
+				j++
+			}
+			if j < n && strings.TrimSpace(lines[j]) == "Go to the project directory and run:" {
+				skipBlock[j] = true
+				j++
+				for j < n && strings.TrimSpace(lines[j]) == "" {
+					j++
+				}
+				if j < n && strings.TrimSpace(lines[j]) == "idf.py build" {
+					skipBlock[j] = true
+				}
 			}
 		}
 	}
@@ -688,7 +715,7 @@ func PrestripBuildLog(rawBytes []byte) []byte {
 				continue
 			}
 		}
-		if isLogSectionHeader(trimmed) || (!reLogNoise.MatchString(trimmed) && !isVerboseCompilerCmd(trimmed)) {
+		if isLogSectionHeader(trimmed) || (!reLogNoise.MatchString(trimmed) && !reEmptyObjdumpAddr.MatchString(lines[idx]) && !isVerboseCompilerCmd(trimmed)) {
 			keep[idx] = true
 		}
 	}

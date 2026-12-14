@@ -603,3 +603,156 @@ func TestReadPromptBoundsAndCustomQuestion(t *testing.T) {
 		t.Fatalf("expected custom -q question preserved verbatim (%q), got %q (err=%v)", custom, gotQ, err)
 	}
 }
+
+func TestAgentUsageAuditHookPassDirectAndInspectionPipes(t *testing.T) {
+	quoteArg := func(s string) string {
+		b, _ := json.Marshal(s)
+		return string(b)
+	}
+	makeLine := func(v any) string {
+		b, _ := json.Marshal(v)
+		return string(b)
+	}
+
+	writeTranscript := func(t *testing.T, root, conv string, lines []string) {
+		t.Helper()
+		dir := filepath.Join(root, conv, ".system_generated", "logs")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "transcript.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	t.Run("with active ctx-rewrite hook", func(t *testing.T) {
+		setupIsolatedFilterEnv(t)
+		hooksPath := filepath.Join(HomeDir(), ".gemini", "config", "hooks.json")
+		if err := os.MkdirAll(filepath.Dir(hooksPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		hooksJSON := `{
+			"ctx-rewrite": {
+				"PreToolUse": [{
+					"matcher": "run_command|read_file",
+					"hooks": [{"type": "command", "command": "/usr/local/bin/ctx hook pre-tool"}]
+				}]
+			}
+		}`
+		if err := os.WriteFile(hooksPath, []byte(hooksJSON), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		lines := []string{
+			// 1. Hook-rewritten pass-direct (no [ctx:] marker) -> credited as run, 0 unwrapped
+			makeLine(map[string]any{
+				"type": "PLANNER_RESPONSE",
+				"tool_calls": []map[string]any{
+					{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("cd /repo && ./scripts/idf-docker.sh --elf")}},
+					{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("git show HEAD")}},
+				},
+			}),
+			makeLine(map[string]any{"type": "GENERIC", "content": "Command exited with code 0.\nok"}),
+			makeLine(map[string]any{"type": "GENERIC", "content": "Command exited with code 0.\ncommit abc123"}),
+			// 2. Background task with local-only ctx in Task Description -> credited as run
+			makeLine(map[string]any{
+				"type": "PLANNER_RESPONSE",
+				"tool_calls": []map[string]any{
+					{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("cd /repo && ./scripts/idf-docker.sh --with-host-tests")}},
+				},
+			}),
+			makeLine(map[string]any{
+				"type":    "GENERIC",
+				"content": "Tool is running as a background task with task id: t1\nTask Description: cd /repo && /home/user/.local/bin/ctx --local-only run ./scripts/idf-docker.sh --with-host-tests",
+			}),
+			// 3. Schedule Timer response MUST NOT consume pending run_command response
+			makeLine(map[string]any{
+				"type": "PLANNER_RESPONSE",
+				"tool_calls": []map[string]any{
+					{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("go test ./...")}},
+				},
+			}),
+			makeLine(map[string]any{
+				"type":    "GENERIC",
+				"content": "Tool is running as a background task with task id: timer-1\nTask Description: Timer: 5m, Prompt: Watchdog for /ctx run go test",
+			}),
+			makeLine(map[string]any{
+				"type":    "GENERIC",
+				"content": "Command exited with code 0.\nok\n[ctx: openai/gpt-6-luna | Saved: 100 Tok]",
+			}),
+			// 4. Local extractor pipes on nm, objdump, and docker-wrapped objdump -> 0 unwrapped
+			makeLine(map[string]any{
+				"type": "PLANNER_RESPONSE",
+				"tool_calls": []map[string]any{
+					{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("nm build/app.elf | rg app_main")}},
+					{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("xtensa-esp32s3-elf-objdump -d build/app.elf | head -n 30")}},
+					{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("cd /repo && ./scripts/idf-docker.sh xtensa-esp32s3-elf-objdump -d build/app.elf | grep -n foo")}},
+				},
+			}),
+			makeLine(map[string]any{"type": "GENERIC", "content": "Command exited with code 0.\nok"}),
+			makeLine(map[string]any{"type": "GENERIC", "content": "Command exited with code 0.\nok"}),
+			makeLine(map[string]any{"type": "GENERIC", "content": "Command exited with code 0.\nok"}),
+			// 5. Explicit opt-out (CTX_FILTER_NO_REWRITE=1) and arbitrary docker bash | tail -> 2 unwrapped
+			makeLine(map[string]any{
+				"type": "PLANNER_RESPONSE",
+				"tool_calls": []map[string]any{
+					{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("cd /repo && CTX_FILTER_NO_REWRITE=1 ./scripts/idf-docker.sh python3 -c 'print(1)'")}},
+					{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("cd /repo && ./scripts/idf-docker.sh bash -c 'idf.py build' | tail -n 20")}},
+				},
+			}),
+			makeLine(map[string]any{"type": "GENERIC", "content": "Command exited with code 0.\n1"}),
+			makeLine(map[string]any{"type": "GENERIC", "content": "Command exited with code 0.\ndone"}),
+		}
+		writeTranscript(t, TranscriptsDir(), "conv-hook-active", lines)
+
+		au := BuildAgentUsageAudit(24)
+		if au.UnwrappedHeavyCommands != 2 {
+			t.Fatalf("expected 2 unwrapped heavy commands (NO_REWRITE opt-out + docker bash|tail), got %d (%+v)", au.UnwrappedHeavyCommands, au.UnwrappedHeavyPatterns)
+		}
+		if au.FilterByMode["run"] != 4 {
+			t.Fatalf("expected 4 FilterByMode[run] (2 hook pass-direct + 1 local-only bg + 1 timer-safe ctx), got %+v", au.FilterByMode)
+		}
+	})
+
+	t.Run("without active ctx-rewrite hook", func(t *testing.T) {
+		setupIsolatedFilterEnv(t)
+		lines := []string{
+			makeLine(map[string]any{
+				"type": "PLANNER_RESPONSE",
+				"tool_calls": []map[string]any{
+					{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("cd /repo && ./scripts/idf-docker.sh --elf")}},
+				},
+			}),
+			makeLine(map[string]any{"type": "GENERIC", "content": "Command exited with code 0.\nok"}),
+		}
+		writeTranscript(t, TranscriptsDir(), "conv-no-hook", lines)
+
+		au := BuildAgentUsageAudit(24)
+		if au.UnwrappedHeavyCommands != 1 {
+			t.Fatalf("expected 1 unwrapped heavy command when hooks.json is absent, got %d (%+v)", au.UnwrappedHeavyCommands, au.UnwrappedHeavyPatterns)
+		}
+	})
+
+	t.Run("disabled or mismatched hooks.json does not credit unwrapped runs", func(t *testing.T) {
+		setupIsolatedFilterEnv(t)
+		hooksPath := filepath.Join(HomeDir(), ".gemini", "config", "hooks.json")
+		if err := os.MkdirAll(filepath.Dir(hooksPath), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		hooksJSON := `{
+			"ctx-rewrite": {
+				"PreToolUse": [
+					{"matcher": "not_run_command", "hooks": [{"type": "command", "command": "/usr/local/bin/ctx hook pre-tool"}]},
+					{"matcher": "run_command", "hooks": [{"type": "command", "command": "CTX_FILTER_NO_REWRITE=1 /usr/local/bin/ctx hook pre-tool"}]},
+					{"matcher": "run_command", "hooks": [{"type": "command", "command": "/usr/local/bin/ctx --bin pre-tool stats"}]}
+				]
+			}
+		}`
+		if err := os.WriteFile(hooksPath, []byte(hooksJSON), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if hasActiveCtxRewriteHook() {
+			t.Fatal("expected hasActiveCtxRewriteHook() == false for mismatched/disabled hook entries")
+		}
+	})
+}

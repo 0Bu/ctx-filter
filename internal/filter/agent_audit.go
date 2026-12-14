@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -958,6 +959,140 @@ type pendingRunCmd struct {
 	heavyLabels   []string
 	cmdSig        string
 	bypassSandbox bool
+	hookRewritten bool
+}
+
+func matcherMatchesRunCommand(matcher string) bool {
+	if len(matcher) == 0 || len(matcher) > 256 || strings.ContainsRune(matcher, '{') {
+		return false
+	}
+	if _, err := regexp.Compile(matcher); err != nil {
+		return false
+	}
+	anchored, err := regexp.Compile("^(?:" + matcher + ")$")
+	return err == nil && anchored.MatchString("run_command")
+}
+
+func hookCommandTargetsAntigravity(cmd string) bool {
+	_, toks, ok := splitShellWords(cmd)
+	if !ok || len(toks) < 3 || slices.Contains(toks, "CTX_FILTER_NO_REWRITE=1") {
+		return false
+	}
+	rem, ok := unwrapLaunchers(toks)
+	if !ok || len(rem) < 3 || filepath.Base(rem[0]) != "ctx" {
+		return false
+	}
+	i := 1
+	for i < len(rem) {
+		tok := rem[i]
+		if tok == "--backend" || tok == "-b" {
+			i += 2
+			continue
+		}
+		if strings.HasPrefix(tok, "--backend=") || tok == "--local-only" || tok == "--no-fallback" {
+			i++
+			continue
+		}
+		if tok != "hook" {
+			return false
+		}
+		i++
+		for i < len(rem) {
+			arg := rem[i]
+			switch {
+			case arg == "--bin" && i+1 < len(rem):
+				i += 2
+			case strings.HasPrefix(arg, "--bin=") || arg == "--local-only":
+				i++
+			case strings.HasPrefix(arg, "-"):
+				i++
+			default:
+				return arg == "pre-tool" || arg == "antigravity"
+			}
+		}
+		return false
+	}
+	return false
+}
+
+func hasActiveCtxRewriteHook() bool {
+	p := filepath.Join(HomeDir(), ".gemini", "config", "hooks.json")
+	raw, err := readRegularFile(p, 256*1024)
+	if err != nil {
+		return false
+	}
+	var doc map[string]map[string][]struct {
+		Matcher string `json:"matcher"`
+		Hooks   []struct {
+			Command string `json:"command"`
+		} `json:"hooks"`
+	}
+	if json.Unmarshal(raw, &doc) != nil {
+		return false
+	}
+	entries := doc["ctx-rewrite"]["PreToolUse"]
+	for _, ent := range entries {
+		if !matcherMatchesRunCommand(ent.Matcher) {
+			continue
+		}
+		for _, hk := range ent.Hooks {
+			if hookCommandTargetsAntigravity(hk.Command) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isInspectionToolBin(tok string) bool {
+	base := strings.ToLower(filepath.Base(tok))
+	return base == "nm" || strings.HasSuffix(base, "-nm") ||
+		base == "objdump" || strings.HasSuffix(base, "-objdump")
+}
+
+func isDockerWrappedInspectionCmd(seg string) bool {
+	_, unquoted, ok := splitShellWords(seg)
+	if !ok || len(unquoted) == 0 {
+		return false
+	}
+	rem, ok := unwrapLaunchers(unquoted)
+	if !ok || len(rem) == 0 {
+		return false
+	}
+	idx := 0
+	base := filepath.Base(rem[0])
+	if base == "sh" || base == "bash" || base == "zsh" || base == "dash" {
+		idx++
+		for idx < len(rem) {
+			tok := rem[idx]
+			if tok == "--" {
+				idx++
+				break
+			}
+			if tok == "-o" || tok == "+o" {
+				idx += 2
+				continue
+			}
+			if strings.HasPrefix(tok, "-") || strings.HasPrefix(tok, "+") {
+				if !strings.HasPrefix(tok, "--") && strings.Contains(tok, "c") {
+					return false
+				}
+				idx++
+				continue
+			}
+			break
+		}
+	}
+	if idx >= len(rem) || filepath.Base(rem[idx]) != "idf-docker.sh" {
+		return false
+	}
+	for _, arg := range rem[idx+1:] {
+		if arg == "--" || strings.HasPrefix(arg, "-") {
+			continue
+		}
+		return isInspectionToolBin(arg)
+	}
+	return false
 }
 
 func parseTranscriptBool(args map[string]any, key string) bool {
@@ -1009,7 +1144,42 @@ func isOtherRepoFilePath(p string) bool {
 	return strings.HasPrefix(sl, "/")
 }
 
+func extractBackgroundTaskDescription(content string) string {
+	for line := range strings.Lines(content) {
+		trimmed := strings.TrimSpace(line)
+		if desc, ok := strings.CutPrefix(trimmed, "Task Description:"); ok {
+			return strings.TrimSpace(desc)
+		}
+	}
+	return ""
+}
+
+func commandInvokesCtx(cmdLine string) bool {
+	if strings.TrimSpace(cmdLine) == "" {
+		return false
+	}
+	for _, listElem := range splitCommandLists(cmdLine) {
+		for _, seg := range splitPipelineStages(listElem) {
+			toks := tokenizeSegment(seg)
+			if len(toks) == 0 {
+				continue
+			}
+			rem, ok := unwrapLaunchers(toks)
+			if !ok || len(rem) == 0 {
+				continue
+			}
+			if filepath.Base(rem[0]) == "ctx" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 func respHasCtxExecutionMarker(content string) bool {
+	if strings.Contains(content, "Task Description: Timer:") {
+		return false
+	}
 	if strings.Contains(content, "[ctx:") ||
 		strings.Contains(content, "[ctx]") ||
 		strings.Contains(content, "Gespart:") ||
@@ -1019,6 +1189,13 @@ func respHasCtxExecutionMarker(content string) bool {
 		strings.Contains(content, "Task Description: ctx ") ||
 		strings.Contains(content, "/ctx run ") {
 		return true
+	}
+	if strings.Contains(content, "Tool is running as a background task") {
+		if desc := extractBackgroundTaskDescription(content); desc != "" && !strings.HasPrefix(desc, "Timer:") {
+			if commandInvokesCtx(desc) {
+				return true
+			}
+		}
 	}
 	for _, m := range reRohLogHint.FindAllStringSubmatch(content, -1) {
 		if len(m) == 2 && isRealTeeHintPath(m[1]) {
@@ -1101,6 +1278,7 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 	}
 
 	selfConvID := strings.TrimSpace(os.Getenv("ANTIGRAVITY_CONVERSATION_ID"))
+	hookRewriteActive := hasActiveCtxRewriteHook()
 	cutoff := time.Now().Add(-time.Duration(windowHours) * time.Hour)
 	legacyCounts := make(map[string]int)
 	heavyCounts := make(map[string]int)
@@ -1347,7 +1525,8 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 								}
 								if !hasFilterPipe && !isSelfCWD {
 									if label := detectUnwrappedHeavyPattern(seg); label != "" {
-										if label == "git show" && hasLocalExtractorPipe {
+										if hasLocalExtractorPipe && (label == "git show" || label == "nm" || label == "objdump" ||
+											(label == "idf-docker.sh" && isDockerWrappedInspectionCmd(seg))) {
 											continue
 										}
 										cmdHeavyLabels = append(cmdHeavyLabels, label)
@@ -1369,10 +1548,15 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 							}
 						}
 					}
+					hookRewritten := false
+					if !source.shellOnly && hookRewriteActive && !isSelfCWD && len(cmdHeavyLabels) > 0 {
+						_, hookRewritten = rewriteCommand(cmdLine, cmdCwd, "ctx", false)
+					}
 					pendingRuns = append(pendingRuns, pendingRunCmd{
 						heavyLabels:   cmdHeavyLabels,
 						cmdSig:        cmdSig,
 						bypassSandbox: currBypass,
+						hookRewritten: hookRewritten,
 					})
 
 				case "edit_file", "write_file", "replace_file_content", "multi_replace_file_content", "apply_patch":
@@ -1410,15 +1594,16 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 				isAuditResp := strings.Contains(rec.Content, "\"agent_usage\":") || strings.Contains(rec.Content, "\"coaching_signals\":")
 				isGoTestOutput := strings.Contains(rec.Content, "=== RUN ") || strings.Contains(rec.Content, "--- PASS:")
 				isCtxMarker := !isReadFileResp && !isAuditResp && !isGoTestOutput && respHasCtxExecutionMarker(rec.Content)
+				isTimerBG := strings.Contains(rec.Content, "Task Description: Timer:")
 				isRunResp := strings.Contains(rec.Content, "Command exited with code ") ||
-					strings.Contains(rec.Content, "Tool is running as a background task") ||
+					(strings.Contains(rec.Content, "Tool is running as a background task") && !isTimerBG) ||
 					isCtxMarker
 
 				if isRunResp && len(pendingRuns) > 0 {
 					pr := pendingRuns[0]
 					pendingRuns = pendingRuns[1:]
 					if len(pr.heavyLabels) > 0 {
-						if isCtxMarker {
+						if isCtxMarker || pr.hookRewritten {
 							sessionUsedFilter = true
 							out.FilterInvocations++
 							out.FilterByMode["run"]++

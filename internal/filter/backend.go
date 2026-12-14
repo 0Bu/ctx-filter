@@ -532,7 +532,7 @@ func callOpenAIWithTier(ctx context.Context, userContent string, systemOverheadT
 		body["service_tier"] = requestedTier
 	}
 
-	payload, err := json.Marshal(body)
+	payload, err := marshalJSONNoEscapeHTML(body)
 	if err != nil {
 		return CallResult{}, err
 	}
@@ -542,7 +542,7 @@ func callOpenAIWithTier(ctx context.Context, userContent string, systemOverheadT
 	parsed, err := doChatCompletion(ctx, baseURL+"/chat/completions", key, payload)
 	if err != nil && requestedTier == "flex" && allowFlexFallback && ctx.Err() == nil && shouldFallbackFromFlex(err) {
 		delete(body, "service_tier")
-		if stdPayload, mErr := json.Marshal(body); mErr == nil {
+		if stdPayload, mErr := marshalJSONNoEscapeHTML(body); mErr == nil {
 			effectiveTier = "default"
 			parsed, err = doChatCompletion(ctx, baseURL+"/chat/completions", key, stdPayload)
 		}
@@ -671,7 +671,7 @@ func CallOpenRouter(ctx context.Context, userContent string, systemOverheadToken
 		body["provider"] = provCfg
 	}
 
-	payload, err := json.Marshal(body)
+	payload, err := marshalJSONNoEscapeHTML(body)
 	if err != nil {
 		return CallResult{}, err
 	}
@@ -682,7 +682,7 @@ func CallOpenRouter(ctx context.Context, userContent string, systemOverheadToken
 	parsed, err := doChatCompletionWithHeaders(ctx, baseURL+"/chat/completions", key, payload, headers)
 	if err != nil && !explicitEffort && effort != "" && ctx.Err() == nil && isOpenRouterReasoningBadRequest(err) {
 		delete(body, "reasoning")
-		if retryPayload, mErr := json.Marshal(body); mErr == nil {
+		if retryPayload, mErr := marshalJSONNoEscapeHTML(body); mErr == nil {
 			effectiveEffort = ""
 			parsed, err = doChatCompletionWithHeaders(ctx, baseURL+"/chat/completions", key, retryPayload, headers)
 		}

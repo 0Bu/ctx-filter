@@ -1,9 +1,14 @@
 package filter
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
 	"io"
 	"math"
+	"net/http"
+	"os"
 	"strings"
 	"testing"
 )
@@ -70,5 +75,75 @@ func TestStatsOptOutLeavesPrimaryAndSpoolUntouched(t *testing.T) {
 	entries, meta := LoadAllStatsWithMeta(false)
 	if len(entries) != 1 || entries[0].Mode != "before" || meta.Pending != 1 {
 		t.Fatalf("opt-out wrote new entries or drained the spool: %+v %+v", entries, meta)
+	}
+}
+
+func TestJSONFramingNoHTMLEscapeAndOverheadAccounting(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	var capturedUserContent string
+	policyMock(t, func(r *http.Request) (*http.Response, error) {
+		var req struct {
+			Messages []struct {
+				Role    string `json:"role"`
+				Content string `json:"content"`
+			} `json:"messages"`
+		}
+		rawBody, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if bytes.Contains(rawBody, []byte(`\u003c`)) || bytes.Contains(rawBody, []byte(`\u003e`)) || bytes.Contains(rawBody, []byte(`\u0026`)) {
+			t.Fatalf("expected JSON payload without HTML escaping bloat, got %s", rawBody[:min(300, len(rawBody))])
+		}
+		if err := json.Unmarshal(rawBody, &req); err != nil || len(req.Messages) < 2 {
+			t.Fatalf("invalid request payload: %v", err)
+		}
+		capturedUserContent = req.Messages[1].Content
+		pt := (len(req.Messages[0].Content) + len(capturedUserContent)) / 4
+		body := `{"choices":[{"message":{"content":"summary ok"}}],"usage":{"prompt_tokens":` +
+			strings.TrimSpace(string(func() []byte { b, _ := json.Marshal(pt); return b }())) +
+			`,"completion_tokens":10}}`
+		return makeJSONResponse(http.StatusOK, body), nil
+	})
+
+	// Input rich in <, >, &, tabs and newlines (> 6 KB distinct lines so it hits the backend path).
+	var sb strings.Builder
+	for i := 0; i < 200; i++ {
+		fmt.Fprintf(&sb, "%08x:\ts32i.n\ta6, a1, %d <ns::Type%d<A&B>>\n", 0x42041670+i*4, i, i)
+	}
+	input := sb.String()
+	rc, _, stderr := policyCLI(input, "log")
+	if rc != 0 {
+		t.Fatalf("log failed: rc=%d stderr=%q", rc, stderr)
+	}
+	if strings.Contains(capturedUserContent, `\u003c`) || strings.Contains(capturedUserContent, `\u003e`) || strings.Contains(capturedUserContent, `\u0026`) {
+		t.Fatalf("expected userContent without HTML escaping, got %q", capturedUserContent[:min(200, len(capturedUserContent))])
+	}
+
+	rawStats, err := os.ReadFile(StatsPathFor("openai"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var entry RawEntry
+	if err := json.Unmarshal(bytes.TrimSpace(rawStats), &entry); err != nil {
+		t.Fatal(err)
+	}
+	if diff := entry.PromptTokens - entry.RawTokens; diff <= 0 || diff > 350 {
+		// Overhead is only sysPrompt + JSON wrapper, never snippet's \t/\n escaping expansion.
+		t.Fatalf("unexpected overhead diff=%d (RawTokens=%d, PromptTokens=%d)", diff, entry.RawTokens, entry.PromptTokens)
+	}
+	if post := postPrestripTokens(entry); post > EntryRawTokens(entry) {
+		t.Fatalf("invariant broken: PostPrestripTokens=%d > EntryRawTokens=%d", post, EntryRawTokens(entry))
+	}
+
+	// Verify postPrestripTokens invariants across legacy and current entry shapes.
+	if got := postPrestripTokens(RawEntry{RawTokens: 78086, PromptTokens: 78274, PrestripSavedTokens: 0}); got != 78086 {
+		t.Fatalf("expected PostPrestripTokens=78086 when PrestripSavedTokens=0, got %d", got)
+	}
+	if got := postPrestripTokens(RawEntry{RawTokens: 196065, PromptTokens: 213553, PrestripSavedTokens: 127, RawIncludesPrestrip: true}); got != 195938 {
+		t.Fatalf("expected PostPrestripTokens=195938 when RawIncludesPrestrip=true, got %d", got)
+	}
+	if got := postPrestripTokens(RawEntry{RawTokens: 90000, PromptTokens: 70000, PrestripSavedTokens: 20000}); got != 70000 {
+		t.Fatalf("expected legacy PostPrestripTokens=70000 preserved, got %d", got)
 	}
 }
