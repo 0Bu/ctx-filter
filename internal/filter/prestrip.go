@@ -136,6 +136,7 @@ var (
 	reKconfigPathLine     = regexp.MustCompile(`^\s+\S*Kconfig\S*:\d+\b`)
 	reEmptyObjdumpAddr    = regexp.MustCompile("^(?:\\s*[0-9a-fA-F]{6,}:|\\s*[0-9a-fA-F]{4,}:\\t)\\s*$")
 	reDiffHeaderTimestamp = regexp.MustCompile(`\s+(?:\d{4}[-/]\d{2}[-/]\d{2}\b|(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)\s+(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\b|\([^)]*\)\s*$).*$`)
+	reCRDBlockRuntimeErr  = regexp.MustCompile(`^(?:(?i)(?:error|warning|panic|fatal):\s|(?i)##\[(?:error|warning)\]|template:\s+\S+:\d+|YAML parse error\b|nil pointer evaluating\b|Error from server\b|error (?:converting|validating|calling)\b|yaml: line \d+:)`)
 
 	mapIgnoreDirs = map[string]bool{
 		".git":               true,
@@ -438,17 +439,24 @@ func PrestripGHRunLog(lines []string) ([]string, int) {
 	return out, dropped
 }
 
+func isPrestripSectionSep(trimmed string, yamlSectionMode bool) bool {
+	if isLogSectionHeader(trimmed) {
+		return true
+	}
+	return yamlSectionMode && (trimmed == "---" || strings.HasPrefix(trimmed, "# Source: "))
+}
+
 // Fold only byte-identical lines within a section. A varying number, path,
 // timestamp or key=value may be the only clue distinguishing two failures.
 // The final 20 lines, diagnostics and their context are never folded.
-func foldRepetitiveLogLines(lines []string, protected []bool) ([]string, int) {
+func foldRepetitiveLogLines(lines []string, protected []bool, yamlSectionMode bool) ([]string, int) {
 	n := len(lines)
 	if n <= 24 {
 		return lines, 0
 	}
 	for i, line := range lines {
 		trimmed := strings.TrimSpace(line)
-		if i >= n-20 || trimmed == "" || isLogSectionHeader(trimmed) {
+		if i >= n-20 || trimmed == "" || isPrestripSectionSep(trimmed, yamlSectionMode) {
 			protected[i] = true
 		}
 	}
@@ -498,7 +506,7 @@ func foldRepetitiveLogLines(lines []string, protected []bool) ([]string, int) {
 		section := 0
 		for i, r := range rows {
 			if r.protected {
-				if isLogSectionHeader(strings.TrimSpace(r.text)) {
+				if isPrestripSectionSep(strings.TrimSpace(r.text), yamlSectionMode) {
 					section++
 				}
 				continue
@@ -646,12 +654,196 @@ func markPassingTestBlocks(lines []string) []bool {
 	return skip
 }
 
+const crdSchemaMinLines = 20
+
+func parseYAMLDocKey(line string) (indent int, isListStart bool, key, val string, ok bool) {
+	ind := leadingSpaces(line)
+	if ind > 4 {
+		return 0, false, "", "", false
+	}
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+		return 0, false, "", "", false
+	}
+	if strings.HasPrefix(trimmed, "- ") {
+		isListStart = true
+		ind += 2
+		trimmed = strings.TrimSpace(trimmed[2:])
+	}
+	k, rest, hasColon := strings.Cut(trimmed, ":")
+	if !hasColon || (k != "apiVersion" && k != "kind") {
+		return 0, false, "", "", false
+	}
+	if rest != "" && rest[0] != ' ' && rest[0] != '\t' {
+		return 0, false, "", "", false
+	}
+	val = strings.TrimSpace(rest)
+	if idx := strings.Index(val, " #"); idx >= 0 {
+		val = strings.TrimSpace(val[:idx])
+	}
+	val = strings.Trim(val, `"'`)
+	if val == "" {
+		return 0, false, "", "", false
+	}
+	return ind, isListStart, k, val, true
+}
+
+func scanCRDSchemaSegment(lines []string, start, schemaIndent int, requireBoth bool) (endIdx, nonEmpty, gapIdx int, foldable bool) {
+	gapIdx = -1
+	lastNonEmpty := start
+	hasProps, hasType, hasExtraSchema := false, false, false
+	hasError := false
+	j := start
+	for j < len(lines) {
+		ln := lines[j]
+		tr := strings.TrimSpace(ln)
+		if tr == "" {
+			j++
+			continue
+		}
+		if captureGap.MatchString(tr) {
+			gapIdx = j
+			break
+		}
+		if leadingSpaces(ln) <= schemaIndent {
+			break
+		}
+		if reCRDBlockRuntimeErr.MatchString(tr) {
+			hasError = true
+		}
+		switch {
+		case strings.HasPrefix(tr, "properties:"):
+			hasProps = true
+		case strings.HasPrefix(tr, "type:"):
+			hasType = true
+		case strings.HasPrefix(tr, "$schema:"), strings.HasPrefix(tr, "x-kubernetes-"):
+			hasExtraSchema = true
+		}
+		nonEmpty++
+		lastNonEmpty = j
+		j++
+	}
+	if nonEmpty == 0 {
+		return start, 0, gapIdx, false
+	}
+	endIdx = lastNonEmpty + 1
+	if hasError || nonEmpty < crdSchemaMinLines {
+		return endIdx, nonEmpty, gapIdx, false
+	}
+	if requireBoth {
+		return endIdx, nonEmpty, gapIdx, hasProps && hasType
+	}
+	return endIdx, nonEmpty, gapIdx, hasProps || hasType || hasExtraSchema
+}
+
+// prestripKubernetesCRDSchemas folds verbose OpenAPI v3 schema trees inside Kubernetes
+// CustomResourceDefinition YAML documents while preserving resource headers, non-CRD
+// manifests, and any explicit Helm/YAML runtime error lines.
+func prestripKubernetesCRDSchemas(lines []string) ([]string, int, bool) {
+	out := make([]string, 0, len(lines))
+	omitted := 0
+	k8sDocCount := 0
+
+	docIndent := -1
+	seenAPIVersion := false
+	seenKind := false
+	docCounted := false
+	isAPIExt := false
+	isCRD := false
+
+	resetDoc := func() {
+		docIndent = -1
+		seenAPIVersion = false
+		seenKind = false
+		docCounted = false
+		isAPIExt = false
+		isCRD = false
+	}
+
+	for i := 0; i < len(lines); {
+		ln := lines[i]
+		tr := strings.TrimSpace(ln)
+		if tr == "---" {
+			resetDoc()
+			out = append(out, ln)
+			i++
+			continue
+		}
+		if docIndent >= 0 && tr != "" && !strings.HasPrefix(tr, "#") && !captureGap.MatchString(tr) && leadingSpaces(ln) < docIndent {
+			resetDoc()
+		}
+
+		if ind, isListStart, key, val, ok := parseYAMLDocKey(ln); ok {
+			startNew := isListStart || docIndent < 0 || ind < docIndent ||
+				(ind == docIndent && ((key == "apiVersion" && seenAPIVersion) || (key == "kind" && seenKind)))
+			if startNew {
+				resetDoc()
+				docIndent = ind
+			}
+			if ind == docIndent {
+				switch key {
+				case "apiVersion":
+					seenAPIVersion = true
+					isAPIExt = strings.HasPrefix(val, "apiextensions.k8s.io/")
+				case "kind":
+					seenKind = true
+					isCRD = val == "CustomResourceDefinition"
+				}
+				if seenAPIVersion && seenKind && !docCounted {
+					docCounted = true
+					k8sDocCount++
+				}
+			}
+		}
+
+		if isAPIExt && isCRD && tr == "openAPIV3Schema:" {
+			schemaIndent := leadingSpaces(ln)
+			out = append(out, ln)
+			segStart := i + 1
+			requireBoth := false
+			nextIdx := segStart
+			for segStart < len(lines) {
+				endIdx, nonEmpty, gapIdx, foldable := scanCRDSchemaSegment(lines, segStart, schemaIndent, requireBoth)
+				if foldable {
+					out = append(out, strings.Repeat(" ", schemaIndent+2)+data.Trf("# [ctx: %d CRD-openAPIV3Schema-Zeilen lokal gekürzt]", "# [ctx: %d CRD openAPIV3Schema lines omitted locally]", nonEmpty))
+					omitted += nonEmpty
+					nextIdx = endIdx
+				} else {
+					copyEnd := endIdx
+					if gapIdx >= 0 && gapIdx > copyEnd {
+						copyEnd = gapIdx
+					}
+					if copyEnd > segStart {
+						out = append(out, lines[segStart:copyEnd]...)
+						nextIdx = copyEnd
+					}
+				}
+				if gapIdx < 0 {
+					break
+				}
+				out = append(out, lines[gapIdx])
+				segStart = gapIdx + 1
+				nextIdx = segStart
+				requireBoth = true
+			}
+			i = nextIdx
+			continue
+		}
+
+		out = append(out, ln)
+		i++
+	}
+
+	return out, omitted, k8sDocCount >= 2 || omitted > 0
+}
+
 // PrestripBuildLog drops pure build-progress noise lines while keeping errors, context, and non-noise tail.
 func PrestripBuildLog(rawBytes []byte) []byte {
 	text := StripANSI(DecodeUTF8Replace(rawBytes))
 	lines := splitLinesLikePython(text)
 	lines, ghDropped := PrestripGHRunLog(lines)
-	if ghDropped == 0 && len(lines) <= 25 {
+	lines, crdOmitted, isK8sYAML := prestripKubernetesCRDSchemas(lines)
+	if ghDropped == 0 && crdOmitted == 0 && len(lines) <= 25 {
 		if len(text) < len(rawBytes) {
 			return []byte(text)
 		}
@@ -690,8 +882,28 @@ func PrestripBuildLog(rawBytes []byte) []byte {
 	}
 	keep := make([]bool, n)
 	protected := make([]bool, n)
+	inYAMLDoc := false
 	for idx := 0; idx < n; idx++ {
 		trimmed := strings.TrimSpace(lines[idx])
+		if isK8sYAML {
+			if isLogSectionHeader(trimmed) {
+				inYAMLDoc = false
+			} else if trimmed == "---" || strings.HasPrefix(trimmed, "# Source: ") {
+				inYAMLDoc = true
+			} else if _, _, _, _, ok := parseYAMLDocKey(lines[idx]); ok {
+				inYAMLDoc = true
+			}
+		}
+		if isK8sYAML && inYAMLDoc {
+			if trimmed == "" {
+				continue
+			}
+			keep[idx] = true
+			if isPrestripSectionSep(trimmed, true) || reCRDBlockRuntimeErr.MatchString(trimmed) || (leadingSpaces(lines[idx]) == 0 && isRealLogSignal(trimmed)) {
+				protected[idx] = true
+			}
+			continue
+		}
 		if (skipBlock[idx] || reKconfigNotice.MatchString(trimmed)) && !reDiagnostic.MatchString(trimmed) {
 			continue
 		}
@@ -727,10 +939,10 @@ func PrestripBuildLog(rawBytes []byte) []byte {
 			kept = append(kept, lines[i])
 		}
 	}
-	removed := ghDropped + (n - len(kept))
-	folded, foldedCount := foldRepetitiveLogLines(kept, protected[:len(kept)])
+	removed := ghDropped + crdOmitted + (n - len(kept))
+	folded, foldedCount := foldRepetitiveLogLines(kept, protected[:len(kept)], isK8sYAML)
 	totalSaved := removed + foldedCount
-	if totalSaved < 5 && ghDropped == 0 {
+	if totalSaved < 5 && ghDropped == 0 && crdOmitted == 0 {
 		if len(text) < len(rawBytes) {
 			return []byte(text)
 		}

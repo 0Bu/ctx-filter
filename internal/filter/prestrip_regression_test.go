@@ -1,7 +1,9 @@
 package filter
 
 import (
+	"encoding/json"
 	"fmt"
+	"net/http"
 	"strings"
 	"testing"
 )
@@ -211,5 +213,125 @@ func TestPrestripESPIDFBannerAndEmptyObjdump(t *testing.T) {
 		if !strings.Contains(got, kept) {
 			t.Fatalf("expected signal/content %q preserved, got:\n%s", kept, got)
 		}
+	}
+}
+
+func TestPrestripKubernetesCRDSchemasAndManifestBoundaries(t *testing.T) {
+	withLang(t, "en")
+
+	var schemaLines strings.Builder
+	schemaLines.WriteString("        description: Application is a definition of Application resource.\n")
+	schemaLines.WriteString("        properties:\n")
+	schemaLines.WriteString("          spec:\n")
+	schemaLines.WriteString("            description: Retry controls failed sync retry behavior\n")
+	schemaLines.WriteString("            properties:\n")
+	for i := 0; i < 30; i++ {
+		fmt.Fprintf(&schemaLines, "              field%d:\n                type: string\n", i)
+	}
+
+	var manifests strings.Builder
+	manifests.WriteString("coalesce.go:286: warning: cannot overwrite table with non table\n")
+	manifests.WriteString("---\n")
+	manifests.WriteString("# Source: argocd/templates/crds/crd-application.yaml\n")
+	manifests.WriteString("apiVersion: apiextensions.k8s.io/v1\n")
+	manifests.WriteString("kind: CustomResourceDefinition\n")
+	manifests.WriteString("metadata:\n")
+	manifests.WriteString("  name: applications.argoproj.io\n")
+	manifests.WriteString("spec:\n")
+	manifests.WriteString("  group: argoproj.io\n")
+	manifests.WriteString("  names:\n")
+	manifests.WriteString("    kind: Application\n")
+	manifests.WriteString("  scope: Namespaced\n")
+	manifests.WriteString("  versions:\n")
+	manifests.WriteString("  - name: v1alpha1\n")
+	manifests.WriteString("    schema:\n")
+	manifests.WriteString("      openAPIV3Schema:\n")
+	manifests.WriteString(schemaLines.String())
+	manifests.WriteString("    subresources:\n")
+	manifests.WriteString("      status: {}\n")
+	for i := 0; i < 8; i++ {
+		fmt.Fprintf(&manifests, "---\n# Source: app/templates/cm-%d.yaml\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: cm-%d\n  namespace: default\ndata:\n  ok: \"true\"\n", i, i)
+	}
+	manifests.WriteString("Error: template failed at trailing summary\n")
+
+	got := string(PrestripBuildLog([]byte(manifests.String())))
+	if !strings.Contains(got, "CRD openAPIV3Schema lines omitted locally") {
+		t.Fatalf("expected CRD openAPIV3Schema folded, got:\n%s", got)
+	}
+	if strings.Contains(got, "field15:") || strings.Contains(got, "Retry controls failed sync") {
+		t.Fatalf("expected CRD schema body lines removed, got:\n%s", got)
+	}
+	for _, want := range []string{
+		"coalesce.go:286: warning: cannot overwrite table with non table",
+		"name: applications.argoproj.io",
+		"kind: Application",
+		"subresources:",
+		"Error: template failed at trailing summary",
+	} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("expected %q preserved, got:\n%s", want, got)
+		}
+	}
+	// Non-CRD manifests must keep their document separators, namespace, and `ok: "true"` values intact.
+	if strings.Count(got, "namespace: default") != 8 || strings.Count(got, `ok: "true"`) != 8 || strings.Count(got, "---") != 9 {
+		t.Fatalf("expected all 8 ConfigMaps and 9 YAML document separators preserved, got:\n%s", got)
+	}
+
+	// Capture gap mid-CRD: post-gap schema lines fold, while post-gap workload manifests do not.
+	gapSchema := "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nspec:\n  versions:\n  - name: v1\n    schema:\n      openAPIV3Schema:\n" +
+		schemaLines.String() +
+		"[... 68,691 bytes trimmed from middle ...]\n" +
+		schemaLines.String() +
+		"---\napiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n"
+	gapGot := string(PrestripBuildLog([]byte(gapSchema)))
+	if strings.Count(gapGot, "CRD openAPIV3Schema lines omitted locally") != 2 ||
+		!strings.Contains(gapGot, "[... 68,691 bytes trimmed from middle ...]") ||
+		!strings.Contains(gapGot, "kind: Deployment") ||
+		strings.Contains(gapGot, "field15:") {
+		t.Fatalf("unexpected capture-gap CRD handling:\n%s", gapGot)
+	}
+
+	gapIntoDeployment := "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nspec:\n  versions:\n  - name: v1\n    schema:\n      openAPIV3Schema:\n" +
+		schemaLines.String() +
+		"[... 68,691 bytes trimmed from middle ...]\n" +
+		"        containers:\n        - name: web\n          image: nginx:1.27\n" +
+		strings.Repeat("          env:\n", 22)
+	gapDeployGot := string(PrestripBuildLog([]byte(gapIntoDeployment)))
+	if !strings.Contains(gapDeployGot, "image: nginx:1.27") || !strings.Contains(gapDeployGot, "containers:") {
+		t.Fatalf("capture gap crossed into Deployment and swallowed workload lines:\n%s", gapDeployGot)
+	}
+
+	// Explicit error inside schema block must abort folding of that block.
+	for _, errLine := range []string{
+		"        Error: template rendering failed inside block\n",
+		"        yaml: line 42: did not find expected key\n",
+		"        error converting YAML to JSON: invalid mapping\n",
+	} {
+		errInSchema := "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nspec:\n  versions:\n  - name: v1\n    schema:\n      openAPIV3Schema:\n" +
+			schemaLines.String() + errLine
+		if errGot := string(PrestripBuildLog([]byte(errInSchema))); !strings.Contains(errGot, strings.TrimSpace(errLine)) || strings.Contains(errGot, "CRD openAPIV3Schema lines omitted") {
+			t.Fatalf("expected error %q inside CRD schema block to prevent folding:\n%s", strings.TrimSpace(errLine), errGot)
+		}
+	}
+
+	// Explicit `ctx log -q` must continue to preserve CRD openAPIV3Schema lines unmodified.
+	setupIsolatedFilterEnv(t)
+	policyMock(t, func(r *http.Request) (*http.Response, error) {
+		var req struct{ Messages []struct{ Content string } }
+		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+			t.Fatal(err)
+		}
+		var in struct{ Source, Task string }
+		if err := json.Unmarshal([]byte(req.Messages[1].Content), &in); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(in.Source, "field15:") {
+			t.Fatalf("expected log -q to preserve CRD schema fields")
+		}
+		return makeJSONResponse(200, `{"choices":[{"message":{"content":"found field15"}}]}`), nil
+	})
+	rc, out, errOut := policyCLI(manifests.String(), "log", "-q", "What about field15?")
+	if rc != 0 || !strings.Contains(out, "found field15") {
+		t.Fatalf("log -q failed: rc=%d out=%q err=%q", rc, out, errOut)
 	}
 }
