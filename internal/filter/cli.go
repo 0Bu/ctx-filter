@@ -798,7 +798,7 @@ func RunCLI(
 	var teeRawBytes []byte
 	var teeSlug string
 	started := time.Now()
-	var logFromStdin, explicitQuery bool
+	var logFromStdin, explicitQuery, isQueried, prestripApplied bool
 	var runCmdSlug string
 	teeEligible := false
 	prestripSavedTokens := 0
@@ -1062,8 +1062,11 @@ func RunCLI(
 	case "read":
 		tRead := time.Now()
 		inferredCWD = InferCWD(rest)
-		if _, readQuery, parseErr := parseReadArgs(rest); parseErr == nil && localOnly && readQuery != "" {
-			return modelRequired()
+		if _, readQuery, parseErr := parseReadArgs(rest); parseErr == nil {
+			isQueried = readQuery != ""
+			if localOnly && readQuery != "" {
+				return modelRequired()
+			}
 		}
 		var passthroughOK bool
 		rawBytes, taskPrompt, passthroughOK, err = BuildReadPayload(rest, MaxInputBytes)
@@ -1169,6 +1172,7 @@ func RunCLI(
 		}
 		logFromStdin = logCWD == ""
 		explicitQuery = customQuery != ""
+		isQueried = explicitQuery
 
 	case "diff":
 		tDiff := time.Now()
@@ -1287,6 +1291,7 @@ func RunCLI(
 		// A question may be about a line that generic prestrip would remove.
 		if !explicitQuery {
 			rawBytes = PrestripBuildLog(rawBytes)
+			prestripApplied = true
 		}
 		prestripSavedTokens = max(0, len(orig)-len(rawBytes)) / 4
 		if mode == "run" || logFromStdin {
@@ -1404,8 +1409,10 @@ func RunCLI(
 					RawTokens:      rawTok,
 					FilteredTokens: filtTok,
 
-					CostUSD: 0.0,
-					Content: hit.Content,
+					CostUSD:         0.0,
+					Content:         hit.Content,
+					Queried:         isQueried,
+					PrestripApplied: prestripApplied,
 				}
 				RecordStats(mode, cachedRes, prestripSavedTokens, inferredCWD, stderr)
 				return emitAnswer(cachedRes)
@@ -1454,6 +1461,8 @@ func RunCLI(
 
 	result.ElapsedS = time.Since(invoked).Seconds()
 	result.CmdSlug = runCmdSlug
+	result.Queried = isQueried
+	result.PrestripApplied = prestripApplied
 	RecordStats(mode, *result, prestripSavedTokens, inferredCWD, stderr)
 	return emitAnswer(*result)
 }

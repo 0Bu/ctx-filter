@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/0Bu/ctx-filter/v3/internal/data"
 )
@@ -840,21 +841,107 @@ func classifyReadFileCategory(path string) (excluded bool, category string, isLo
 	return false, "code_or_doc", false
 }
 
-func isPureResearchSubagent(typeName, role string) bool {
+var (
+	researchExclusionTokens = map[string]bool{
+		"repair": true, "repairs": true, "repairing": true, "repairer": true, "repairers": true,
+		"edit": true, "edits": true, "editing": true, "editor": true, "editors": true,
+		"fix": true, "fixes": true, "fixing": true, "fixer": true, "fixers": true, "hotfix": true, "hotfixes": true,
+		"crypto": true, "cryptographic": true, "cryptography": true,
+		"ble":    true,
+		"ota":    true,
+		"review": true, "reviews": true, "reviewing": true, "reviewer": true, "reviewers": true,
+		"audit": true, "audits": true, "auditing": true, "auditor": true, "auditors": true,
+		"safety":   true,
+		"security": true,
+		"checker":  true, "checkers": true,
+		"verifier": true, "verifiers": true,
+	}
+	researchKeywordTokens = map[string]bool{
+		"research": true, "researcher": true, "researchers": true, "researching": true,
+	}
+	surveyKeywordTokens = map[string]bool{
+		"survey": true, "surveys": true, "surveyor": true, "surveyors": true, "surveying": true,
+	}
+	logKeywordTokens = map[string]bool{
+		"log": true, "logs": true,
+	}
+)
+
+func splitAuditRoleTokens(s string) []string {
+	return strings.FieldsFunc(strings.ToLower(strings.TrimSpace(s)), func(r rune) bool {
+		return !(unicode.IsLetter(r) || unicode.IsDigit(r))
+	})
+}
+
+// classifyPureResearchSubagent matches pure research/survey/log subagents without
+// Flash tiering and returns a closed-enum anonymized category for audit JSON.
+func classifyPureResearchSubagent(typeName, role, model string) (bool, string) {
 	tName := strings.ToLower(strings.TrimSpace(typeName))
-	roleLow := strings.ToLower(strings.TrimSpace(role))
-	for _, ex := range []string{
-		"repair", "edit", "fix", "crypto", "ble", "ota",
-		"review", "audit", "safety", "security", "checker", "verifier",
-	} {
-		if strings.Contains(roleLow, ex) {
-			return false
+	if tName == "browser" || tName == "image-generator" {
+		return false, ""
+	}
+	typeTokens := splitAuditRoleTokens(tName)
+	roleTokens := splitAuditRoleTokens(role)
+	for _, tok := range typeTokens {
+		if researchExclusionTokens[tok] {
+			return false, ""
 		}
 	}
-	return tName == "research" ||
-		strings.Contains(roleLow, "research") ||
-		strings.Contains(roleLow, "survey") ||
-		strings.Contains(roleLow, "log")
+	for _, tok := range roleTokens {
+		if researchExclusionTokens[tok] {
+			return false, ""
+		}
+	}
+
+	typeIsResearch := tName == "research"
+	var hasResearch, hasSurvey, hasLog bool
+	for _, tok := range roleTokens {
+		if researchKeywordTokens[tok] {
+			hasResearch = true
+		}
+		if surveyKeywordTokens[tok] {
+			hasSurvey = true
+		}
+		if logKeywordTokens[tok] {
+			hasLog = true
+		}
+	}
+	if !typeIsResearch && !hasResearch && !hasSurvey && !hasLog {
+		return false, ""
+	}
+
+	modelLow := strings.ToLower(strings.TrimSpace(model))
+	if modelLow != "" && modelLow != "inherit" && modelLow != "pro" {
+		return false, ""
+	}
+	modelBucket := "unset"
+	if modelLow == "inherit" || modelLow == "pro" {
+		modelBucket = modelLow
+	}
+	if typeIsResearch {
+		return true, "type:research/model=" + modelBucket
+	}
+
+	var roleTriggers []string
+	if hasResearch {
+		roleTriggers = append(roleTriggers, "research")
+	}
+	if hasSurvey {
+		roleTriggers = append(roleTriggers, "survey")
+	}
+	if hasLog {
+		roleTriggers = append(roleTriggers, "log")
+	}
+	typeBucket := "other"
+	if tName == "self" {
+		typeBucket = "self"
+	}
+	return true, fmt.Sprintf("role:%s/type=%s/model=%s", strings.Join(roleTriggers, "+"), typeBucket, modelBucket)
+}
+
+func isPureResearchSubagent(typeName, role string) bool {
+	matched, _ := classifyPureResearchSubagent(typeName, role, "")
+	return matched
 }
 
 func isAuditExemptReadPath(targetPath string, sessionInSelfRepo bool) bool {
@@ -935,10 +1022,24 @@ func buildCoachingSignals(a AgentUsageAudit) []string {
 			a.RedundantBackendFlags))
 	}
 	if a.ResearchNonFlashSub > 0 {
-		sigs = append(sigs, data.Trf(
-			"%d Recherche-/Survey-Subagent(en) ohne Model=\"flash\"/\"flash_lite\" — AGENTS.md Abschnitt 5 (Subagent-Tiering) prüfen.",
-			"%d research/survey subagent(s) without Model=\"flash\"/\"flash_lite\" — check AGENTS.md subagent tiering.",
-			a.ResearchNonFlashSub))
+		var cats []string
+		for i, c := range a.ResearchNonFlashCategories {
+			if i >= 3 {
+				break
+			}
+			cats = append(cats, fmt.Sprintf("%s %d×", c.Pattern, c.Count))
+		}
+		if len(cats) > 0 {
+			sigs = append(sigs, data.Trf(
+				"%d Recherche-/Survey-Subagent(en) ohne Model=\"flash\"/\"flash_lite\" (%s) — AGENTS.md Abschnitt 5 (Subagent-Tiering) prüfen.",
+				"%d research/survey subagent(s) without Model=\"flash\"/\"flash_lite\" (%s) — check AGENTS.md subagent tiering.",
+				a.ResearchNonFlashSub, strings.Join(cats, ", ")))
+		} else {
+			sigs = append(sigs, data.Trf(
+				"%d Recherche-/Survey-Subagent(en) ohne Model=\"flash\"/\"flash_lite\" — AGENTS.md Abschnitt 5 (Subagent-Tiering) prüfen.",
+				"%d research/survey subagent(s) without Model=\"flash\"/\"flash_lite\" — check AGENTS.md subagent tiering.",
+				a.ResearchNonFlashSub))
+		}
 	}
 	return sigs
 }
@@ -1258,13 +1359,14 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 		windowHours = 24
 	}
 	out := AgentUsageAudit{
-		Readable:               true,
-		WindowHours:            windowHours,
-		FilterByMode:           make(map[string]int),
-		LegacyPatterns:         make([]AgentUsagePattern, 0),
-		UnwrappedHeavyPatterns: make([]AgentUsagePattern, 0),
-		LargeReadCategories:    make([]AgentUsagePattern, 0),
-		CoachingSignals:        make([]string, 0),
+		Readable:                   true,
+		WindowHours:                windowHours,
+		FilterByMode:               make(map[string]int),
+		LegacyPatterns:             make([]AgentUsagePattern, 0),
+		UnwrappedHeavyPatterns:     make([]AgentUsagePattern, 0),
+		LargeReadCategories:        make([]AgentUsagePattern, 0),
+		ResearchNonFlashCategories: make([]AgentUsagePattern, 0),
+		CoachingSignals:            make([]string, 0),
 	}
 
 	rootDir := TranscriptsDir()
@@ -1283,6 +1385,7 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 	legacyCounts := make(map[string]int)
 	heavyCounts := make(map[string]int)
 	largeReadCounts := make(map[string]int)
+	researchNonFlashCounts := make(map[string]int)
 
 	var sources []auditTranscript
 	for _, ent := range dirEntries {
@@ -1583,8 +1686,9 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 					tName := unquoteTranscriptArg(tc.Args, "TypeName")
 					role := unquoteTranscriptArg(tc.Args, "Role")
 					modelLow := strings.ToLower(unquoteTranscriptArg(tc.Args, "Model"))
-					if isPureResearchSubagent(tName, role) && (modelLow == "" || modelLow == "inherit" || modelLow == "pro") {
+					if matched, category := classifyPureResearchSubagent(tName, role, modelLow); matched {
 						out.ResearchNonFlashSub++
+						researchNonFlashCounts[category]++
 					}
 				}
 			}
@@ -1687,6 +1791,7 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 	out.LegacyPatterns = sortedPatternCounts(legacyCounts, 10)
 	out.UnwrappedHeavyPatterns = sortedPatternCounts(heavyCounts, 10)
 	out.LargeReadCategories = sortedPatternCounts(largeReadCounts, 10)
+	out.ResearchNonFlashCategories = sortedPatternCounts(researchNonFlashCounts, 10)
 	out.CoachingSignals = buildCoachingSignals(out)
 	return out
 }

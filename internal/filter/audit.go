@@ -12,9 +12,10 @@ import (
 )
 
 const (
-	AuditLargePayloadTokens int64 = 60_000
-	AuditLowSavingsPct            = 20.0
-	AuditSlowCallS                = 20.0
+	AuditLargePayloadTokens       int64 = 60_000
+	AuditLargeUnprestrippedTokens int64 = 160_000
+	AuditLowSavingsPct                  = 20.0
+	AuditSlowCallS                      = 20.0
 )
 
 // AuditDayStat holds aggregated metrics for a single calendar date.
@@ -236,6 +237,50 @@ func slugKeyForEntry(e RawEntry) (key, mode, slug string) {
 	return mode, mode, ""
 }
 
+func classifyLargePayloadOutlier(e RawEntry, postPrestripTok int64) (inLargePayloads, inLargeUnprestripped bool, scope string) {
+	if postPrestripTok <= AuditLargePayloadTokens {
+		return false, false, ""
+	}
+	switch e.Mode {
+	case "run":
+		return true, false, "prestrip_gap"
+	case "log":
+		if e.Queried {
+			if postPrestripTok > AuditLargeUnprestrippedTokens {
+				return true, false, "unprestripped_overflow"
+			}
+			return false, true, "unprestripped_query"
+		}
+		if e.PrestripApplied || e.PrestripSavedTokens > 0 {
+			return true, false, "prestrip_gap"
+		}
+		if postPrestripTok > AuditLargeUnprestrippedTokens {
+			return true, false, "unprestripped_overflow"
+		}
+		return false, true, "unprestripped_legacy_log"
+	case "read", "hygiene", "diff", "commit", "ask":
+		if postPrestripTok > AuditLargeUnprestrippedTokens {
+			return true, false, "unprestripped_overflow"
+		}
+		return false, true, "unprestripped_mode"
+	default:
+		return true, false, "large_payload"
+	}
+}
+
+func sortAndCapLargeOutliers(items []AuditOutlier, recentTimes map[string]time.Time) []AuditOutlier {
+	sort.SliceStable(items, func(i, j int) bool {
+		if items[i].PostPrestripTokens != items[j].PostPrestripTokens {
+			return items[i].PostPrestripTokens > items[j].PostPrestripTokens
+		}
+		return recentTimes[items[i].TS].After(recentTimes[items[j].TS])
+	})
+	if len(items) > 10 {
+		items = items[:10]
+	}
+	return items
+}
+
 func toAuditOutlier(e RawEntry) AuditOutlier {
 	rawTok := EntryRawTokens(e)
 	savedTok := rawTok - e.FilteredTokens
@@ -386,6 +431,7 @@ func buildAuditReport(days int, localOnly bool) AuditReport {
 	}
 
 	largePayloads := make([]AuditOutlier, 0)
+	largeUnprestripped := make([]AuditOutlier, 0)
 	lowSavings := make([]AuditOutlier, 0)
 	slowCalls := make([]AuditOutlier, 0)
 	dupSuspects := 0
@@ -405,8 +451,15 @@ func buildAuditReport(days int, localOnly bool) AuditReport {
 			continue
 		}
 		outlier := toAuditOutlier(e)
-		if outlier.PostPrestripTokens > AuditLargePayloadTokens {
-			largePayloads = append(largePayloads, outlier)
+		inLarge, inUnpre, scope := classifyLargePayloadOutlier(e, outlier.PostPrestripTokens)
+		if inLarge {
+			lo := outlier
+			lo.PayloadScope = scope
+			largePayloads = append(largePayloads, lo)
+		} else if inUnpre {
+			uo := outlier
+			uo.PayloadScope = scope
+			largeUnprestripped = append(largeUnprestripped, uo)
 		}
 		if outlier.RawTokens > 0 && (outlier.SavedPct < AuditLowSavingsPct || outlier.RawTokens <= outlier.FilteredTokens) {
 			lowSavings = append(lowSavings, outlier)
@@ -433,15 +486,8 @@ func buildAuditReport(days int, localOnly bool) AuditReport {
 		}
 	}
 
-	sort.SliceStable(largePayloads, func(i, j int) bool {
-		if largePayloads[i].PostPrestripTokens != largePayloads[j].PostPrestripTokens {
-			return largePayloads[i].PostPrestripTokens > largePayloads[j].PostPrestripTokens
-		}
-		return recentTimes[largePayloads[i].TS].After(recentTimes[largePayloads[j].TS])
-	})
-	if len(largePayloads) > 10 {
-		largePayloads = largePayloads[:10]
-	}
+	largePayloads = sortAndCapLargeOutliers(largePayloads, recentTimes)
+	largeUnprestripped = sortAndCapLargeOutliers(largeUnprestripped, recentTimes)
 	sort.SliceStable(lowSavings, func(i, j int) bool {
 		if lowSavings[i].SavedPct != lowSavings[j].SavedPct {
 			return lowSavings[i].SavedPct < lowSavings[j].SavedPct
@@ -477,10 +523,11 @@ func buildAuditReport(days int, localOnly bool) AuditReport {
 		Daily:           daily,
 		TopByCost:       topByCost,
 		Anomalies24h: AuditAnomalies{
-			LargePayloads:     largePayloads,
-			LowSavings:        lowSavings,
-			SlowCalls:         slowCalls,
-			DuplicateSuspects: dupSuspects,
+			LargePayloads:      largePayloads,
+			LargeUnprestripped: largeUnprestripped,
+			LowSavings:         lowSavings,
+			SlowCalls:          slowCalls,
+			DuplicateSuspects:  dupSuspects,
 		},
 		AgentUsage: BuildAgentUsageAudit(24),
 		TeeFiles:   listRecentTeeFiles(10),
@@ -566,10 +613,18 @@ func FormatAuditText(rep AuditReport, color bool) string {
 	}
 
 	anom := rep.Anomalies24h
+	extraUnpre := ""
+	if len(anom.LargeUnprestripped) > 0 {
+		extraUnpre = data.Trf(
+			" · Unprestripped >60k=%d",
+			" · unprestripped >60k=%d",
+			len(anom.LargeUnprestripped),
+		)
+	}
 	out = append(out, data.Trf(
-		"\nAnomalien (24h): >60k Post-Prestrip=%d · <20%% Ersparnis=%d · >20s Slow=%d · Duplikat-Verdacht=%d · Spool=%d · Tee-Logs=%d",
-		"\nAnomalies (24h): >60k post-prestrip=%d · <20%% saved=%d · >20s slow=%d · duplicate-suspect=%d · spool=%d · tee-logs=%d",
-		len(anom.LargePayloads), len(anom.LowSavings), len(anom.SlowCalls), anom.DuplicateSuspects, rep.Spool.Pending, len(rep.TeeFiles)))
+		"\nAnomalien (24h): >60k Post-Prestrip=%d · <20%% Ersparnis=%d · >20s Slow=%d · Duplikat-Verdacht=%d · Spool=%d · Tee-Logs=%d%s",
+		"\nAnomalies (24h): >60k post-prestrip=%d · <20%% saved=%d · >20s slow=%d · duplicate-suspect=%d · spool=%d · tee-logs=%d%s",
+		len(anom.LargePayloads), len(anom.LowSavings), len(anom.SlowCalls), anom.DuplicateSuspects, rep.Spool.Pending, len(rep.TeeFiles), extraUnpre))
 
 	au := rep.AgentUsage
 	if !au.Readable {

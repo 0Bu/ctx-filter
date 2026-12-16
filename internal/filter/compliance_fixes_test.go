@@ -564,6 +564,11 @@ func TestAuditSubagentAndReadParityFixes(t *testing.T) {
 	if au.ResearchNonFlashSub != 2 {
 		t.Fatalf("expected ResearchNonFlashSub=2 (excluding review/audit/safety/checker/crypto), got %d", au.ResearchNonFlashSub)
 	}
+	if len(au.ResearchNonFlashCategories) != 2 ||
+		au.ResearchNonFlashCategories[0].Count != 1 ||
+		au.ResearchNonFlashCategories[1].Count != 1 {
+		t.Fatalf("expected 2 anonymized research_non_flash_categories, got %+v", au.ResearchNonFlashCategories)
+	}
 	if au.LargeReadFileCalls != 2 {
 		t.Fatalf("expected LargeReadFileCalls=2 (excluding ctx-filter, brain/*.md, self-repo step output), got %d (%+v)", au.LargeReadFileCalls, au.LargeReadCategories)
 	}
@@ -755,4 +760,87 @@ func TestAgentUsageAuditHookPassDirectAndInspectionPipes(t *testing.T) {
 			t.Fatal("expected hasActiveCtxRewriteHook() == false for mismatched/disabled hook entries")
 		}
 	})
+}
+
+func TestAuditSubagentWordBoundariesAndCategories(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	tRoot := TranscriptsDir()
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+
+	quoteArg := func(s string) string {
+		b, _ := json.Marshal(s)
+		return string(b)
+	}
+	makeLine := func(v any) string {
+		b, _ := json.Marshal(v)
+		return string(b)
+	}
+
+	convDir := filepath.Join(tRoot, "conv-word-bounds", ".system_generated", "logs")
+	if err := os.MkdirAll(convDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lines := []string{
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				// Word-boundary false positives for "log" and specialized non-research types -> 0
+				{"name": "invoke_subagent", "args": map[string]any{"TypeName": quoteArg("self"), "Role": quoteArg("Syslog Domain Routing"), "Model": quoteArg("")}},
+				{"name": "invoke_subagent", "args": map[string]any{"TypeName": quoteArg("browser"), "Role": quoteArg("Syslog Dashboard"), "Model": quoteArg("")}},
+				{"name": "invoke_subagent", "args": map[string]any{"TypeName": quoteArg("browser"), "Role": quoteArg("Web Research"), "Model": quoteArg("")}},
+				{"name": "invoke_subagent", "args": map[string]any{"TypeName": quoteArg("image-generator"), "Role": quoteArg("Diagram Survey"), "Model": quoteArg("")}},
+				{"name": "invoke_subagent", "args": map[string]any{"TypeName": quoteArg("self"), "Role": quoteArg("Catalog Sync"), "Model": quoteArg("inherit")}},
+				{"name": "invoke_subagent", "args": map[string]any{"TypeName": quoteArg("self"), "Role": quoteArg("Logic Tracer"), "Model": quoteArg("pro")}},
+				{"name": "invoke_subagent", "args": map[string]any{"TypeName": quoteArg("self"), "Role": quoteArg("Dialog Handler"), "Model": quoteArg("")}},
+				{"name": "invoke_subagent", "args": map[string]any{"TypeName": quoteArg("self"), "Role": quoteArg("Topology Mapper"), "Model": quoteArg("")}},
+				{"name": "invoke_subagent", "args": map[string]any{"TypeName": quoteArg("security_redaction_reviewer"), "Role": quoteArg("Inspect Logs"), "Model": quoteArg("inherit")}},
+				// Flash / flash_lite research subagents -> 0
+				{"name": "invoke_subagent", "args": map[string]any{"TypeName": quoteArg("research"), "Role": quoteArg("Codebase Researcher"), "Model": quoteArg("flash")}},
+				{"name": "invoke_subagent", "args": map[string]any{"TypeName": quoteArg("self"), "Role": quoteArg("Log Survey"), "Model": quoteArg("flash_lite")}},
+				// Substring-exclusion false negatives (table/quota/prefix/credit must NOT exclude) + real log/research hits -> 4
+				{"name": "invoke_subagent", "args": map[string]any{"TypeName": quoteArg("self"), "Role": quoteArg("Table SecretMarkerAlpha Survey"), "Model": quoteArg("inherit")}},
+				{"name": "invoke_subagent", "args": map[string]any{"TypeName": quoteArg("self"), "Role": quoteArg("Quota Log Reader"), "Model": quoteArg("pro")}},
+				{"name": "invoke_subagent", "args": map[string]any{"TypeName": quoteArg("research"), "Role": quoteArg("Prefix Researcher"), "Model": quoteArg("")}},
+				{"name": "invoke_subagent", "args": map[string]any{"TypeName": quoteArg("self"), "Role": quoteArg("Credit Research"), "Model": quoteArg("inherit")}},
+			},
+		}),
+	}
+	if err := os.WriteFile(filepath.Join(convDir, "transcript.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	au := BuildAgentUsageAudit(24)
+	if au.SubagentInvocations != 15 {
+		t.Fatalf("expected SubagentInvocations=15, got %d", au.SubagentInvocations)
+	}
+	if au.ResearchNonFlashSub != 4 {
+		t.Fatalf("expected ResearchNonFlashSub=4, got %d (categories=%+v)", au.ResearchNonFlashSub, au.ResearchNonFlashCategories)
+	}
+
+	wantCats := map[string]int{
+		"role:survey/type=self/model=inherit":   1,
+		"role:log/type=self/model=pro":          1,
+		"type:research/model=unset":             1,
+		"role:research/type=self/model=inherit": 1,
+	}
+	gotCats := make(map[string]int)
+	for _, cat := range au.ResearchNonFlashCategories {
+		gotCats[cat.Pattern] = cat.Count
+		if strings.Contains(cat.Pattern, "SecretMarkerAlpha") || strings.Contains(cat.Pattern, "Table") || strings.Contains(cat.Pattern, "Quota") || strings.Contains(cat.Pattern, "Prefix") || strings.Contains(cat.Pattern, "Credit") {
+			t.Fatalf("raw role leaked into anonymized category: %q", cat.Pattern)
+		}
+	}
+	if len(gotCats) != len(wantCats) {
+		t.Fatalf("unexpected category count: got %+v, want %+v", gotCats, wantCats)
+	}
+	for k, wantV := range wantCats {
+		if gotCats[k] != wantV {
+			t.Fatalf("category %q count=%d, want %d (all=%+v)", k, gotCats[k], wantV, gotCats)
+		}
+	}
+	for _, sig := range au.CoachingSignals {
+		if strings.Contains(sig, "SecretMarkerAlpha") {
+			t.Fatalf("raw role leaked into coaching signal: %q", sig)
+		}
+	}
 }

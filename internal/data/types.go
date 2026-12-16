@@ -231,32 +231,33 @@ type AgentUsagePattern struct {
 
 // AgentUsageAudit summarizes 24h agent compliance with AGENTS.md filter rules.
 type AgentUsageAudit struct {
-	Readable               bool                `json:"readable"`
-	UnreadablePath         string              `json:"unreadable_path,omitempty"`
-	WindowHours            int                 `json:"window_hours"`
-	SessionsScanned        int                 `json:"sessions_scanned"`
-	SessionsUsingFilter    int                 `json:"sessions_using_filter"`
-	TotalRunCommands       int                 `json:"total_run_commands"`
-	FilterInvocations      int                 `json:"filter_invocations"`
-	FilterByMode           map[string]int      `json:"filter_by_mode"`
-	FlexInvocations        int                 `json:"flex_invocations"`
-	LegacyNameCalls        int                 `json:"legacy_name_calls"`
-	LegacyPatterns         []AgentUsagePattern `json:"legacy_patterns"`
-	RedundantBackendFlags  int                 `json:"redundant_backend_flags"`
-	UnwrappedHeavyCommands int                 `json:"unwrapped_heavy_commands"`
-	UnwrappedHeavyPatterns []AgentUsagePattern `json:"unwrapped_heavy_patterns"`
-	HookGuardViolations    int                 `json:"hook_guard_violations"`
-	TotalReadFileCalls     int                 `json:"total_read_file_calls"`
-	LargeReadFileCalls     int                 `json:"large_read_file_calls"`
-	LargeReadCategories    []AgentUsagePattern `json:"large_read_categories"`
-	TeeEmitted             int                 `json:"tee_emitted"`
-	TeeOpenedByAgent       int                 `json:"tee_opened_by_agent"`
-	TeeIgnoredReruns       int                 `json:"tee_ignored_reruns"`
-	SubagentInvocations    int                 `json:"subagent_invocations"`
-	ResearchNonFlashSub    int                 `json:"research_non_flash_subagents"`
-	FilterFailureEvents    int                 `json:"filter_failure_events"`
-	RepairLockCalls        int                 `json:"repair_lock_calls"`
-	CoachingSignals        []string            `json:"coaching_signals"`
+	Readable                   bool                `json:"readable"`
+	UnreadablePath             string              `json:"unreadable_path,omitempty"`
+	WindowHours                int                 `json:"window_hours"`
+	SessionsScanned            int                 `json:"sessions_scanned"`
+	SessionsUsingFilter        int                 `json:"sessions_using_filter"`
+	TotalRunCommands           int                 `json:"total_run_commands"`
+	FilterInvocations          int                 `json:"filter_invocations"`
+	FilterByMode               map[string]int      `json:"filter_by_mode"`
+	FlexInvocations            int                 `json:"flex_invocations"`
+	LegacyNameCalls            int                 `json:"legacy_name_calls"`
+	LegacyPatterns             []AgentUsagePattern `json:"legacy_patterns"`
+	RedundantBackendFlags      int                 `json:"redundant_backend_flags"`
+	UnwrappedHeavyCommands     int                 `json:"unwrapped_heavy_commands"`
+	UnwrappedHeavyPatterns     []AgentUsagePattern `json:"unwrapped_heavy_patterns"`
+	HookGuardViolations        int                 `json:"hook_guard_violations"`
+	TotalReadFileCalls         int                 `json:"total_read_file_calls"`
+	LargeReadFileCalls         int                 `json:"large_read_file_calls"`
+	LargeReadCategories        []AgentUsagePattern `json:"large_read_categories"`
+	TeeEmitted                 int                 `json:"tee_emitted"`
+	TeeOpenedByAgent           int                 `json:"tee_opened_by_agent"`
+	TeeIgnoredReruns           int                 `json:"tee_ignored_reruns"`
+	SubagentInvocations        int                 `json:"subagent_invocations"`
+	ResearchNonFlashSub        int                 `json:"research_non_flash_subagents"`
+	ResearchNonFlashCategories []AgentUsagePattern `json:"research_non_flash_categories"`
+	FilterFailureEvents        int                 `json:"filter_failure_events"`
+	RepairLockCalls            int                 `json:"repair_lock_calls"`
+	CoachingSignals            []string            `json:"coaching_signals"`
 }
 
 // AuditDayStat holds aggregated metrics for a single calendar date.
@@ -311,6 +312,7 @@ type AuditOutlier struct {
 	SavedPct           float64 `json:"saved_pct"`
 	ElapsedS           float64 `json:"elapsed_s"`
 	CostUSD            float64 `json:"cost_usd"`
+	PayloadScope       string  `json:"payload_scope,omitempty"`
 }
 
 // AuditTeeFile describes an archived raw-log file in a candidate tee directory.
@@ -357,10 +359,11 @@ type AuditSummary struct {
 
 // AuditAnomalies lists anomalies detected in the rolling 24h window.
 type AuditAnomalies struct {
-	LargePayloads     []AuditOutlier `json:"large_payloads"`
-	LowSavings        []AuditOutlier `json:"low_savings"`
-	SlowCalls         []AuditOutlier `json:"slow_calls"`
-	DuplicateSuspects int            `json:"duplicate_suspects"`
+	LargePayloads      []AuditOutlier `json:"large_payloads"`
+	LargeUnprestripped []AuditOutlier `json:"large_unprestripped"`
+	LowSavings         []AuditOutlier `json:"low_savings"`
+	SlowCalls          []AuditOutlier `json:"slow_calls"`
+	DuplicateSuspects  int            `json:"duplicate_suspects"`
 }
 
 // AuditReport is the read-only audit payload produced by `ctx stats --audit`.

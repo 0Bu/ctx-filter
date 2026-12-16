@@ -123,6 +123,8 @@ type CallResult struct {
 	ReasoningTokens  int
 	CacheHitTokens   int
 	CostUSD          float64
+	Queried          bool
+	PrestripApplied  bool
 }
 
 // ParseRetryAfter parses an HTTP Retry-After numeric header clamped to [0, 30] seconds.

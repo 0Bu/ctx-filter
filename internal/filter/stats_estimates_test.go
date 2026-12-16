@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -145,5 +146,47 @@ func TestJSONFramingNoHTMLEscapeAndOverheadAccounting(t *testing.T) {
 	}
 	if got := postPrestripTokens(RawEntry{RawTokens: 90000, PromptTokens: 70000, PrestripSavedTokens: 20000}); got != 70000 {
 		t.Fatalf("expected legacy PostPrestripTokens=70000 preserved, got %d", got)
+	}
+}
+
+func TestCLIRecordsQueriedAndPrestripApplied(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	t.Setenv("CTX_FILTER_CACHE", "0")
+	policyMock(t, func(r *http.Request) (*http.Response, error) {
+		return makeJSONResponse(http.StatusOK, `{"choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":2000,"completion_tokens":10}}`), nil
+	})
+
+	tmp := t.TempDir()
+	var bigContent strings.Builder
+	for i := 0; i < 220; i++ {
+		fmt.Fprintf(&bigContent, "line %03d: unique diagnostic value %d\n", i, i*17)
+	}
+	logFile := filepath.Join(tmp, "app.log")
+	if err := os.WriteFile(logFile, []byte(bigContent.String()), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if rc, _, stderr := policyCLI("", "log", logFile); rc != 0 {
+		t.Fatalf("unqueried log failed: rc=%d stderr=%q", rc, stderr)
+	}
+	if rc, _, stderr := policyCLI("", "log", "-q", "Find line 10", logFile); rc != 0 {
+		t.Fatalf("queried log failed: rc=%d stderr=%q", rc, stderr)
+	}
+	if rc, _, stderr := policyCLI("", "read", "-q", "Find line 10", logFile); rc != 0 {
+		t.Fatalf("queried read failed: rc=%d stderr=%q", rc, stderr)
+	}
+
+	entries := LoadStatsFile(StatsPathFor("openai"), "openai")
+	if len(entries) != 3 {
+		t.Fatalf("expected 3 openai stats entries, got %d (%+v)", len(entries), entries)
+	}
+	if entries[0].Mode != "log" || entries[0].Queried || !entries[0].PrestripApplied {
+		t.Fatalf("entry 0 (unqueried log): expected queried=false, prestrip_applied=true, got %+v", entries[0])
+	}
+	if entries[1].Mode != "log" || !entries[1].Queried || entries[1].PrestripApplied {
+		t.Fatalf("entry 1 (log -q): expected queried=true, prestrip_applied=false, got %+v", entries[1])
+	}
+	if entries[2].Mode != "read" || !entries[2].Queried || entries[2].PrestripApplied {
+		t.Fatalf("entry 2 (read -q): expected queried=true, prestrip_applied=false, got %+v", entries[2])
 	}
 }

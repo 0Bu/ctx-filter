@@ -42,6 +42,8 @@ type RawEntry struct {
 	RawIncludesPrestrip bool    `json:"raw_includes_prestrip,omitempty"`
 	SpoolID             string  `json:"spool_id,omitempty"`
 	CmdSlug             string  `json:"cmd_slug,omitempty"`
+	Queried             bool    `json:"queried,omitempty"`
+	PrestripApplied     bool    `json:"prestrip_applied,omitempty"`
 
 	// Internal runtime metadata (not serialized to stats.jsonl)
 	provider  string
@@ -708,6 +710,8 @@ func RecordStats(mode string, res CallResult, prestripSavedTokens int, cwdOverri
 		RawIncludesPrestrip: prestripSavedTokens > 0,
 		IsLocal:             res.Provider == "local",
 		CmdSlug:             res.CmdSlug,
+		Queried:             res.Queried,
+		PrestripApplied:     res.PrestripApplied,
 	}
 
 	if appendPrimaryStats(res.Provider, entry) {
