@@ -335,3 +335,41 @@ func TestPrestripKubernetesCRDSchemasAndManifestBoundaries(t *testing.T) {
 		t.Fatalf("log -q failed: rc=%d out=%q err=%q", rc, out, errOut)
 	}
 }
+
+func TestPrestripNinjaPreprocessingAndShellIdent(t *testing.T) {
+	lines := []string{
+		`[3/1076 (6 running)] Preprocessing linker script /opt/esp/idf/components/esp_system/ld/esp32/memory.ld.in -> /project/build/esp-idf/esp_system/ld/esp32/memory.ld`,
+		`[12/500] Scanning dependencies of target app`,
+		`* Identifying shell ... bash`,
+		`* Identifying shell ... zsh`,
+	}
+	for i := 14; i <= 35; i++ {
+		lines = append(lines, fmt.Sprintf("[%d/500] Building C object obj_%d.c.obj", i, i))
+	}
+	lines = append(lines,
+		`[36/500] Preprocessing foo.c:12:4: error: missing header`,
+		`* Checking python version ... 3.12.3 is unsupported`,
+		`[37/500] Building C object tail.c.obj`,
+		`done`,
+	)
+	got := string(PrestripBuildLog([]byte(strings.Join(lines, "\n"))))
+	for _, stripped := range []string{
+		"Preprocessing linker script",
+		"Scanning dependencies of target app",
+		"* Identifying shell ... bash",
+		"* Identifying shell ... zsh",
+	} {
+		if strings.Contains(got, stripped) {
+			t.Fatalf("expected noise %q stripped, got:\n%s", stripped, got)
+		}
+	}
+	for _, kept := range []string{
+		"Preprocessing foo.c:12:4: error: missing header",
+		"* Checking python version ... 3.12.3 is unsupported",
+		"done",
+	} {
+		if !strings.Contains(got, kept) {
+			t.Fatalf("expected signal %q preserved, got:\n%s", kept, got)
+		}
+	}
+}

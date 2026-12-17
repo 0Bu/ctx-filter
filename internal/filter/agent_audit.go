@@ -815,7 +815,7 @@ func detectUnwrappedHeavyPattern(seg string) string {
 	if seg == "" || isSelfCtxFilterCommand(seg) {
 		return ""
 	}
-	if IsHookGuardedCommand([]string{seg}) {
+	if IsHookGuardedCommand([]string{seg}) || reSensitiveKeyHint.MatchString(seg) {
 		return ""
 	}
 	_, unquoted, ok := splitShellWords(seg)
@@ -823,6 +823,116 @@ func detectUnwrappedHeavyPattern(seg string) string {
 		return ""
 	}
 	return matchHeavyTokens(unquoted)
+}
+
+func segmentEditsFiles(toks []string) bool {
+	rem, ok := unwrapLaunchers(toks)
+	if !ok || len(rem) == 0 {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(rem[0]))
+	if base == "idf-docker.sh" || base == "matter-docker.sh" {
+		i := 1
+		for i < len(rem) && (rem[i] == "--" || strings.HasPrefix(rem[i], "-")) {
+			i++
+		}
+		if i >= len(rem) {
+			return false
+		}
+		rem = rem[i:]
+		base = strings.ToLower(filepath.Base(rem[0]))
+	}
+	args := rem[1:]
+	switch {
+	case base == "clang-format" || strings.HasPrefix(base, "clang-format-"):
+		return slices.Contains(args, "-i") || slices.Contains(args, "--in-place")
+	case base == "gofmt" || base == "goimports":
+		return slices.Contains(args, "-w")
+	case base == "sed":
+		for _, a := range args {
+			if a == "--" {
+				break
+			}
+			if a == "-i" || a == "--in-place" || strings.HasPrefix(a, "-i") || strings.HasPrefix(a, "--in-place=") {
+				return true
+			}
+		}
+		return false
+	case base == "git":
+		for i := 0; i < len(args); i++ {
+			a := args[i]
+			if a == "-C" || a == "-c" || a == "--git-dir" || a == "--work-tree" || a == "--namespace" || a == "--super-prefix" || a == "--config-env" {
+				i++
+				continue
+			}
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			switch a {
+			case "apply", "am", "checkout", "restore", "reset", "revert", "cherry-pick", "rebase", "merge", "clean":
+				return true
+			default:
+				return false
+			}
+		}
+		return false
+	case base == "patch":
+		return !slices.Contains(args, "--dry-run") && !slices.Contains(args, "--version") && !slices.Contains(args, "--help")
+	case base == "ruff":
+		return (slices.Contains(args, "format") && !slices.Contains(args, "--check") && !slices.Contains(args, "--diff")) ||
+			slices.Contains(args, "--fix")
+	case base == "prettier":
+		return slices.Contains(args, "--write") || slices.Contains(args, "-w")
+	case base == "eslint":
+		return slices.Contains(args, "--fix")
+	case base == "black":
+		hasPath := false
+		for _, a := range args {
+			if !strings.HasPrefix(a, "-") {
+				hasPath = true
+				break
+			}
+		}
+		return hasPath && !slices.Contains(args, "--check") && !slices.Contains(args, "--diff")
+	case base == "autopep8":
+		return slices.Contains(args, "-i") || slices.Contains(args, "--in-place")
+	case base == "go":
+		for _, a := range args {
+			if strings.HasPrefix(a, "-") {
+				continue
+			}
+			return a == "fmt" || a == "generate"
+		}
+		return false
+	}
+	return false
+}
+
+func hasFilterFailureMarker(content string) bool {
+	for rawLine := range strings.Lines(content) {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if strings.HasPrefix(line, "[ctx: FILTER_FAILED") ||
+			strings.HasPrefix(line, "[ctx] FILTER NICHT VERFÜGBAR") ||
+			strings.HasPrefix(line, "[ctx] FILTER UNAVAILABLE") ||
+			strings.HasPrefix(line, "[ai-filter: FILTER_FAILED") ||
+			strings.HasPrefix(line, "[ai-filter] FILTER NICHT VERFÜGBAR") ||
+			strings.HasPrefix(line, "[agy-filter] FILTER NICHT VERFÜGBAR") ||
+			strings.HasPrefix(line, "Terminal-stdin (PTY) ohne Datei") {
+			return true
+		}
+		if (strings.HasPrefix(line, "[ctx] ") ||
+			strings.HasPrefix(line, "[ai-filter] ") ||
+			strings.HasPrefix(line, "[agy-filter] ")) &&
+			(strings.Contains(line, "Terminal-stdin (PTY) ohne Datei") ||
+				strings.Contains(line, "stdin ist ein Terminal (PTY)") ||
+				strings.Contains(line, "stdin is a terminal (PTY)")) {
+			return true
+		}
+	}
+	return false
 }
 
 func classifyReadFileCategory(path string) (excluded bool, category string, isLogOrDiff bool) {
@@ -1485,6 +1595,15 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 
 		flushPendingRuns := func() {
 			for _, pr := range pendingRuns {
+				if len(pr.heavyLabels) == 0 {
+					continue
+				}
+				if pr.hookRewritten {
+					sessionUsedFilter = true
+					out.FilterInvocations++
+					out.FilterByMode["run"]++
+					continue
+				}
 				for _, label := range pr.heavyLabels {
 					out.UnwrappedHeavyCommands++
 					heavyCounts[label]++
@@ -1587,6 +1706,11 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 											}
 										}
 									}
+									if segmentEditsFiles(wrappedArgs) {
+										for i := range sessionTees {
+											sessionTees[i].editedAfter = true
+										}
+									}
 								}
 							case "ai-filter", "agy-filter", "agy-openai", "agy-deepseek", "openai-filter":
 								wrappedSegment = true
@@ -1646,6 +1770,11 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 												}
 											}
 										}
+									}
+								}
+								if segmentEditsFiles(toks) {
+									for i := range sessionTees {
+										sessionTees[i].editedAfter = true
 									}
 								}
 							}
@@ -1768,15 +1897,7 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 					}
 				}
 
-				if !isReadFileResp && !isAuditResp && !isGoTestOutput && (strings.Contains(rec.Content, "[ctx: FILTER_FAILED") ||
-					strings.Contains(rec.Content, "[ctx] FILTER NICHT VERFÜGBAR") ||
-					strings.Contains(rec.Content, "[ctx] FILTER UNAVAILABLE") ||
-					strings.Contains(rec.Content, "[ai-filter: FILTER_FAILED") ||
-					strings.Contains(rec.Content, "[ai-filter] FILTER NICHT VERFÜGBAR") ||
-					strings.Contains(rec.Content, "[agy-filter] FILTER NICHT VERFÜGBAR") ||
-					strings.Contains(rec.Content, "Terminal-stdin (PTY) ohne Datei") ||
-					strings.Contains(rec.Content, "stdin ist ein Terminal (PTY)") ||
-					strings.Contains(rec.Content, "stdin is a terminal (PTY)")) {
+				if !isReadFileResp && !isAuditResp && !isGoTestOutput && hasFilterFailureMarker(rec.Content) {
 					out.FilterFailureEvents++
 				}
 			}

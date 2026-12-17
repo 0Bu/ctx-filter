@@ -20,7 +20,7 @@ import (
 var (
 	reANSICSI  = regexp.MustCompile(`\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)`)
 	reLogNoise = regexp.MustCompile(
-		`^(?:\[\d+/\d+(?:\s+\(\d+\s+running\))?\]\s+(?:(?:Building|Linking|Generating|Performing|Running|Creating|Consolidating|Re-running|cd|cc|ar|ld|as|asm|stamp|copy|CXX|CC|AR|ASM|LINK|SOLINK|ACTION|STAMP|COPY)\b|c\+\+(?:\s|$))` +
+		`^(?:\[\d+/\d+(?:\s+\(\d+\s+running\))?\]\s+(?:(?:Building|Linking|Generating|Preprocessing|Scanning|Performing|Running|Creating|Consolidating|Re-running|cd|cc|ar|ld|as|asm|stamp|copy|CXX|CC|AR|ASM|LINK|SOLINK|ACTION|STAMP|COPY)\b|c\+\+(?:\s|$))` +
 			`|\[\s*\d+%\]\s+(?:Built target|Building|Linking|Generating|Consolidating)\b` +
 			`|--\s+(?:Found|Check(?:ing)?|Detecting|Configuring|Build files|Compiler|Using|Looking for|Performing Test|Component(?:s|\s+paths)?|Adding linker script|App\s+")\b` +
 			`|#\d+\s+(?:CACHED|DONE|transferring|load metadata|resolve)\b` +
@@ -45,7 +45,8 @@ var (
 			`|"python\d*" has been detected$` +
 			`|Activating ESP-IDF \S+$` +
 			`|Setting IDF_PATH to '[^']*'\.?$` +
-			`|\*\s+(?:Checking python version|Checking python dependencies|Deactivating the current ESP-IDF environment|Establishing a new ESP-IDF environment|Identifying shell|Detecting outdated tools in system|Shell completion)\b.*\.\.\.\s*(?:\d+\.\d+(?:\.\d+)?|OK(?:\s+-\s+no outdated tools found)?|Autocompletion code generated)$` +
+			`|\*\s+(?:Checking python version|Checking python dependencies|Deactivating the current ESP-IDF environment|Establishing a new ESP-IDF environment|Detecting outdated tools in system|Shell completion)\b.*\.\.\.\s*(?:\d+\.\d+(?:\.\d+)?|OK(?:\s+-\s+no outdated tools found)?|Autocompletion code generated)$` +
+			`|\*\s+Identifying shell\s+\.\.\.\s+(?:bash|zsh|sh|dash|fish|ash)$` +
 			`|\*\s+\[new tag\]\s+)` +
 			`|^Start\s+\d+:\s+\S+$` +
 			`|^\d+/\d+\s+Test\s+#\d+:.*\s+Passed\s+\d+(?:\.\d+)?\s+sec$` +

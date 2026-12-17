@@ -844,3 +844,169 @@ func TestAuditSubagentWordBoundariesAndCategories(t *testing.T) {
 		}
 	}
 }
+
+func TestAgentUsageAuditFlushAndFalsePositiveFixes(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	hooksPath := filepath.Join(HomeDir(), ".gemini", "config", "hooks.json")
+	if err := os.MkdirAll(filepath.Dir(hooksPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	hooksJSON := `{
+		"ctx-rewrite": {
+			"PreToolUse": [{
+				"matcher": "run_command|read_file",
+				"hooks": [{"type": "command", "command": "/usr/local/bin/ctx hook pre-tool"}]
+			}]
+		}
+	}`
+	if err := os.WriteFile(hooksPath, []byte(hooksJSON), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	tRoot := TranscriptsDir()
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+
+	quoteArg := func(s string) string {
+		b, _ := json.Marshal(s)
+		return string(b)
+	}
+	makeLine := func(v any) string {
+		b, _ := json.Marshal(v)
+		return string(b)
+	}
+	writeTranscript := func(conv string, lines []string) {
+		t.Helper()
+		dir := filepath.Join(tRoot, conv, ".system_generated", "logs")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "transcript.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Session 1: hook-rewritten heavy commands flushed on PLANNER_RESPONSE and EOF without GENERIC response,
+	// plus signing-key hint on unchained git show, formatter-based edit before rerun, and grep doc false positive.
+	writeTranscript("conv-flush-and-fp", []string{
+		// Hook-rewritten command left pending when next PLANNER_RESPONSE arrives -> must NOT count as unwrapped.
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("git show HEAD")}},
+			},
+		}),
+		// Signing-key hint command refused by rewrite.go -> must NOT count as unwrapped.
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("git -C /repo show origin/main:scripts/sign-ota.sh")}},
+			},
+		}),
+		makeLine(map[string]any{"type": "GENERIC", "content": "Command exited with code 0.\n#!/usr/bin/env bash"}),
+		// Format check failure -> tee emitted -> clang-format -i via run_command -> rerun -> 0 ignored reruns.
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("cd /repo && ctx run scripts/run-format-check.sh")}},
+			},
+		}),
+		makeLine(map[string]any{
+			"type":    "GENERIC",
+			"content": "Command exited with code 1.\n[Roh-Log: /home/user/.local/state/ctx-filter/tee/20-run-format-check_sh.log]",
+		}),
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("cd /repo && /opt/homebrew/bin/clang-format -i main/app.cpp")}},
+			},
+		}),
+		makeLine(map[string]any{"type": "GENERIC", "content": "Command exited with code 0."}),
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("cd /repo && ctx run scripts/run-format-check.sh")}},
+			},
+		}),
+		makeLine(map[string]any{"type": "GENERIC", "content": "Command exited with code 0.\nclang-format18: ok"}),
+		// grep output quoting [ctx] FILTER NICHT VERFÜGBAR mid-line -> 0 FilterFailureEvents.
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg(`grep -n -C 2 "Subagent-Tiering" /home/user/.gemini/config/AGENTS.md`)}},
+			},
+		}),
+		makeLine(map[string]any{
+			"type":    "GENERIC",
+			"content": "Command exited with code 0.\nCommand output:\n27-  6. **Single-Agent-Reparatur**: Wenn ctx fehlschlägt (`[ctx] FILTER NICHT VERFÜGBAR` / `[ctx: FILTER_FAILED]`), stoppen.",
+		}),
+		// Hook-rewritten command left pending at EOF -> must NOT count as unwrapped.
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("cd /repo && ./scripts/check-local.sh")}},
+			},
+		}),
+	})
+
+	// Session 2: read-only diagnostic before tee rerun MUST still count TeeIgnoredReruns=1,
+	// chained unwrapped heavy command left at flushPendingRuns MUST count UnwrappedHeavyCommands=1,
+	// and real line-leading filter failure markers MUST still count.
+	writeTranscript("conv-real-signals", []string{
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx run pytest -q")}},
+			},
+		}),
+		makeLine(map[string]any{
+			"type":    "GENERIC",
+			"content": "Command exited with code 1.\n[Roh-Log: /home/user/.local/state/ctx-filter/tee/21-pytest_q.log]",
+		}),
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("which pytest && git status --short")}},
+			},
+		}),
+		makeLine(map[string]any{"type": "GENERIC", "content": "Command exited with code 0."}),
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx run pytest -q")}},
+			},
+		}),
+		makeLine(map[string]any{
+			"type":    "GENERIC",
+			"content": "Command exited with code 1.\n[ctx: FILTER_FAILED — HTTP 500]",
+		}),
+		makeLine(map[string]any{
+			"type":    "GENERIC",
+			"content": "[ctx] FILTER UNAVAILABLE (API error): timeout",
+		}),
+		makeLine(map[string]any{
+			"type":    "GENERIC",
+			"content": "[ctx] No log file given and stdin is a terminal (PTY).",
+		}),
+		// Chained unwrapped heavy command left pending at EOF (hookRewritten=false) -> UnwrappedHeavyCommands=1.
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("go test ./... && echo done")}},
+			},
+		}),
+	})
+
+	au := BuildAgentUsageAudit(24)
+	if au.UnwrappedHeavyCommands != 1 {
+		t.Fatalf("expected UnwrappedHeavyCommands=1 (only unhooked chained go test at EOF), got %d (%+v)", au.UnwrappedHeavyCommands, au.UnwrappedHeavyPatterns)
+	}
+	if au.FilterByMode["run"] != 6 {
+		t.Fatalf("expected 6 run calls (4 explicit + 2 flushed hook-rewritten), got %+v", au.FilterByMode)
+	}
+	if au.TeeIgnoredReruns != 1 {
+		t.Fatalf("expected TeeIgnoredReruns=1 (clang-format -i exempted, read-only check still counted), got %d", au.TeeIgnoredReruns)
+	}
+	if au.FilterFailureEvents != 3 {
+		t.Fatalf("expected FilterFailureEvents=3 (real markers only, grep doc excluded), got %d", au.FilterFailureEvents)
+	}
+}
