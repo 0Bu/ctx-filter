@@ -1061,6 +1061,9 @@ func isAuditExemptReadPath(targetPath string, sessionInSelfRepo bool) bool {
 	if isSelfWorkspaceCWD(targetPath) {
 		return true
 	}
+	if IsSensitivePath(targetPath) {
+		return true
+	}
 	sl := filepath.ToSlash(filepath.Clean(targetPath))
 	low := strings.ToLower(sl)
 	if strings.Contains(sl, "/.gemini/antigravity/brain/") && strings.HasSuffix(low, ".md") {
@@ -1099,7 +1102,7 @@ func buildCoachingSignals(a AgentUsageAudit) []string {
 			"%d heavy command(s) without ctx run (%s) — tighten AGENTS.md section 1.",
 			a.UnwrappedHeavyCommands, strings.Join(top, ", ")))
 	}
-	if a.TeeIgnoredReruns > 0 || (a.TeeEmitted >= 2 && a.TeeOpenedByAgent == 0) {
+	if a.TeeIgnoredReruns > 0 {
 		sigs = append(sigs, data.Trf(
 			"[Roh-Log: <pfad>] nur %d/%d× geöffnet (%d ignorierte Re-Runs) — AGENTS.md tee-Regel noch stärker hervorheben.",
 			"[Raw-Log: <path>] opened only %d/%d× (%d ignored re-runs) — emphasize AGENTS.md tee rule.",

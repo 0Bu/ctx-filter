@@ -1010,3 +1010,92 @@ func TestAgentUsageAuditFlushAndFalsePositiveFixes(t *testing.T) {
 		t.Fatalf("expected FilterFailureEvents=3 (real markers only, grep doc excluded), got %d", au.FilterFailureEvents)
 	}
 }
+
+func TestAgentAuditSensitiveReadAndTeeCoaching(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	tRoot := TranscriptsDir()
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+
+	quoteArg := func(s string) string {
+		b, _ := json.Marshal(s)
+		return string(b)
+	}
+	makeLine := func(v any) string {
+		b, _ := json.Marshal(v)
+		return string(b)
+	}
+
+	dir := filepath.Join(tRoot, "conv-sensitive-tee", ".system_generated", "logs")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	lines := []string{
+		// Sensitive filename (>300 lines) -> exempted to match EvaluateReadFileGuard.
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "read_file", "args": map[string]any{"Path": quoteArg("/work/repo/tools/helper-credentials.sh")}},
+			},
+		}),
+		makeLine(map[string]any{
+			"type":    "GENERIC",
+			"content": "Showing lines 1-613 of 613",
+		}),
+		// Regular code file (>300 lines) -> MUST still count in LargeReadFileCalls.
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "read_file", "args": map[string]any{"Path": quoteArg("/work/repo/tools/helper.sh")}},
+			},
+		}),
+		makeLine(map[string]any{
+			"type":    "GENERIC",
+			"content": "Showing lines 1-350 of 350",
+		}),
+		// Two successful runs emitting tee logs that are neither opened nor re-run.
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx run make check")}},
+			},
+		}),
+		makeLine(map[string]any{
+			"type":    "GENERIC",
+			"content": "Command exited with code 0.\n[Roh-Log: /home/user/.local/state/ctx-filter/tee/10-make_check.log]",
+		}),
+		makeLine(map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx run git diff")}},
+			},
+		}),
+		makeLine(map[string]any{
+			"type":    "GENERIC",
+			"content": "Command exited with code 0.\n[Roh-Log: /home/user/.local/state/ctx-filter/tee/11-git_diff.log]",
+		}),
+	}
+	if err := os.WriteFile(filepath.Join(dir, "transcript.jsonl"), []byte(strings.Join(lines, "\n")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	au := BuildAgentUsageAudit(24)
+	if au.LargeReadFileCalls != 1 {
+		t.Fatalf("expected LargeReadFileCalls=1 (sensitive helper-credentials.sh exempted), got %d (%+v)", au.LargeReadFileCalls, au.LargeReadCategories)
+	}
+	if au.TeeEmitted != 2 || au.TeeOpenedByAgent != 0 || au.TeeIgnoredReruns != 0 {
+		t.Fatalf("unexpected tee stats: emitted=%d opened=%d ignored=%d", au.TeeEmitted, au.TeeOpenedByAgent, au.TeeIgnoredReruns)
+	}
+	for _, sig := range au.CoachingSignals {
+		if strings.Contains(sig, "Roh-Log") || strings.Contains(sig, "Raw-Log") {
+			t.Fatalf("unexpected tee coaching signal with 0 ignored reruns: %q", sig)
+		}
+	}
+
+	if sigs := buildCoachingSignals(AgentUsageAudit{TeeEmitted: 3, TeeOpenedByAgent: 0, TeeIgnoredReruns: 0}); len(sigs) != 0 {
+		t.Fatalf("expected 0 coaching signals for unopened tee logs without reruns, got %+v", sigs)
+	}
+	sigs := buildCoachingSignals(AgentUsageAudit{TeeEmitted: 3, TeeOpenedByAgent: 0, TeeIgnoredReruns: 1})
+	if len(sigs) != 1 || (!strings.Contains(sigs[0], "Raw-Log") && !strings.Contains(sigs[0], "Roh-Log")) {
+		t.Fatalf("expected 1 tee coaching signal when TeeIgnoredReruns=1, got %+v", sigs)
+	}
+}
