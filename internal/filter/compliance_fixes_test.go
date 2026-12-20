@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestDetectUnwrappedHeavyPatternCommandPosition(t *testing.T) {
@@ -1097,5 +1098,259 @@ func TestAgentAuditSensitiveReadAndTeeCoaching(t *testing.T) {
 	sigs := buildCoachingSignals(AgentUsageAudit{TeeEmitted: 3, TeeOpenedByAgent: 0, TeeIgnoredReruns: 1})
 	if len(sigs) != 1 || (!strings.Contains(sigs[0], "Raw-Log") && !strings.Contains(sigs[0], "Roh-Log")) {
 		t.Fatalf("expected 1 tee coaching signal when TeeIgnoredReruns=1, got %+v", sigs)
+	}
+}
+
+func TestAgentAuditPerLineCreatedAtCutoff(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	tRoot := TranscriptsDir()
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+
+	quoteArg := func(s string) string {
+		b, _ := json.Marshal(s)
+		return string(b)
+	}
+	writeConv := func(name string, lines []any) {
+		t.Helper()
+		dir := filepath.Join(tRoot, name, ".system_generated", "logs")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		encoded := make([]string, 0, len(lines))
+		for _, ln := range lines {
+			b, err := json.Marshal(ln)
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded = append(encoded, string(b))
+		}
+		if err := os.WriteFile(filepath.Join(dir, "transcript.jsonl"), []byte(strings.Join(encoded, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	now := time.Now().UTC()
+	oldTS := now.Add(-40 * time.Hour).Format(time.RFC3339)
+	straddleOldTS := now.Add(-24*time.Hour - 2*time.Minute).Format(time.RFC3339Nano)
+	inWinTS := now.Add(-2 * time.Hour).Format(time.RFC3339)
+	inWinOffsetTS := now.Add(-1 * time.Hour).In(time.FixedZone("CET", 3600)).Format(time.RFC3339)
+
+	// 1. Multi-day session: old heavy/legacy/read/subagent/tee/failure lines excluded;
+	//    in-window ctx run and missing-created_at line included.
+	writeConv("conv-multiday", []any{
+		map[string]any{
+			"type":       "PLANNER_RESPONSE",
+			"created_at": oldTS,
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("local-ci.sh && echo a && echo b")}},
+			},
+		},
+		map[string]any{"type": "GENERIC", "created_at": oldTS, "content": "Command exited with code 0."},
+		map[string]any{
+			"type":       "PLANNER_RESPONSE",
+			"created_at": oldTS,
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ai-filter run pytest -q")}},
+			},
+		},
+		map[string]any{
+			"type":       "GENERIC",
+			"created_at": oldTS,
+			"content":    "Command exited with code 1.\n[Roh-Log: /home/user/.local/state/ctx-filter/tee/1-pytest.log]\n[ctx: FILTER_FAILED — HTTP 500]",
+		},
+		map[string]any{
+			"type":       "PLANNER_RESPONSE",
+			"created_at": oldTS,
+			"tool_calls": []map[string]any{
+				{"name": "read_file", "args": map[string]any{"Path": quoteArg("/work/other-repo/big.go")}},
+			},
+		},
+		map[string]any{"type": "GENERIC", "created_at": oldTS, "content": "Showing lines 1-450 of 450"},
+		map[string]any{
+			"type":       "PLANNER_RESPONSE",
+			"created_at": oldTS,
+			"tool_calls": []map[string]any{
+				{"name": "invoke_subagent", "args": map[string]any{"TypeName": quoteArg("research"), "Role": quoteArg("Survey"), "Model": quoteArg("inherit")}},
+			},
+		},
+		// In-window run (RFC3339 UTC).
+		map[string]any{
+			"type":       "PLANNER_RESPONSE",
+			"created_at": inWinTS,
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx run local-ci.sh")}},
+			},
+		},
+		map[string]any{"type": "GENERIC", "created_at": inWinTS, "content": "Command exited with code 0."},
+		// Missing created_at stays in-window for backwards compatibility.
+		map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx map .")}},
+			},
+		},
+	})
+
+	// 2. Multi-day self-repo session: pre-cutoff read in ctx-filter keeps sessionInSelfRepo=true.
+	writeConv("conv-self-multiday", []any{
+		map[string]any{
+			"type":       "PLANNER_RESPONSE",
+			"created_at": oldTS,
+			"tool_calls": []map[string]any{
+				{"name": "read_file", "args": map[string]any{"Path": quoteArg("/work/ctx-filter/internal/filter/agent_audit.go")}},
+			},
+		},
+		map[string]any{"type": "GENERIC", "created_at": oldTS, "content": "Showing lines 1-40 of 100"},
+		map[string]any{
+			"type":       "PLANNER_RESPONSE",
+			"created_at": inWinOffsetTS,
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("go test ./... && echo done")}},
+			},
+		},
+		map[string]any{"type": "GENERIC", "created_at": inWinOffsetTS, "content": "Command exited with code 0."},
+	})
+
+	// 3. Pre-cutoff tee opened in-window via `latest`: does not exceed TeeEmitted.
+	writeConv("conv-tee-open-old", []any{
+		map[string]any{
+			"type":       "PLANNER_RESPONSE",
+			"created_at": oldTS,
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx run make check")}},
+			},
+		},
+		map[string]any{
+			"type":       "GENERIC",
+			"created_at": oldTS,
+			"content":    "Command exited with code 1.\n[Roh-Log: /home/user/.local/state/ctx-filter/tee/10-make_check.log]",
+		},
+		map[string]any{
+			"type":       "PLANNER_RESPONSE",
+			"created_at": inWinTS,
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg(`ctx tee search latest "FAIL"`)}},
+			},
+		},
+		map[string]any{"type": "GENERIC", "created_at": inWinTS, "content": "Command exited with code 0."},
+	})
+
+	// 4. Pre-cutoff tee followed 40h later by same command: no false TeeIgnoredReruns.
+	writeConv("conv-tee-rerun-old", []any{
+		map[string]any{
+			"type":       "PLANNER_RESPONSE",
+			"created_at": oldTS,
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx run make lint")}},
+			},
+		},
+		map[string]any{
+			"type":       "GENERIC",
+			"created_at": oldTS,
+			"content":    "Command exited with code 1.\n[Roh-Log: /home/user/.local/state/ctx-filter/tee/11-make_lint.log]",
+		},
+		map[string]any{
+			"type":       "PLANNER_RESPONSE",
+			"created_at": inWinTS,
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx run make lint")}},
+			},
+		},
+		map[string]any{"type": "GENERIC", "created_at": inWinTS, "content": "Command exited with code 0."},
+	})
+
+	// 5. Cutoff-straddling run/read: call started before cutoff, result arrived in-window.
+	writeConv("conv-straddle", []any{
+		map[string]any{
+			"type":       "PLANNER_RESPONSE",
+			"created_at": straddleOldTS,
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx run pytest -q")}},
+			},
+		},
+		map[string]any{
+			"type":       "GENERIC",
+			"created_at": inWinTS,
+			"content":    "Command exited with code 1.\n[Roh-Log: /home/user/.local/state/ctx-filter/tee/12-pytest.log]\n[ctx: FILTER_FAILED — HTTP 500]",
+		},
+		map[string]any{
+			"type":       "PLANNER_RESPONSE",
+			"created_at": inWinTS,
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx run pytest -q")}},
+			},
+		},
+		map[string]any{"type": "GENERIC", "created_at": inWinTS, "content": "Command exited with code 0."},
+		// Pre-cutoff read_file whose response arrives in-window must not count or misalign pendingReads.
+		map[string]any{
+			"type":       "PLANNER_RESPONSE",
+			"created_at": straddleOldTS,
+			"tool_calls": []map[string]any{
+				{"name": "read_file", "args": map[string]any{"Path": quoteArg("/work/other-repo/old.go")}},
+			},
+		},
+		map[string]any{"type": "GENERIC", "created_at": inWinTS, "content": "Showing lines 1-420 of 420"},
+		map[string]any{
+			"type":       "PLANNER_RESPONSE",
+			"created_at": inWinTS,
+			"tool_calls": []map[string]any{
+				{"name": "read_file", "args": map[string]any{"Path": quoteArg("/work/other-repo/build.log")}},
+			},
+		},
+		map[string]any{"type": "GENERIC", "created_at": inWinTS, "content": "Showing lines 1-250 of 250"},
+	})
+
+	// 6. All lines strictly before cutoff (even with recent mtime): skipped from SessionsScanned.
+	writeConv("conv-all-old", []any{
+		map[string]any{"type": "USER_INPUT", "created_at": oldTS, "content": "old prompt"},
+		map[string]any{
+			"type":       "PLANNER_RESPONSE",
+			"created_at": oldTS,
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("pytest -q")}},
+			},
+		},
+	})
+
+	// 7. Old tool calls + in-window USER_INPUT: session scanned, no filter/commands counted.
+	writeConv("conv-user-only-inwin", []any{
+		map[string]any{
+			"type":       "PLANNER_RESPONSE",
+			"created_at": oldTS,
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx run pytest -q")}},
+			},
+		},
+		map[string]any{"type": "USER_INPUT", "created_at": inWinTS, "content": "follow-up"},
+	})
+
+	au := BuildAgentUsageAudit(24)
+	if !au.Readable {
+		t.Fatalf("expected readable audit, got unreadable=%q", au.UnreadablePath)
+	}
+	// Sessions: multiday, self-multiday, tee-open-old, tee-rerun-old, straddle, user-only-inwin (conv-all-old skipped).
+	if au.SessionsScanned != 6 || au.SessionsUsingFilter != 4 {
+		t.Fatalf("unexpected sessions: scanned=%d using=%d (want 6/4)", au.SessionsScanned, au.SessionsUsingFilter)
+	}
+	if au.TotalRunCommands != 6 {
+		t.Fatalf("expected TotalRunCommands=6 (2 multiday + 1 self + 1 tee-open + 1 tee-rerun + 1 straddle), got %d", au.TotalRunCommands)
+	}
+	if au.FilterInvocations != 5 || au.FilterByMode["run"] != 3 || au.FilterByMode["map"] != 1 || au.FilterByMode["tee"] != 1 {
+		t.Fatalf("unexpected filter counts: total=%d modes=%+v", au.FilterInvocations, au.FilterByMode)
+	}
+	if au.UnwrappedHeavyCommands != 0 || au.LegacyNameCalls != 0 || au.SubagentInvocations != 0 || au.ResearchNonFlashSub != 0 {
+		t.Fatalf("pre-cutoff events leaked into audit: %+v", au)
+	}
+	if au.TotalReadFileCalls != 1 || au.LargeReadFileCalls != 1 {
+		t.Fatalf("expected TotalReadFileCalls=1 LargeReadFileCalls=1, got total=%d large=%d cats=%+v", au.TotalReadFileCalls, au.LargeReadFileCalls, au.LargeReadCategories)
+	}
+	if len(au.LargeReadCategories) != 1 || !strings.Contains(au.LargeReadCategories[0].Pattern, "log") {
+		t.Fatalf("expected pendingReads to stay aligned with build.log, got %+v", au.LargeReadCategories)
+	}
+	if au.TeeEmitted != 1 || au.TeeOpenedByAgent != 0 || au.TeeIgnoredReruns != 1 {
+		t.Fatalf("unexpected tee counts: emitted=%d opened=%d ignored=%d (want 1/0/1)", au.TeeEmitted, au.TeeOpenedByAgent, au.TeeIgnoredReruns)
+	}
+	if au.FilterFailureEvents != 1 {
+		t.Fatalf("expected FilterFailureEvents=1 (in-window straddle only), got %d", au.FilterFailureEvents)
 	}
 }

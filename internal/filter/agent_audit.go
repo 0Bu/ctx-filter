@@ -41,8 +41,20 @@ type transcriptToolCall struct {
 
 type transcriptLine struct {
 	Type      string               `json:"type"`
+	CreatedAt string               `json:"created_at"`
 	Content   string               `json:"content"`
 	ToolCalls []transcriptToolCall `json:"tool_calls"`
+}
+
+// transcriptLineInWindow returns false only when createdAt parses as an
+// RFC3339/RFC3339Nano timestamp strictly before cutoff. Missing or unparseable
+// timestamps stay in-window for compatibility with older fixtures.
+func transcriptLineInWindow(createdAt string, cutoff time.Time) bool {
+	ts, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(createdAt))
+	if err != nil {
+		return true
+	}
+	return !ts.Before(cutoff)
 }
 
 func unquoteTranscriptArg(args map[string]any, key string) string {
@@ -320,6 +332,9 @@ func markTeeOpenedBySearch(args []string, sessionTees []*teeEvent) int {
 			return 0
 		}
 		latest.opened = true
+		if latest.beforeCutoff {
+			return 0
+		}
 		return 1
 	}
 	opened := 0
@@ -327,7 +342,9 @@ func markTeeOpenedBySearch(args []string, sessionTees []*teeEvent) int {
 	for i := range sessionTees {
 		if !sessionTees[i].opened && (target == sessionTees[i].path || (sessionTees[i].baseName != "" && targetBase == sessionTees[i].baseName)) {
 			sessionTees[i].opened = true
-			opened++
+			if !sessionTees[i].beforeCutoff {
+				opened++
+			}
 		}
 	}
 	return opened
@@ -1167,6 +1184,7 @@ type teeEvent struct {
 	opened        bool
 	editedAfter   bool
 	rerunLogged   bool
+	beforeCutoff  bool
 }
 
 type pendingRunCmd struct {
@@ -1174,6 +1192,12 @@ type pendingRunCmd struct {
 	cmdSig        string
 	bypassSandbox bool
 	hookRewritten bool
+	beforeCutoff  bool
+}
+
+type pendingReadCmd struct {
+	path         string
+	beforeCutoff bool
 }
 
 func matcherMatchesRunCommand(matcher string) bool {
@@ -1538,6 +1562,7 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 		}
 
 		sessionUsedFilter := false
+		hasInWindowRec := false
 		var recs []transcriptLine
 		selfFilePaths := 0
 		otherFilePaths := 0
@@ -1551,9 +1576,13 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 					rec = decodeShellEvent(lineBytes, cutoff)
 					if len(rec.ToolCalls) > 0 {
 						recs = append(recs, rec)
+						hasInWindowRec = true
 					}
 				} else if json.Unmarshal(lineBytes, &rec) == nil {
 					recs = append(recs, rec)
+					if transcriptLineInWindow(rec.CreatedAt, cutoff) {
+						hasInWindowRec = true
+					}
 					for _, tc := range rec.ToolCalls {
 						switch tc.Name {
 						case "read_file", "view_file", "edit_file", "write_file", "replace_file_content", "multi_replace_file_content":
@@ -1582,13 +1611,13 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 			}
 		}
 		_ = f.Close()
-		if source.shellOnly && len(recs) == 0 {
+		if (source.shellOnly && len(recs) == 0) || (!source.shellOnly && !hasInWindowRec) {
 			continue
 		}
 		out.SessionsScanned++
 		sessionInSelfRepo := selfFilePaths > 0 && otherFilePaths == 0
 
-		var pendingReads []string
+		var pendingReads []pendingReadCmd
 		var pendingRuns []pendingRunCmd
 		var sessionTees []*teeEvent
 		lastRunSlug := ""
@@ -1598,7 +1627,7 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 
 		flushPendingRuns := func() {
 			for _, pr := range pendingRuns {
-				if len(pr.heavyLabels) == 0 {
+				if pr.beforeCutoff || len(pr.heavyLabels) == 0 {
 					continue
 				}
 				if pr.hookRewritten {
@@ -1616,6 +1645,7 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 		}
 
 		for _, rec := range recs {
+			recBeforeCutoff := !transcriptLineInWindow(rec.CreatedAt, cutoff)
 			if rec.Type == "PLANNER_RESPONSE" {
 				pendingReads = pendingReads[:0]
 				flushPendingRuns()
@@ -1624,7 +1654,9 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 			for _, tc := range rec.ToolCalls {
 				switch tc.Name {
 				case "run_command":
-					out.TotalRunCommands++
+					if !recBeforeCutoff {
+						out.TotalRunCommands++
+					}
 					runCmdIdx++
 					cmdLine := unquoteTranscriptArg(tc.Args, "CommandLine")
 					if cmdLine == "" {
@@ -1639,7 +1671,9 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 					for i := range sessionTees {
 						if !sessionTees[i].opened && (strings.Contains(cmdLine, sessionTees[i].path) || (sessionTees[i].baseName != "" && strings.Contains(cmdLine, sessionTees[i].baseName))) {
 							sessionTees[i].opened = true
-							out.TeeOpenedByAgent++
+							if !recBeforeCutoff && !sessionTees[i].beforeCutoff {
+								out.TeeOpenedByAgent++
+							}
 						}
 					}
 
@@ -1674,24 +1708,29 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 							switch bin {
 							case "ctx":
 								wrappedSegment = true
-								sessionUsedFilter = true
-								out.FilterInvocations++
 								mode, hasFlex, hasRedundantOA, wrappedArgs := detectFilterModeFromTokens(toks)
-								out.FilterByMode[mode]++
-								if hasFlex {
-									out.FlexInvocations++
-								}
-								if hasRedundantOA {
-									out.RedundantBackendFlags++
-								}
-								if mode == "repair-lock" {
-									out.RepairLockCalls++
+								if !recBeforeCutoff {
+									sessionUsedFilter = true
+									out.FilterInvocations++
+									out.FilterByMode[mode]++
+									if hasFlex {
+										out.FlexInvocations++
+									}
+									if hasRedundantOA {
+										out.RedundantBackendFlags++
+									}
+									if mode == "repair-lock" {
+										out.RepairLockCalls++
+									}
 								}
 								if mode == "tee" {
-									out.TeeOpenedByAgent += markTeeOpenedBySearch(wrappedArgs, sessionTees)
+									opened := markTeeOpenedBySearch(wrappedArgs, sessionTees)
+									if !recBeforeCutoff {
+										out.TeeOpenedByAgent += opened
+									}
 								}
 								if mode == "run" {
-									if len(wrappedArgs) > 0 && IsHookGuardedCommand(wrappedArgs) {
+									if !recBeforeCutoff && len(wrappedArgs) > 0 && IsHookGuardedCommand(wrappedArgs) {
 										out.HookGuardViolations++
 									}
 									slug := BuildTeeSlug(wrappedArgs)
@@ -1704,7 +1743,7 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 										te := sessionTees[i]
 										if !te.opened && !te.editedAfter && !te.rerunLogged && te.slug == slug && te.cmdSig != "" && te.cmdSig == sig && runCmdIdx-te.runIdx <= 5 {
 											te.rerunLogged = true
-											if !(!te.bypassSandbox && currBypass) {
+											if !recBeforeCutoff && !te.beforeCutoff && !(!te.bypassSandbox && currBypass) {
 												out.TeeIgnoredReruns++
 											}
 										}
@@ -1717,22 +1756,24 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 								}
 							case "ai-filter", "agy-filter", "agy-openai", "agy-deepseek", "openai-filter":
 								wrappedSegment = true
-								sessionUsedFilter = true
-								out.LegacyNameCalls++
-								legacyCounts[bin]++
 								mode, hasFlex, hasRedundantOA, wrappedArgs := detectFilterModeFromTokens(toks)
-								out.FilterByMode[mode]++
-								if hasFlex {
-									out.FlexInvocations++
-								}
-								if hasRedundantOA {
-									out.RedundantBackendFlags++
-								}
-								if mode == "repair-lock" {
-									out.RepairLockCalls++
+								if !recBeforeCutoff {
+									sessionUsedFilter = true
+									out.LegacyNameCalls++
+									legacyCounts[bin]++
+									out.FilterByMode[mode]++
+									if hasFlex {
+										out.FlexInvocations++
+									}
+									if hasRedundantOA {
+										out.RedundantBackendFlags++
+									}
+									if mode == "repair-lock" {
+										out.RepairLockCalls++
+									}
 								}
 								if mode == "run" {
-									if len(wrappedArgs) > 0 && IsHookGuardedCommand(wrappedArgs) {
+									if !recBeforeCutoff && len(wrappedArgs) > 0 && IsHookGuardedCommand(wrappedArgs) {
 										out.HookGuardViolations++
 									}
 									lastRunSlug = BuildTeeSlug(wrappedArgs)
@@ -1742,9 +1783,11 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 								}
 							case "agy-filter-repair-lock":
 								wrappedSegment = true
-								out.LegacyNameCalls++
-								legacyCounts[bin]++
-								out.RepairLockCalls++
+								if !recBeforeCutoff {
+									out.LegacyNameCalls++
+									legacyCounts[bin]++
+									out.RepairLockCalls++
+								}
 							default:
 								if !wrappedSegment && cmdSig == "" {
 									sig := normalizeCommandSig(toks)
@@ -1767,7 +1810,7 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 												te := sessionTees[i]
 												if !te.opened && !te.editedAfter && !te.rerunLogged && te.slug == slug && te.cmdSig != "" && te.cmdSig == sig && runCmdIdx-te.runIdx <= 5 {
 													te.rerunLogged = true
-													if !(!te.bypassSandbox && currBypass) {
+													if !recBeforeCutoff && !te.beforeCutoff && !(!te.bypassSandbox && currBypass) {
 														out.TeeIgnoredReruns++
 													}
 												}
@@ -1792,6 +1835,7 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 						cmdSig:        cmdSig,
 						bypassSandbox: currBypass,
 						hookRewritten: hookRewritten,
+						beforeCutoff:  recBeforeCutoff,
 					})
 
 				case "edit_file", "write_file", "replace_file_content", "multi_replace_file_content", "apply_patch":
@@ -1800,27 +1844,33 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 					}
 
 				case "read_file":
-					out.TotalReadFileCalls++
+					if !recBeforeCutoff {
+						out.TotalReadFileCalls++
+					}
 					p := unquoteTranscriptArg(tc.Args, "Path")
-					pendingReads = append(pendingReads, p)
+					pendingReads = append(pendingReads, pendingReadCmd{path: p, beforeCutoff: recBeforeCutoff})
 					if p != "" {
 						baseP := filepath.Base(p)
 						for i := range sessionTees {
 							if !sessionTees[i].opened && (p == sessionTees[i].path || (sessionTees[i].baseName != "" && baseP == sessionTees[i].baseName)) {
 								sessionTees[i].opened = true
-								out.TeeOpenedByAgent++
+								if !recBeforeCutoff && !sessionTees[i].beforeCutoff {
+									out.TeeOpenedByAgent++
+								}
 							}
 						}
 					}
 
 				case "invoke_subagent":
-					out.SubagentInvocations++
-					tName := unquoteTranscriptArg(tc.Args, "TypeName")
-					role := unquoteTranscriptArg(tc.Args, "Role")
-					modelLow := strings.ToLower(unquoteTranscriptArg(tc.Args, "Model"))
-					if matched, category := classifyPureResearchSubagent(tName, role, modelLow); matched {
-						out.ResearchNonFlashSub++
-						researchNonFlashCounts[category]++
+					if !recBeforeCutoff {
+						out.SubagentInvocations++
+						tName := unquoteTranscriptArg(tc.Args, "TypeName")
+						role := unquoteTranscriptArg(tc.Args, "Role")
+						modelLow := strings.ToLower(unquoteTranscriptArg(tc.Args, "Model"))
+						if matched, category := classifyPureResearchSubagent(tName, role, modelLow); matched {
+							out.ResearchNonFlashSub++
+							researchNonFlashCounts[category]++
+						}
 					}
 				}
 			}
@@ -1838,7 +1888,7 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 				if isRunResp && len(pendingRuns) > 0 {
 					pr := pendingRuns[0]
 					pendingRuns = pendingRuns[1:]
-					if len(pr.heavyLabels) > 0 {
+					if !pr.beforeCutoff && len(pr.heavyLabels) > 0 {
 						if isCtxMarker || pr.hookRewritten {
 							sessionUsedFilter = true
 							out.FilterInvocations++
@@ -1860,11 +1910,14 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 					startLn, err1 := strconv.Atoi(m[1])
 					endLn, err2 := strconv.Atoi(m[2])
 					var targetPath string
+					readBeforeCutoff := recBeforeCutoff
 					if len(pendingReads) > 0 {
-						targetPath = pendingReads[0]
+						pr := pendingReads[0]
 						pendingReads = pendingReads[1:]
+						targetPath = pr.path
+						readBeforeCutoff = pr.beforeCutoff
 					}
-					if err1 == nil && err2 == nil && endLn >= startLn {
+					if !readBeforeCutoff && err1 == nil && err2 == nil && endLn >= startLn {
 						lineSpan := endLn - startLn + 1
 						excluded, cat, isLogOrDiff := classifyReadFileCategory(targetPath)
 						if !excluded && !isAuditExemptReadPath(targetPath, sessionInSelfRepo) {
@@ -1887,7 +1940,9 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 							if !isRealTeeHintPath(p) {
 								continue
 							}
-							out.TeeEmitted++
+							if !recBeforeCutoff {
+								out.TeeEmitted++
+							}
 							sessionTees = append(sessionTees, &teeEvent{
 								path:          p,
 								baseName:      filepath.Base(p),
@@ -1895,12 +1950,13 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 								cmdSig:        lastRunSig,
 								bypassSandbox: lastRunBypass,
 								runIdx:        runCmdIdx,
+								beforeCutoff:  recBeforeCutoff,
 							})
 						}
 					}
 				}
 
-				if !isReadFileResp && !isAuditResp && !isGoTestOutput && hasFilterFailureMarker(rec.Content) {
+				if !recBeforeCutoff && !isReadFileResp && !isAuditResp && !isGoTestOutput && hasFilterFailureMarker(rec.Content) {
 					out.FilterFailureEvents++
 				}
 			}

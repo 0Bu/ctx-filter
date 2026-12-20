@@ -65,7 +65,7 @@ func decodeShellEvent(line []byte, cutoff time.Time) transcriptLine {
 	if json.Unmarshal(line, &event) != nil {
 		return rec
 	}
-	if ts, err := time.Parse(time.RFC3339Nano, event.Timestamp); err == nil && ts.Before(cutoff) {
+	if !transcriptLineInWindow(event.Timestamp, cutoff) {
 		return rec
 	}
 
