@@ -988,11 +988,11 @@ func TestAgentUsageAuditFlushAndFalsePositiveFixes(t *testing.T) {
 			"type":    "GENERIC",
 			"content": "[ctx] No log file given and stdin is a terminal (PTY).",
 		}),
-		// Chained unwrapped heavy command left pending at EOF (hookRewritten=false) -> UnwrappedHeavyCommands=1.
+		// Piped unwrapped heavy command left pending at EOF (hookRewritten=false) -> UnwrappedHeavyCommands=1.
 		makeLine(map[string]any{
 			"type": "PLANNER_RESPONSE",
 			"tool_calls": []map[string]any{
-				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("go test ./... && echo done")}},
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("go test ./... | tail -n 20")}},
 			},
 		}),
 	})

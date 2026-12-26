@@ -573,6 +573,86 @@ func unwrapLaunchers(toks []string) ([]string, bool) {
 	return nil, true
 }
 
+func isASCIIUint(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func isASCIINonNegNumber(s string) bool {
+	if s == "" {
+		return false
+	}
+	seenDot := false
+	seenDigit := false
+	for i := 0; i < len(s); i++ {
+		ch := s[i]
+		if ch >= '0' && ch <= '9' {
+			seenDigit = true
+			continue
+		}
+		if ch == '.' && !seenDot {
+			seenDot = true
+			continue
+		}
+		return false
+	}
+	return seenDigit
+}
+
+func collectUnwrappedHeavyLabels(cmdLine string) []string {
+	var labels []string
+	for _, listElem := range splitCommandLists(cmdLine) {
+		segs := splitPipelineStages(listElem)
+		hasFilterPipe := false
+		hasLocalExtractorPipe := false
+		for stageIdx, seg := range segs {
+			toks := tokenizeSegment(seg)
+			if len(toks) == 0 {
+				continue
+			}
+			bin := filepath.Base(toks[0])
+			if bin == "ctx" || bin == "ai-filter" || bin == "agy-filter" || bin == "agy-openai" || bin == "agy-deepseek" || bin == "openai-filter" {
+				m, _, _, _ := detectFilterModeFromTokens(toks)
+				if m == "log" || m == "ask" {
+					hasFilterPipe = true
+				}
+			} else if stageIdx > 0 && isLocalExtractorBin(bin) {
+				hasLocalExtractorPipe = true
+			}
+		}
+		for _, seg := range segs {
+			toks := tokenizeSegment(seg)
+			if len(toks) == 0 {
+				continue
+			}
+			bin := filepath.Base(toks[0])
+			switch bin {
+			case "ctx", "ai-filter", "agy-filter", "agy-openai", "agy-deepseek", "openai-filter", "agy-filter-repair-lock":
+				continue
+			default:
+				if hasFilterPipe {
+					continue
+				}
+				if label := detectUnwrappedHeavyPattern(seg); label != "" {
+					if hasLocalExtractorPipe && (label == "git show" || label == "nm" || label == "objdump" ||
+						(label == "idf-docker.sh" && isDockerWrappedInspectionCmd(seg))) {
+						continue
+					}
+					labels = append(labels, label)
+				}
+			}
+		}
+	}
+	return labels
+}
+
 func matchHeavyTokens(toks []string) string {
 	rem, ok := unwrapLaunchers(toks)
 	if !ok || len(rem) == 0 {
@@ -618,8 +698,15 @@ func matchHeavyTokens(toks []string) string {
 				i++
 				continue
 			}
+			if strings.HasPrefix(tok, "-o") || strings.HasPrefix(tok, "+o") {
+				continue
+			}
+			if tok == "--noexec" {
+				return ""
+			}
 			if strings.HasPrefix(tok, "-") || strings.HasPrefix(tok, "+") {
-				if !strings.HasPrefix(tok, "--") && strings.Contains(tok, "c") {
+				if !strings.HasPrefix(tok, "--") &&
+					(strings.Contains(tok, "c") || (strings.HasPrefix(tok, "-") && strings.Contains(tok, "n"))) {
 					return ""
 				}
 				continue
@@ -691,18 +778,59 @@ func matchHeavyTokens(toks []string) string {
 		return ""
 
 	case base == "make" || base == "gmake":
+		hasTarget := false
 		for i := 1; i < len(rem); i++ {
 			tok := rem[i]
-			if tok == "-C" || tok == "-f" || tok == "-j" || tok == "-I" || tok == "-o" || tok == "-W" || tok == "-l" {
+			if tok == "--" {
+				for _, arg := range rem[i+1:] {
+					if reEnvAssign.MatchString(arg) {
+						continue
+					}
+					if arg == "check" || arg == "test" {
+						hasTarget = true
+					}
+				}
+				break
+			}
+			if tok == "-C" || tok == "-f" || tok == "-I" || tok == "-o" || tok == "-W" {
 				i++
+				continue
+			}
+			if tok == "-j" || tok == "--jobs" {
+				if i+1 < len(rem) && isASCIIUint(rem[i+1]) {
+					i++
+				}
+				continue
+			}
+			if tok == "-l" || tok == "--load-average" {
+				if i+1 < len(rem) && isASCIINonNegNumber(rem[i+1]) {
+					i++
+				}
+				continue
+			}
+			if tok == "--dry-run" || tok == "--just-print" || tok == "--recon" || tok == "--question" {
+				return ""
+			}
+			if strings.HasPrefix(tok, "-") && !strings.HasPrefix(tok, "--") {
+				for k := 1; k < len(tok); k++ {
+					switch tok[k] {
+					case 'n', 'q':
+						return ""
+					case 'C', 'f', 'I', 'o', 'W', 'j', 'l':
+						k = len(tok)
+					}
+				}
 				continue
 			}
 			if strings.HasPrefix(tok, "-") || reEnvAssign.MatchString(tok) {
 				continue
 			}
 			if tok == "check" || tok == "test" {
-				return "make check"
+				hasTarget = true
 			}
+		}
+		if hasTarget {
+			return "make check"
 		}
 		return ""
 
@@ -1627,14 +1755,13 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 
 		flushPendingRuns := func() {
 			for _, pr := range pendingRuns {
-				if pr.beforeCutoff || len(pr.heavyLabels) == 0 {
+				if pr.beforeCutoff || (!pr.hookRewritten && len(pr.heavyLabels) == 0) {
 					continue
 				}
 				if pr.hookRewritten {
 					sessionUsedFilter = true
 					out.FilterInvocations++
 					out.FilterByMode["run"]++
-					continue
 				}
 				for _, label := range pr.heavyLabels {
 					out.UnwrappedHeavyCommands++
@@ -1828,7 +1955,13 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 					}
 					hookRewritten := false
 					if !source.shellOnly && hookRewriteActive && !isSelfCWD && len(cmdHeavyLabels) > 0 {
-						_, hookRewritten = rewriteCommand(cmdLine, cmdCwd, "ctx", false)
+						if rewritten, changed := rewriteCommand(cmdLine, cmdCwd, "ctx", false); changed {
+							remaining := collectUnwrappedHeavyLabels(rewritten)
+							if len(remaining) < len(cmdHeavyLabels) {
+								hookRewritten = true
+								cmdHeavyLabels = remaining
+							}
+						}
 					}
 					pendingRuns = append(pendingRuns, pendingRunCmd{
 						heavyLabels:   cmdHeavyLabels,
@@ -1888,8 +2021,16 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 				if isRunResp && len(pendingRuns) > 0 {
 					pr := pendingRuns[0]
 					pendingRuns = pendingRuns[1:]
-					if !pr.beforeCutoff && len(pr.heavyLabels) > 0 {
-						if isCtxMarker || pr.hookRewritten {
+					if !pr.beforeCutoff && (pr.hookRewritten || len(pr.heavyLabels) > 0) {
+						if pr.hookRewritten {
+							sessionUsedFilter = true
+							out.FilterInvocations++
+							out.FilterByMode["run"]++
+							for _, label := range pr.heavyLabels {
+								out.UnwrappedHeavyCommands++
+								heavyCounts[label]++
+							}
+						} else if isCtxMarker {
 							sessionUsedFilter = true
 							out.FilterInvocations++
 							out.FilterByMode["run"]++

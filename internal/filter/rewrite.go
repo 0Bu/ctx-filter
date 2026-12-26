@@ -201,13 +201,40 @@ func splitShellWords(seg string) (rawTokens, unquoted []string, ok bool) {
 	return rawTokens, unquoted, true
 }
 
-// splitSimpleLeadingCD matches strictly `cd <dir> && <single-unchained-cmd>` with no other
-// shell control syntax, pipes, redirections, flags on cd, or variable expansions in <dir>.
-func splitSimpleLeadingCD(cmdLine string) (cdPrefix, cdTarget, rest string, ok bool) {
+type chainSegment struct {
+	leadOp string // "", "&&", "||", ";"
+	start  int    // byte offset of trimmed segment start in cmdLine
+	end    int    // byte offset of trimmed segment end (exclusive) in cmdLine
+}
+
+// splitCommandChain splits top-level unquoted `;`, `&&`, and `||` command lists while
+// preserving exact byte offsets and keeping pipelines (`|`) and fd redirects (`2>&1`) inside
+// their own segment. Returns ok=false on newlines, subshells, command substitutions,
+// background/mixed `&` operators, `;;`, empty segments (except a trailing `;`), or bad quotes.
+func splitCommandChain(cmdLine string) ([]chainSegment, bool) {
+	var parts []chainSegment
 	inSingle := false
 	inDouble := false
 	escaped := false
-	andIdx := -1
+	segStart := 0
+	leadOp := ""
+
+	flush := func(rawEnd int, allowEmpty bool) bool {
+		s := segStart
+		e := rawEnd
+		for s < e && (cmdLine[s] == ' ' || cmdLine[s] == '\t') {
+			s++
+		}
+		for e > s && (cmdLine[e-1] == ' ' || cmdLine[e-1] == '\t') {
+			e--
+		}
+		if s == e {
+			return allowEmpty
+		}
+		parts = append(parts, chainSegment{leadOp: leadOp, start: s, end: e})
+		return true
+	}
+
 	for i := 0; i < len(cmdLine); i++ {
 		ch := cmdLine[i]
 		if escaped {
@@ -230,44 +257,148 @@ func splitSimpleLeadingCD(cmdLine string) (cdPrefix, cdTarget, rest string, ok b
 			continue
 		}
 		if ch == '`' || (ch == '$' && i+1 < len(cmdLine) && cmdLine[i+1] == '(') {
-			return "", "", "", false
+			return nil, false
 		}
-		if !inDouble {
-			switch ch {
-			case '\n', '\r', ';', '|', '>', '<':
-				return "", "", "", false
-			case '&':
-				if i+1 < len(cmdLine) && cmdLine[i+1] == '&' {
-					if andIdx >= 0 {
-						return "", "", "", false
-					}
-					andIdx = i
-					i++
-					continue
-				}
-				return "", "", "", false
+		if inDouble {
+			continue
+		}
+		switch ch {
+		case '\n', '\r', '(', ')':
+			return nil, false
+		case ';':
+			if i+1 < len(cmdLine) && cmdLine[i+1] == ';' {
+				return nil, false
 			}
+			if !flush(i, false) {
+				return nil, false
+			}
+			leadOp = ";"
+			segStart = i + 1
+		case '|':
+			if i+1 < len(cmdLine) && cmdLine[i+1] == '|' {
+				if !flush(i, false) {
+					return nil, false
+				}
+				leadOp = "||"
+				i++
+				segStart = i + 1
+			}
+		case '&':
+			if i+1 < len(cmdLine) && cmdLine[i+1] == '&' {
+				if !flush(i, false) {
+					return nil, false
+				}
+				leadOp = "&&"
+				i++
+				segStart = i + 1
+				continue
+			}
+			if i > 0 && (cmdLine[i-1] == '>' || cmdLine[i-1] == '<') && !(i+1 < len(cmdLine) && cmdLine[i+1] == '>') {
+				// fd duplication redirect such as `2>&1` or `1>&2` stays inside its segment.
+				continue
+			}
+			return nil, false
 		}
 	}
-	if inSingle || inDouble || escaped || andIdx < 0 {
-		return "", "", "", false
+	if inSingle || inDouble || escaped {
+		return nil, false
 	}
+	if !flush(len(cmdLine), leadOp == ";") {
+		return nil, false
+	}
+	return parts, len(parts) > 0
+}
 
-	left := strings.TrimSpace(cmdLine[:andIdx])
-	right := strings.TrimSpace(cmdLine[andIdx+2:])
-	if left == "" || right == "" || hasShellControlSyntax(right) {
-		return "", "", "", false
+func isUnsafeChainKeyword(word string) bool {
+	switch strings.ToLower(word) {
+	case "if", "then", "elif", "else", "fi",
+		"for", "while", "until", "select", "case", "esac", "do", "done",
+		"function", "coproc", "{", "}",
+		"exec", "eval", "source", ".", "alias", "unalias",
+		"pushd", "popd", "dirs":
+		return true
 	}
-	rawToks, unquotedToks, wordsOK := splitShellWords(left)
+	return false
+}
+
+func mutatesCtxFilterEnv(words []string) bool {
+	if len(words) == 0 {
+		return false
+	}
+	switch strings.ToLower(words[0]) {
+	case "export", "unset", "readonly", "typeset", "local", "declare":
+	default:
+		return false
+	}
+	for _, arg := range words[1:] {
+		if arg == "--" || strings.HasPrefix(arg, "-") {
+			continue
+		}
+		name, _, _ := strings.Cut(arg, "=")
+		if strings.HasPrefix(name, "CTX_FILTER_") {
+			return true
+		}
+	}
+	return false
+}
+
+func hasEnvNoRewriteOptOut(words []string) bool {
+	if len(words) == 0 || filepath.Base(words[0]) != "env" {
+		return false
+	}
+	for i := 1; i < len(words); i++ {
+		tok := words[i]
+		if tok == "--" {
+			return false
+		}
+		if tok == "-u" || tok == "-S" || tok == "-C" || tok == "--unset" || tok == "--chdir" || tok == "--split-string" {
+			i++
+			continue
+		}
+		if strings.HasPrefix(tok, "-") {
+			continue
+		}
+		if tok == "CTX_FILTER_NO_REWRITE=1" {
+			return true
+		}
+		if !reEnvToken.MatchString(tok) {
+			return false
+		}
+	}
+	return false
+}
+
+func parseSimpleCD(seg string) (string, bool) {
+	rawToks, unquotedToks, wordsOK := splitShellWords(seg)
 	if !wordsOK || len(unquotedToks) != 2 || unquotedToks[0] != "cd" {
-		return "", "", "", false
+		return "", false
 	}
 	target := unquotedToks[1]
 	rawTarget := rawToks[1]
 	if target == "" || strings.HasPrefix(target, "-") || strings.Contains(rawTarget, "$") {
-		return "", "", "", false
+		return "", false
 	}
-	return left, target, right, true
+	return target, true
+}
+
+func resolveCDTarget(curCWD, cdTarget string) string {
+	resolvedDir := cdTarget
+	if strings.HasPrefix(resolvedDir, "~/") || resolvedDir == "~" {
+		resolvedDir = ExpandHome(resolvedDir)
+	} else if !filepath.IsAbs(resolvedDir) && strings.TrimSpace(curCWD) != "" {
+		resolvedDir = filepath.Join(curCWD, resolvedDir)
+	}
+	return resolvedDir
+}
+
+func segmentMentionsCDCommand(seg string) bool {
+	for _, stage := range splitPipelineStages(seg) {
+		toks := tokenizeSegment(stage)
+		if len(toks) > 0 && toks[0] == "cd" {
+			return true
+		}
+	}
+	return false
 }
 
 // stripTrailingMergeStderr removes an unquoted trailing `2>&1` (preceded by whitespace)
@@ -310,12 +441,132 @@ func stripTrailingMergeStderr(cmdLine string) (string, bool) {
 	return strings.TrimSpace(s[:cut]), true
 }
 
-// RewriteCommand decides whether a single unchained shell command (or simple `cd <dir> && <cmd>`)
-// should be transparently wrapped in `<ctxBin> run ...`. It fails closed (unchanged) on other
-// chained/piped/redirected commands, already-wrapped invocations, hook-guarded commands,
-// key/signing references, and inside ctx-filter.
+// RewriteCommand decides whether a single shell command or safe heavy segment(s) inside a
+// `&&`, `||`, or `;` command list should be transparently wrapped in `<ctxBin> run ...`.
+// It leaves pipelines (`|`) and redirections (other than trailing `2>&1`) untouched, and fails
+// closed on compound shell syntax, subshells, substitutions, non-simple `cd`, in-chain
+// CTX_FILTER_* env changes, already-wrapped invocations, hook-guarded commands, key/signing
+// references, and inside ctx-filter.
 func RewriteCommand(cmdLine, cwd, ctxBin string) (string, bool) {
 	return rewriteCommand(cmdLine, cwd, ctxBin, envFlagTrue("CTX_FILTER_LOCAL_ONLY"))
+}
+
+func rewriteSingleCommand(candidate, cwd, ctxBin string, localOnly bool) (string, bool) {
+	if isSelfWorkspaceCWD(cwd) || hasShellControlSyntax(candidate) {
+		return candidate, false
+	}
+	envPrefix, rest := splitLeadingEnvAssignments(candidate)
+	_, assignments, ok := splitShellWords(envPrefix)
+	if !ok || rest == "" || slices.Contains(assignments, "CTX_FILTER_NO_REWRITE=1") {
+		return candidate, false
+	}
+	_, restWords, restOK := splitShellWords(rest)
+	if !restOK || len(restWords) == 0 || isCtxOrLegacyBinary(restWords[0]) || hasEnvNoRewriteOptOut(restWords) {
+		return candidate, false
+	}
+	// Do not wrap shell builtins/keywords that `ctx run` cannot execute directly via exec.Command.
+	switch strings.ToLower(restWords[0]) {
+	case "command", "time", "builtin", "exec", "eval", "source", ".", "!":
+		return candidate, false
+	}
+	if detectUnwrappedHeavyPattern(rest) == "" {
+		return candidate, false
+	}
+
+	bin := strings.TrimSpace(ctxBin)
+	if bin == "" {
+		bin = "ctx"
+	}
+	prefix := shellQuoteWord(bin)
+	if localOnly {
+		prefix += " --local-only"
+	}
+	return envPrefix + prefix + " run " + rest, true
+}
+
+func rewriteChainedCommand(cmdLine, cwd, ctxBin string, localOnly bool) (string, bool) {
+	parts, ok := splitCommandChain(cmdLine)
+	if !ok || len(parts) <= 1 {
+		return cmdLine, false
+	}
+
+	// Pass 1: validate the entire chain before rewriting any segment.
+	seenOr := false
+	for _, part := range parts {
+		seg := cmdLine[part.start:part.end]
+		if part.leadOp == "||" {
+			seenOr = true
+		}
+		stripped, _ := stripTrailingMergeStderr(seg)
+		if hasShellControlSyntax(stripped) {
+			if segmentMentionsCDCommand(seg) {
+				return cmdLine, false
+			}
+			continue
+		}
+		envPrefix, rest := splitLeadingEnvAssignments(stripped)
+		_, envAssigns, envOK := splitShellWords(envPrefix)
+		if !envOK {
+			return cmdLine, false
+		}
+		if rest == "" {
+			continue
+		}
+		_, restWords, restOK := splitShellWords(rest)
+		if !restOK || len(restWords) == 0 {
+			return cmdLine, false
+		}
+		if isUnsafeChainKeyword(restWords[0]) || mutatesCtxFilterEnv(restWords) {
+			return cmdLine, false
+		}
+		if restWords[0] == "cd" {
+			if seenOr || len(envAssigns) > 0 {
+				return cmdLine, false
+			}
+			if _, ok := parseSimpleCD(stripped); !ok {
+				return cmdLine, false
+			}
+		}
+	}
+
+	// Pass 2: track literal `cd` targets and rewrite only unpiped, unredirected heavy segments.
+	curCWD := cwd
+	changed := false
+	var out strings.Builder
+	lastEnd := 0
+	for _, part := range parts {
+		seg := cmdLine[part.start:part.end]
+		stripped, _ := stripTrailingMergeStderr(seg)
+		if hasShellControlSyntax(stripped) {
+			continue
+		}
+		_, rest := splitLeadingEnvAssignments(stripped)
+		if rest == "" {
+			continue
+		}
+		_, restWords, restOK := splitShellWords(rest)
+		if !restOK || len(restWords) == 0 {
+			continue
+		}
+		if restWords[0] == "cd" {
+			target, _ := parseSimpleCD(stripped)
+			curCWD = resolveCDTarget(curCWD, target)
+			continue
+		}
+		rewrittenSeg, segChanged := rewriteSingleCommand(stripped, curCWD, ctxBin, localOnly)
+		if !segChanged {
+			continue
+		}
+		out.WriteString(cmdLine[lastEnd:part.start])
+		out.WriteString(rewrittenSeg)
+		lastEnd = part.end
+		changed = true
+	}
+	if !changed {
+		return cmdLine, false
+	}
+	out.WriteString(cmdLine[lastEnd:])
+	return out.String(), true
 }
 
 func rewriteCommand(cmdLine, cwd, ctxBin string, localOnly bool) (string, bool) {
@@ -334,56 +585,14 @@ func rewriteCommand(cmdLine, cwd, ctxBin string, localOnly bool) (string, bool) 
 	}
 
 	candidate, _ := stripTrailingMergeStderr(trimmed)
-
 	if hasShellControlSyntax(candidate) {
-		cdPrefix, cdTarget, restCmd, ok := splitSimpleLeadingCD(candidate)
-		if !ok {
-			return cmdLine, false
-		}
-		resolvedDir := cdTarget
-		if strings.HasPrefix(resolvedDir, "~/") || resolvedDir == "~" {
-			resolvedDir = ExpandHome(resolvedDir)
-		} else if !filepath.IsAbs(resolvedDir) && strings.TrimSpace(cwd) != "" {
-			resolvedDir = filepath.Join(cwd, resolvedDir)
-		}
-		if isSelfWorkspaceCWD(resolvedDir) {
-			return cmdLine, false
-		}
-		rewrittenRight, changed := rewriteCommand(restCmd, resolvedDir, ctxBin, localOnly)
-		if !changed {
-			return cmdLine, false
-		}
-		return cdPrefix + " && " + rewrittenRight, true
+		return rewriteChainedCommand(trimmed, cwd, ctxBin, localOnly)
 	}
-
-	envPrefix, rest := splitLeadingEnvAssignments(candidate)
-	_, assignments, ok := splitShellWords(envPrefix)
-	if !ok || rest == "" || slices.Contains(assignments, "CTX_FILTER_NO_REWRITE=1") {
+	rewritten, changed := rewriteSingleCommand(candidate, cwd, ctxBin, localOnly)
+	if !changed {
 		return cmdLine, false
 	}
-	_, restWords, restOK := splitShellWords(rest)
-	if !restOK || len(restWords) == 0 || isCtxOrLegacyBinary(restWords[0]) {
-		return cmdLine, false
-	}
-	// Do not wrap shell builtins/keywords that `ctx run` cannot execute directly via exec.Command.
-	switch strings.ToLower(restWords[0]) {
-	case "command", "time", "builtin", "exec", "eval", "source", ".", "!":
-		return cmdLine, false
-	}
-
-	if detectUnwrappedHeavyPattern(rest) == "" {
-		return cmdLine, false
-	}
-
-	bin := strings.TrimSpace(ctxBin)
-	if bin == "" {
-		bin = "ctx"
-	}
-	prefix := shellQuoteWord(bin)
-	if localOnly {
-		prefix += " --local-only"
-	}
-	return envPrefix + prefix + " run " + rest, true
+	return rewritten, true
 }
 
 // Quote a literal argv value for insertion into a POSIX shell command.

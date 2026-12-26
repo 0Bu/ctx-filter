@@ -22,7 +22,7 @@ ctx map ./internal               # zero-token symbol map
 ctx read -q "Why did this fail?" build.log
 ctx tee list                     # list archived raw-log tee files
 ctx tee search latest "error:"   # search archived tee log locally
-ctx rewrite "go test ./..."      # check/rewrite single heavy shell command
+ctx rewrite "go test ./..."      # check/rewrite heavy command(s) in simple chains
 ctx diff                         # summarize working-tree diff
 ctx hygiene --staged             # screen staged changes for secrets/bugs
 ctx commit                       # draft Conventional Commit message

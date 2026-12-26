@@ -2889,10 +2889,10 @@ func TestRewriteAndHookPreToolSafetyMatrix(t *testing.T) {
 
 		// Safety & exclusions -> MUST NOT rewrite
 		{"already wrapped", "ctx run go test ./...", "/tmp/proj", "ctx run go test ./...", false},
-		{"chained &&", "go test ./... && echo done", "/tmp/proj", "go test ./... && echo done", false},
+		{"chained &&", "go test ./... && echo done", "/tmp/proj", "ctx run go test ./... && echo done", true},
 		{"cd into ctx-filter", "cd /tmp/Projects/ctx-filter && go test ./...", "/tmp", "cd /tmp/Projects/ctx-filter && go test ./...", false},
 		{"cd && guarded push", "cd /tmp/proj && git push origin main", "/tmp", "cd /tmp/proj && git push origin main", false},
-		{"cd && multi-chain", "cd /tmp/proj && go test ./... && echo done", "/tmp", "cd /tmp/proj && go test ./... && echo done", false},
+		{"cd && multi-chain", "cd /tmp/proj && go test ./... && echo done", "/tmp", "cd /tmp/proj && ctx run go test ./... && echo done", true},
 		{"cd && piped", "cd /tmp/proj && pytest | tail -n 20", "/tmp", "cd /tmp/proj && pytest | tail -n 20", false},
 		{"cd subshell", "cd $(pwd) && go test ./...", "/tmp", "cd $(pwd) && go test ./...", false},
 		{"cd var expansion", "cd $DIR && go test ./...", "/tmp", "cd $DIR && go test ./...", false},
