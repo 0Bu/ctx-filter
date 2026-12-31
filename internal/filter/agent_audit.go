@@ -26,12 +26,13 @@ type AgentUsagePattern = data.AgentUsagePattern
 type AgentUsageAudit = data.AgentUsageAudit
 
 var (
-	reShowingLines    = regexp.MustCompile(`Showing lines (\d+)-(\d+) of (\d+)`)
-	reRohLogHint      = regexp.MustCompile(`\[(?:Roh|Raw)-Log:\s*([^\]\r\n]+)\]`)
-	reEnvAssign       = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
-	reSanitizerScript = regexp.MustCompile(`^run-sanitizer(?:-fuzz)?-tests\.sh$`)
-	reBrowserScript   = regexp.MustCompile(`^run-browser(?:-render)?-tests\S*$`)
-	reNiceNumFlag     = regexp.MustCompile(`^-\d+$`)
+	reShowingLines     = regexp.MustCompile(`Showing lines (\d+)-(\d+) of (\d+)`)
+	reRohLogHint       = regexp.MustCompile(`\[(?:Roh|Raw)-Log:\s*([^\]\r\n]+)\]`)
+	reBackgroundTaskID = regexp.MustCompile(`(?i)background task with task id:\s*([^\s"'` + "`" + `.,;)]+)`)
+	reEnvAssign        = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*=`)
+	reSanitizerScript  = regexp.MustCompile(`^run-sanitizer(?:-fuzz)?-tests\.sh$`)
+	reBrowserScript    = regexp.MustCompile(`^run-browser(?:-render)?-tests\S*$`)
+	reNiceNumFlag      = regexp.MustCompile(`^-\d+$`)
 )
 
 type transcriptToolCall struct {
@@ -1317,8 +1318,10 @@ type teeEvent struct {
 
 type pendingRunCmd struct {
 	heavyLabels   []string
+	slug          string
 	cmdSig        string
 	bypassSandbox bool
+	runIdx        int
 	hookRewritten bool
 	beforeCutoff  bool
 }
@@ -1326,6 +1329,11 @@ type pendingRunCmd struct {
 type pendingReadCmd struct {
 	path         string
 	beforeCutoff bool
+}
+
+type pendingManageTaskCmd struct {
+	action string
+	taskID string
 }
 
 func matcherMatchesRunCommand(matcher string) bool {
@@ -1518,6 +1526,68 @@ func extractBackgroundTaskDescription(content string) string {
 		}
 	}
 	return ""
+}
+
+func extractBackgroundTaskID(content string) string {
+	if m := reBackgroundTaskID.FindStringSubmatch(content); len(m) == 2 {
+		return strings.TrimSpace(m[1])
+	}
+	return ""
+}
+
+func isManageTaskResponseContent(content string) bool {
+	for line := range strings.Lines(content) {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "Created At:") || strings.HasPrefix(trimmed, "Completed At:") {
+			continue
+		}
+		return strings.HasPrefix(trimmed, "Task: ") ||
+			strings.HasPrefix(trimmed, "Running tasks:") ||
+			strings.HasPrefix(trimmed, "Active tasks:") ||
+			strings.HasPrefix(trimmed, "No background tasks") ||
+			strings.HasPrefix(trimmed, "No running tasks") ||
+			strings.HasPrefix(trimmed, "No active tasks")
+	}
+	return false
+}
+
+func containsTaskIDToken(content, id string) bool {
+	if id == "" {
+		return false
+	}
+	isIDChar := func(b byte) bool {
+		return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z') || (b >= '0' && b <= '9') || b == '-' || b == '_'
+	}
+	start := 0
+	for {
+		idx := strings.Index(content[start:], id)
+		if idx < 0 {
+			return false
+		}
+		pos := start + idx
+		end := pos + len(id)
+		leftOK := pos == 0 || !isIDChar(content[pos-1])
+		rightOK := end == len(content) || !isIDChar(content[end])
+		if leftOK && rightOK {
+			return true
+		}
+		start = pos + 1
+	}
+}
+
+func popPendingManageTask(pending []pendingManageTaskCmd, content string) (pendingManageTaskCmd, []pendingManageTaskCmd, bool) {
+	if len(pending) == 0 {
+		return pendingManageTaskCmd{}, pending, false
+	}
+	for i, pm := range pending {
+		if containsTaskIDToken(content, pm.taskID) {
+			out := make([]pendingManageTaskCmd, 0, len(pending)-1)
+			out = append(out, pending[:i]...)
+			out = append(out, pending[i+1:]...)
+			return pm, out, true
+		}
+	}
+	return pending[0], pending[1:], true
 }
 
 func commandInvokesCtx(cmdLine string) bool {
@@ -1747,10 +1817,10 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 
 		var pendingReads []pendingReadCmd
 		var pendingRuns []pendingRunCmd
+		var pendingManageTasks []pendingManageTaskCmd
+		bgTasks := make(map[string]pendingRunCmd)
+		seenTeePaths := make(map[string]bool)
 		var sessionTees []*teeEvent
-		lastRunSlug := ""
-		lastRunSig := ""
-		lastRunBypass := false
 		runCmdIdx := 0
 
 		flushPendingRuns := func() {
@@ -1775,6 +1845,7 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 			recBeforeCutoff := !transcriptLineInWindow(rec.CreatedAt, cutoff)
 			if rec.Type == "PLANNER_RESPONSE" {
 				pendingReads = pendingReads[:0]
+				pendingManageTasks = pendingManageTasks[:0]
 				flushPendingRuns()
 			}
 
@@ -1806,6 +1877,7 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 
 					var cmdHeavyLabels []string
 					cmdSig := ""
+					cmdSlug := ""
 					for _, listElem := range splitCommandLists(cmdLine) {
 						segs := splitPipelineStages(listElem)
 						hasFilterPipe := false
@@ -1862,9 +1934,7 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 									}
 									slug := BuildTeeSlug(wrappedArgs)
 									sig := normalizeCommandSig(wrappedArgs)
-									lastRunSlug = slug
-									lastRunSig = sig
-									lastRunBypass = currBypass
+									cmdSlug = slug
 									cmdSig = sig
 									for i := range sessionTees {
 										te := sessionTees[i]
@@ -1903,10 +1973,8 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 									if !recBeforeCutoff && len(wrappedArgs) > 0 && IsHookGuardedCommand(wrappedArgs) {
 										out.HookGuardViolations++
 									}
-									lastRunSlug = BuildTeeSlug(wrappedArgs)
-									lastRunSig = normalizeCommandSig(wrappedArgs)
-									lastRunBypass = currBypass
-									cmdSig = lastRunSig
+									cmdSlug = BuildTeeSlug(wrappedArgs)
+									cmdSig = normalizeCommandSig(wrappedArgs)
 								}
 							case "agy-filter-repair-lock":
 								wrappedSegment = true
@@ -1919,9 +1987,7 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 								if !wrappedSegment && cmdSig == "" {
 									sig := normalizeCommandSig(toks)
 									cmdSig = sig
-									lastRunSlug = BuildTeeSlug(toks)
-									lastRunSig = sig
-									lastRunBypass = currBypass
+									cmdSlug = BuildTeeSlug(toks)
 								}
 								if !hasFilterPipe && !isSelfCWD {
 									if label := detectUnwrappedHeavyPattern(seg); label != "" {
@@ -1965,10 +2031,18 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 					}
 					pendingRuns = append(pendingRuns, pendingRunCmd{
 						heavyLabels:   cmdHeavyLabels,
+						slug:          cmdSlug,
 						cmdSig:        cmdSig,
 						bypassSandbox: currBypass,
+						runIdx:        runCmdIdx,
 						hookRewritten: hookRewritten,
 						beforeCutoff:  recBeforeCutoff,
+					})
+
+				case "manage_task":
+					pendingManageTasks = append(pendingManageTasks, pendingManageTaskCmd{
+						action: strings.ToLower(unquoteTranscriptArg(tc.Args, "Action")),
+						taskID: unquoteTranscriptArg(tc.Args, "TaskId"),
 					})
 
 				case "edit_file", "write_file", "replace_file_content", "multi_replace_file_content", "apply_patch":
@@ -2012,15 +2086,26 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 				isReadFileResp := reShowingLines.MatchString(rec.Content)
 				isAuditResp := strings.Contains(rec.Content, "\"agent_usage\":") || strings.Contains(rec.Content, "\"coaching_signals\":")
 				isGoTestOutput := strings.Contains(rec.Content, "=== RUN ") || strings.Contains(rec.Content, "--- PASS:")
-				isCtxMarker := !isReadFileResp && !isAuditResp && !isGoTestOutput && respHasCtxExecutionMarker(rec.Content)
 				isTimerBG := strings.Contains(rec.Content, "Task Description: Timer:")
-				isRunResp := strings.Contains(rec.Content, "Command exited with code ") ||
-					(strings.Contains(rec.Content, "Tool is running as a background task") && !isTimerBG) ||
-					isCtxMarker
+				isManageTaskContent := !isReadFileResp && !isAuditResp && isManageTaskResponseContent(rec.Content)
+				isExplicitRunResp := !isManageTaskContent && (strings.Contains(rec.Content, "Command exited with code ") ||
+					(strings.Contains(rec.Content, "Tool is running as a background task") && !isTimerBG))
+				isManageTaskResp := isManageTaskContent ||
+					(!isReadFileResp && !isAuditResp && !isExplicitRunResp && !isGoTestOutput && len(pendingRuns) == 0 && len(pendingManageTasks) > 0)
+				isCtxMarker := !isReadFileResp && !isAuditResp && !isManageTaskResp && !isGoTestOutput && respHasCtxExecutionMarker(rec.Content)
+				isRunResp := isExplicitRunResp || isCtxMarker
+
+				var matchedRun *pendingRunCmd
+				var matchedManageTask pendingManageTaskCmd
+				hasMatchedManageTask := false
+				if isManageTaskResp && len(pendingManageTasks) > 0 {
+					matchedManageTask, pendingManageTasks, hasMatchedManageTask = popPendingManageTask(pendingManageTasks, rec.Content)
+				}
 
 				if isRunResp && len(pendingRuns) > 0 {
 					pr := pendingRuns[0]
 					pendingRuns = pendingRuns[1:]
+					matchedRun = &pr
 					if !pr.beforeCutoff && (pr.hookRewritten || len(pr.heavyLabels) > 0) {
 						if pr.hookRewritten {
 							sessionUsedFilter = true
@@ -2041,9 +2126,10 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 							}
 						}
 					}
-					if pr.cmdSig != "" {
-						lastRunSig = pr.cmdSig
-						lastRunBypass = pr.bypassSandbox
+					if strings.Contains(rec.Content, "Tool is running as a background task") && !isTimerBG {
+						if taskID := extractBackgroundTaskID(rec.Content); taskID != "" {
+							bgTasks[taskID] = pr
+						}
 					}
 				}
 
@@ -2075,29 +2161,38 @@ func BuildAgentUsageAudit(windowHours int) AgentUsageAudit {
 				}
 
 				if !isReadFileResp && !isAuditResp {
+					teeRun := pendingRunCmd{runIdx: -1}
+					if matchedRun != nil {
+						teeRun = *matchedRun
+					} else if hasMatchedManageTask && (matchedManageTask.action == "status" || matchedManageTask.action == "") && matchedManageTask.taskID != "" {
+						if bg, ok := bgTasks[matchedManageTask.taskID]; ok {
+							teeRun = bg
+						}
+					}
 					for _, m := range reRohLogHint.FindAllStringSubmatch(rec.Content, -1) {
 						if len(m) == 2 {
 							p := strings.TrimSpace(m[1])
-							if !isRealTeeHintPath(p) {
+							if !isRealTeeHintPath(p) || seenTeePaths[p] {
 								continue
 							}
+							seenTeePaths[p] = true
 							if !recBeforeCutoff {
 								out.TeeEmitted++
 							}
 							sessionTees = append(sessionTees, &teeEvent{
 								path:          p,
 								baseName:      filepath.Base(p),
-								slug:          lastRunSlug,
-								cmdSig:        lastRunSig,
-								bypassSandbox: lastRunBypass,
-								runIdx:        runCmdIdx,
+								slug:          teeRun.slug,
+								cmdSig:        teeRun.cmdSig,
+								bypassSandbox: teeRun.bypassSandbox,
+								runIdx:        teeRun.runIdx,
 								beforeCutoff:  recBeforeCutoff,
 							})
 						}
 					}
 				}
 
-				if !recBeforeCutoff && !isReadFileResp && !isAuditResp && !isGoTestOutput && hasFilterFailureMarker(rec.Content) {
+				if !recBeforeCutoff && !isReadFileResp && !isAuditResp && !isManageTaskResp && !isGoTestOutput && hasFilterFailureMarker(rec.Content) {
 					out.FilterFailureEvents++
 				}
 			}

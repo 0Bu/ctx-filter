@@ -1354,3 +1354,214 @@ func TestAgentAuditPerLineCreatedAtCutoff(t *testing.T) {
 		t.Fatalf("expected FilterFailureEvents=1 (in-window straddle only), got %d", au.FilterFailureEvents)
 	}
 }
+
+func TestAgentAuditManageTaskAndTeeAttribution(t *testing.T) {
+	setupIsolatedFilterEnv(t)
+	tRoot := TranscriptsDir()
+	t.Setenv("ANTIGRAVITY_CONVERSATION_ID", "")
+
+	quoteArg := func(s string) string {
+		b, _ := json.Marshal(s)
+		return string(b)
+	}
+	writeConv := func(name string, lines []any) {
+		t.Helper()
+		dir := filepath.Join(tRoot, name, ".system_generated", "logs")
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		encoded := make([]string, 0, len(lines))
+		for _, ln := range lines {
+			b, err := json.Marshal(ln)
+			if err != nil {
+				t.Fatal(err)
+			}
+			encoded = append(encoded, string(b))
+		}
+		if err := os.WriteFile(filepath.Join(dir, "transcript.jsonl"), []byte(strings.Join(encoded, "\n")+"\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Untracked manage_task status output carrying [Roh-Log: ...] after an unrelated
+	//    heavy command must NOT attribute the tee to that command or trigger TeeIgnoredReruns,
+	//    must deduplicate repeated polls, and must NOT double-count FilterFailureEvents or FilterInvocations.
+	writeConv("conv-manage-task-untracked", []any{
+		map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("make check")}},
+			},
+		},
+		map[string]any{
+			"type":    "GENERIC",
+			"content": "Command exited with code 0.\nok",
+		},
+		map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "manage_task", "args": map[string]any{"Action": quoteArg("status"), "TaskId": quoteArg("bg-unknown")}},
+			},
+		},
+		map[string]any{
+			"type":    "GENERIC",
+			"content": "Created At: 2026-12-31T04:06:50Z\nCompleted At: 2026-12-31T04:06:50Z\nTask: bg-unknown\nCommand exited with code 1.\n[Roh-Log: /home/user/.local/state/ctx-filter/tee/20261231-040650-001-bash_-ec.log]\n[ctx: FILTER_FAILED — HTTP 500]",
+		},
+		// Repeated status poll for the exact same task/path must not inflate TeeEmitted.
+		map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "manage_task", "args": map[string]any{"Action": quoteArg("status"), "TaskId": quoteArg("bg-unknown")}},
+			},
+		},
+		map[string]any{
+			"type":    "GENERIC",
+			"content": "Task: bg-unknown\n[Roh-Log: /home/user/.local/state/ctx-filter/tee/20261231-040650-001-bash_-ec.log]",
+		},
+		// Re-running the unrelated command must NOT be flagged as TeeIgnoredReruns.
+		map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("make check")}},
+			},
+		},
+		map[string]any{
+			"type":    "GENERIC",
+			"content": "Command exited with code 0.\nok",
+		},
+	})
+
+	// 2. Tracked background task polled in parallel with a foreground run_command:
+	//    - manage_task response must NOT consume pendingRuns for the sibling run_command
+	//    - tee path is attributed to the background task (not the sibling), so re-running
+	//      the sibling is clean while re-running the actual background command counts as ignored.
+	writeConv("conv-manage-task-tracked", []any{
+		map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx run pytest -q tests/bg.py")}},
+			},
+		},
+		map[string]any{
+			"type":    "GENERIC",
+			"content": "Tool is running as a background task with task id: bg-1\nTask Description: ctx run pytest -q tests/bg.py",
+		},
+		map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "manage_task", "args": map[string]any{"Action": quoteArg("status"), "TaskId": quoteArg("bg-1")}},
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("make lint")}},
+			},
+		},
+		map[string]any{
+			"type":    "GENERIC",
+			"content": "Task: bg-1\nCommand exited with code 1.\n[Roh-Log: /home/user/.local/state/ctx-filter/tee/20261231-040700-002-pytest_-q.log]",
+		},
+		map[string]any{
+			"type":    "GENERIC",
+			"content": "Command exited with code 0.\nok",
+		},
+		// Re-running unrelated sibling make lint must NOT count as TeeIgnoredReruns.
+		map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("make lint")}},
+			},
+		},
+		map[string]any{
+			"type":    "GENERIC",
+			"content": "Command exited with code 0.\nok",
+		},
+		// Re-running the tracked background task command without opening its tee log MUST count once.
+		map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx run pytest -q tests/bg.py")}},
+			},
+		},
+		map[string]any{
+			"type":    "GENERIC",
+			"content": "Command exited with code 1.\nok",
+		},
+	})
+
+	// 3. Parallel run_command batch: sibling #2 must NOT overwrite sibling #1's slug.
+	writeConv("conv-parallel-runs", []any{
+		map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx run go test ./pkg/a")}},
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("echo ok")}},
+			},
+		},
+		map[string]any{
+			"type":    "GENERIC",
+			"content": "Command exited with code 1.\n[Roh-Log: /home/user/.local/state/ctx-filter/tee/20261231-040800-003-go_test.log]",
+		},
+		map[string]any{
+			"type":    "GENERIC",
+			"content": "Command exited with code 0.\nok",
+		},
+		map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("ctx run go test ./pkg/a")}},
+			},
+		},
+		map[string]any{
+			"type":    "GENERIC",
+			"content": "Command exited with code 0.\nok",
+		},
+	})
+
+	// 4. Orphaned GENERIC tee output without matching pendingRunCmd must NOT attach to previous run_command.
+	writeConv("conv-orphaned-tee", []any{
+		map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("make build")}},
+			},
+		},
+		map[string]any{
+			"type":    "GENERIC",
+			"content": "Command exited with code 0.\nok",
+		},
+		map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "search_web", "args": map[string]any{"query": quoteArg("ctx tee")}},
+			},
+		},
+		map[string]any{
+			"type":    "GENERIC",
+			"content": "Result references [Roh-Log: /home/user/.local/state/ctx-filter/tee/20261231-040900-004-make_build.log]",
+		},
+		map[string]any{
+			"type": "PLANNER_RESPONSE",
+			"tool_calls": []map[string]any{
+				{"name": "run_command", "args": map[string]any{"CommandLine": quoteArg("make build")}},
+			},
+		},
+		map[string]any{
+			"type":    "GENERIC",
+			"content": "Command exited with code 0.\nok",
+		},
+	})
+
+	au := BuildAgentUsageAudit(24)
+	if !au.Readable {
+		t.Fatalf("expected readable audit, got unreadable=%q", au.UnreadablePath)
+	}
+	if au.TeeEmitted != 4 {
+		t.Fatalf("expected TeeEmitted=4 (deduped untracked + tracked bg + parallel + orphaned), got %d", au.TeeEmitted)
+	}
+	if au.TeeIgnoredReruns != 2 {
+		t.Fatalf("expected TeeIgnoredReruns=2 (tracked bg pytest + parallel go test only), got %d", au.TeeIgnoredReruns)
+	}
+	if au.FilterFailureEvents != 0 {
+		t.Fatalf("expected FilterFailureEvents=0 (manage_task status excluded), got %d", au.FilterFailureEvents)
+	}
+	if au.FilterByMode["run"] != 4 {
+		t.Fatalf("expected FilterByMode[run]=4 (2 bg pytest + 2 parallel go test), got %+v", au.FilterByMode)
+	}
+}
